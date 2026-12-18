@@ -1,0 +1,87 @@
+package execution
+
+import (
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/wingbywings/Aegiss/internal/webfetch"
+	"github.com/wingbywings/Aegiss/internal/websearch"
+)
+
+// SessionToolChoice contains only model-facing metadata, never executable
+// definitions, connection settings or credentials.
+type SessionToolChoice struct {
+	Key         string   `json:"key"`
+	Name        string   `json:"name"`
+	Group       string   `json:"group"`
+	Description string   `json:"description,omitempty"`
+	Unavailable string   `json:"unavailable,omitempty"`
+	SupportedBy []string `json:"supported_by,omitempty"`
+}
+
+func hostToolNames(tools []actool.CoreTool) map[string]bool {
+	names := map[string]bool{
+		"playwright_cli": true, "Skill": true, "TodoWrite": true, "Compress": true, "domain_library": true, knowledgeToolName: true,
+		websearch.ToolName: true, actool.SearchExtraToolsName: true, actool.ExecuteExtraToolName: true,
+	}
+	for _, t := range tools {
+		names[t.Name()] = true
+	}
+	return names
+}
+
+// RoleTools describes the task or platform operations a particular agent provides.
+type RoleTools struct {
+	Agent string
+	Tools []actool.CoreTool
+}
+
+// SessionToolCatalog lists the union of all live session tools. A tool's presence
+// in this catalog does not grant the selected agent access to another role's handlers.
+func SessionToolCatalog(role string, roles []RoleTools) []SessionToolChoice {
+	var out []SessionToolChoice
+	byKey := map[string]int{}
+	for _, group := range roles {
+		for _, tool := range group.Tools {
+			key := tool.Name()
+			i, found := byKey[key]
+			if !found {
+				i = len(out)
+				byKey[key] = i
+				out = append(out, SessionToolChoice{Key: key, Name: key, Group: "role", Description: tool.Description(), Unavailable: "role"})
+			}
+			item := &out[i]
+			item.SupportedBy = append(item.SupportedBy, group.Agent)
+			if group.Agent == role {
+				item.Unavailable = ""
+				// The expert and planner implement get_worker_trace differently.
+				item.Description = tool.Description()
+			}
+		}
+	}
+
+	browser := browserTool(false)
+	choice := SessionToolChoice{Key: browser.Name, Name: browser.Name, Group: "role", Description: browser.Description + " 需授权内置 playwright-cli 技能。", SupportedBy: []string{"worker"}}
+	if role != "worker" {
+		choice.Unavailable = "role"
+	}
+	out = append(out, choice)
+	// The decomposition pass only hosts its own built-ins and granted skills and MCP services.
+	common := ""
+	if role == "goals" {
+		common = "role"
+	}
+	add := func(group string, tools ...actool.CoreTool) {
+		for _, tool := range tools {
+			out = append(out, SessionToolChoice{Key: tool.Name(), Name: tool.Name(), Group: group, Description: tool.Description(), Unavailable: common})
+		}
+	}
+	base := append(actool.DefaultTools(), webfetch.New(actool.WebFetchConfig{}), websearch.New(nil), actool.NewTodoStore().Tool())
+	add("workspace", base...)
+	cfg := AssemblyConfig{}
+	add("domain", cfg.libraryTool(), cfg.knowledgeTool())
+	out = append(out, SessionToolChoice{Key: "Compress", Name: "Compress", Group: "workspace", Unavailable: common})
+	// These two entry points appear as a pair when a deferred tool is loaded.
+	for _, tool := range []actool.CoreTool{actool.NewSearchExtraTools(nil, nil), actool.NewExecuteExtraTool(nil, nil)} {
+		out = append(out, SessionToolChoice{Key: tool.Name(), Name: tool.Name(), Description: tool.Description(), Group: "automatic", Unavailable: "automatic"})
+	}
+	return out
+}

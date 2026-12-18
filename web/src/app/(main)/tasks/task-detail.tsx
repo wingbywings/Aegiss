@@ -1,0 +1,433 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+
+import {
+  ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  Circle,
+  Files,
+  GitBranch,
+  LayoutDashboard,
+  MessagesSquare,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react";
+
+import { ApprovalFocus, ApprovalHistory } from "@/components/console/approval-records";
+import { DeleteResource } from "@/components/console/delete-resource";
+import { DomainKnowledge } from "@/components/console/domain-knowledge";
+import { ArtifactLibrary } from "@/components/console/domain-library";
+import { ExplorationGraphView } from "@/components/console/exploration-graph";
+import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
+import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { consoleCopy, constraintModeLabel } from "@/lib/console-i18n";
+import { useLocale } from "@/lib/locale";
+import {
+  type Activity,
+  addExplorationGoal,
+  type Exploration,
+  type ExplorationGraph,
+  getExploration,
+  getExplorationGraph,
+  resizeExploration,
+} from "@/lib/runtime-api";
+
+import { Sessions } from "./sessions";
+import { field, TaskControls, TaskStatus } from "./task-controls";
+
+function useTask(id: number, project: string) {
+  const [task, setTask] = useState<Exploration>();
+  const [graph, setGraph] = useState<ExplorationGraph>();
+  const [acts, setActs] = useState<Activity[]>([]);
+  const [modelDefaults, setModelDefaults] = useState<Record<string, string>>({});
+  const [online, setOnline] = useState(false);
+  const [plannerPhase, setPlannerPhase] = useState("idle");
+  const [mainRunning, setMainRunning] = useState(false);
+  const [error, setError] = useState("");
+  const serial = useRef(0);
+  const reload = useCallback(async () => {
+    const n = ++serial.current;
+    try {
+      const [item, graph] = await Promise.all([getExploration(id), getExplorationGraph(id)]);
+      if (n !== serial.current) return;
+      if (String(item.project_id) !== project) throw new Error("project_mismatch");
+      setTask(item);
+      setGraph({ ...graph, nodes: graph.nodes ?? [], edges: graph.edges ?? [], constraints: graph.constraints ?? [] });
+      setError("");
+    } catch (e) {
+      if (n === serial.current) setError(String(e));
+    }
+  }, [id, project]);
+  useEffect(() => {
+    void reload();
+    return () => {
+      serial.current++;
+    };
+  }, [reload]);
+  const ready = !!task;
+  useEffect(() => {
+    if (!ready) return;
+    const source = new EventSource(`/api/v1/explorations/${id}/events`, { withCredentials: true });
+    const seen = new Set<number>();
+    let buffer: Activity[] = [];
+    let timer: number | undefined;
+    let refresh: number | undefined;
+    function schedule() {
+      if (refresh === undefined)
+        refresh = window.setTimeout(() => {
+          refresh = undefined;
+          void reload();
+        }, 160);
+    }
+    source.onopen = () => setOnline(true);
+    source.onerror = () => setOnline(false);
+    source.addEventListener("model_defaults", (event) => setModelDefaults(JSON.parse(event.data)));
+    source.addEventListener("activity", (event) => {
+      const activity = JSON.parse(event.data) as Activity;
+      if (seen.has(activity.id)) return;
+      seen.add(activity.id);
+      buffer.push(activity);
+      if (timer === undefined)
+        timer = window.setTimeout(() => {
+          const batch = buffer;
+          buffer = [];
+          timer = undefined;
+          setActs((prev) => prev.concat(batch));
+          if (batch.some((a) => a.kind === "tool_result" || a.kind === "result")) schedule();
+        }, 60);
+    });
+    source.addEventListener("status", (event) => {
+      const status = JSON.parse(event.data);
+      if (status.status === "deleted") {
+        source.close();
+        window.history.replaceState(null, "", `/tasks/?project=${project}`);
+        return;
+      }
+      if (typeof status.running === "boolean") setMainRunning(status.running);
+      if (typeof status.planner_phase === "string") setPlannerPhase(status.planner_phase);
+      schedule();
+    });
+    return () => {
+      source.close();
+      window.clearTimeout(timer);
+      window.clearTimeout(refresh);
+    };
+  }, [id, project, ready, reload]);
+  return { task, graph, acts, modelDefaults, mainRunning, plannerPhase, reload, online, error };
+}
+
+export function TaskDetail({ id, project }: { id: number; project: string }) {
+  const { locale } = useLocale();
+  const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  const copy = consoleCopy[locale];
+  const { task, graph, acts, modelDefaults, mainRunning, plannerPhase, reload, online, error } = useTask(id, project);
+  const params = useSearchParams();
+  const base = `/tasks/?project=${project}`;
+  const tabs = [
+    ["sessions", t("会话", "Sessions"), MessagesSquare],
+    ["overview", t("概览", "Overview"), LayoutDashboard],
+    ["graph", t("探索图", "Graph"), GitBranch],
+    ["memory", t("记忆", "Memory"), BookOpen],
+    ["files", t("文件", "Files"), Files],
+    ["intercept", t("审批", "Approvals"), ShieldCheck],
+    ["sandbox", copy.tasks.tabSandbox, Terminal],
+  ] as const;
+  const current = tabs.find((x) => x[0] === params.get("tab"))?.[0] ?? "sessions";
+  const pending = Object.values(graph?.approval_states ?? {}).filter((s) => s === "pending").length;
+
+  const [session, setSession] = useState("mainagent");
+  const [goal, setGoal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [workerError, setWorkerError] = useState("");
+  const [goalError, setGoalError] = useState("");
+  // Tabs share a static route. Keep the selected worker mounted in TaskDetail
+  // while updating the query without a server navigation.
+  const changeTab = (v: string) => window.history.replaceState(null, "", `${base}&id=${id}&tab=${v}`);
+  const top = (
+    <Link
+      href={base}
+      className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+    >
+      <ArrowLeft className="size-4" />
+      {t("任务列表", "Tasks")}
+    </Link>
+  );
+  if (!task || !graph)
+    return (
+      <div className="space-y-4">
+        {top}
+        <p>{error || copy.loading}</p>
+        {error && <Button onClick={() => void reload()}>{copy.refresh}</Button>}
+      </div>
+    );
+  const goals = graph.nodes.filter((n) => n.kind === "goal");
+  const evidenceSources = new Map(graph.edges.filter((e) => e.rel === "yields").map((e) => [e.dst_id, e.src_id]));
+  const proofs = new Map(graph.nodes.filter((n) => n.kind === "fact" && n.state === "confirmed").map((n) => [n.id, n]));
+  return (
+    <div className="min-w-0 space-y-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 basis-full items-center gap-2 md:flex-1">
+          {top}
+          <span className="text-muted-foreground">/</span>
+          <span className="font-mono text-xs text-muted-foreground">#{id}</span>
+          <h1 className="truncate text-sm font-semibold" title={task.goal}>
+            {task.goal}
+          </h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <TaskStatus task={task} />
+          <span className="text-xs text-muted-foreground">
+            {task.met}/{task.goals} {t("目标", "goals")} · {task.running}/{task.max_workers} {copy.tasks.worker}
+          </span>
+          <TaskControls task={task} reload={reload} />
+          <DeleteResource task={task} onDeleted={() => window.history.replaceState(null, "", base)} />
+          <Button variant="ghost" size="icon-sm" aria-label={copy.refresh} onClick={() => void reload()}>
+            <RefreshCw />
+          </Button>
+        </div>
+      </header>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+      <Tabs value={current} onValueChange={changeTab} className="min-w-0 gap-4">
+        <div className="flex items-center justify-between gap-3 border-b">
+          <div className="min-w-0 overflow-x-auto pb-1">
+            <TabsList variant="line">
+              {tabs.map(([key, title, Icon]) => (
+                <TabsTrigger className="px-3" key={key} value={key}>
+                  <Icon />
+                  {title}
+                  {key === "intercept" && pending > 0 ? " (" + pending + ")" : ""}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          <span className="hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex">
+            <span className={"size-1.5 rounded-full " + (online ? "bg-emerald-500" : "bg-amber-500")} />
+            {online ? t("实时", "Live") : t("连接中", "Connecting")} · {t("轮次", "Round")} {task.round_no}
+          </span>
+        </div>
+        <TabsContent value="sessions" className="min-w-0">
+          <Sessions
+            task={task}
+            graph={graph}
+            acts={acts}
+            modelDefaults={modelDefaults}
+            running={mainRunning}
+            plannerPhase={plannerPhase}
+            online={online}
+            reload={reload}
+            session={session}
+            select={setSession}
+          />
+        </TabsContent>
+        <TabsContent value="overview" className="space-y-4">
+          <section className="space-y-3 rounded-lg border bg-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-semibold">{t("任务信息", "Task information")}</h2>
+              {["open", "paused"].includes(task.status) && (
+                <form
+                  key={task.max_workers}
+                  className="flex items-center gap-2"
+                  onSubmit={async (event) => {
+                    event.preventDefault();
+                    const limit = Number(new FormData(event.currentTarget).get("limit"));
+                    setWorkerError("");
+                    setBusy(true);
+                    try {
+                      await resizeExploration(id, limit);
+                      await reload();
+                    } catch (e) {
+                      setWorkerError(String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <label htmlFor="concurrency" className="text-xs">
+                    {copy.tasks.workerLimit}
+                  </label>
+                  <Input
+                    id="concurrency"
+                    name="limit"
+                    required
+                    className="h-8 w-20"
+                    type="number"
+                    min={1}
+                    max={16}
+                    defaultValue={task.max_workers}
+                  />
+                  <Button variant="outline" size="sm" type="submit" disabled={busy}>
+                    {t("应用", "Apply")}
+                  </Button>
+                </form>
+              )}
+            </div>
+            {workerError && (
+              <p className="text-destructive" role="alert">
+                {workerError}
+              </p>
+            )}
+            <p className="whitespace-pre-wrap wrap-anywhere">{task.goal}</p>
+            {task.description && (
+              <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">{task.description}</p>
+            )}
+            <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
+              <span>
+                {t("创建于", "Created")} {new Date(task.created_at).toLocaleString(locale)}
+              </span>
+              <span>
+                {t("截止时间", "Deadline")}{" "}
+                {task.deadline_unix ? new Date(task.deadline_unix * 1000).toLocaleString(locale) : t("不限时", "None")}
+              </span>
+              <span>
+                Token{" "}
+                {acts
+                  .reduce(
+                    (sum, a) => sum + (a.kind === "result" ? (a.input_tokens ?? 0) + (a.output_tokens ?? 0) : 0),
+                    0,
+                  )
+                  .toLocaleString()}
+              </span>
+            </div>
+            {task.summary && <p className="whitespace-pre-wrap wrap-anywhere border-t pt-3">{task.summary}</p>}
+          </section>
+          <section className="space-y-3 rounded-lg border bg-card p-5">
+            <h2 className="font-semibold">
+              {t("目标与证据", "Goals and evidence")} · {task.met}/{task.goals}
+            </h2>
+            {!goals.length && <p className="text-xs text-muted-foreground">{copy.emptyState}</p>}
+            {goals.map((n) => {
+              const resolution = field(n, "resolution");
+              const evidence = graph.edges
+                .filter((e) => e.dst_id === n.id && e.rel === "proves")
+                .map((e) => proofs.get(e.src_id))
+                .filter((f) => f !== undefined);
+              return (
+                <details key={n.id} className="group border-t pt-3">
+                  <summary className="flex cursor-pointer list-none items-start gap-2 [&::-webkit-details-marker]:hidden">
+                    {n.state === "met" ? (
+                      <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+                    ) : (
+                      <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 wrap-anywhere">
+                      #{n.id} {field(n)}
+                    </span>
+                    <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
+                  </summary>
+                  <div className="mt-2 ml-6 space-y-2 wrap-anywhere text-xs">
+                    {resolution && <p className="text-muted-foreground">{resolution}</p>}
+                    {!resolution && !evidence.length && (
+                      <p className="text-muted-foreground">{t("暂无证据", "No evidence yet")}</p>
+                    )}
+                    {evidence.map((f) => (
+                      <div key={f.id} className="rounded-md bg-muted/60 p-2">
+                        <p className="mb-1 text-muted-foreground">
+                          {field(f, "review_result") === "passed"
+                            ? t("独立复核通过", "Independent review passed")
+                            : t("执行证据", "Execution evidence")}
+                          {evidenceSources.has(f.id) &&
+                            " · " + t("工作项", "Intent") + " #" + evidenceSources.get(f.id)}
+                        </p>
+                        #{f.id} · {field(f)}
+                        <p className="mt-1 whitespace-pre-wrap">{field(f, "evidence") || field(f, "detail")}</p>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              );
+            })}
+            {task.status === "open" && (
+              <form
+                className="flex gap-2"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!goal.trim() || busy) return;
+                  setBusy(true);
+                  setGoalError("");
+                  try {
+                    await addExplorationGoal(id, goal.trim());
+                    setGoal("");
+                    await reload();
+                  } catch (e) {
+                    setGoalError(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <Input
+                  maxLength={3000}
+                  placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
+                  value={goal}
+                  onChange={(e) => setGoal(e.target.value)}
+                />
+                <Button type="submit" disabled={!goal.trim() || busy}>
+                  <Plus />
+                  {t("新增目标", "Add goal")}
+                </Button>
+              </form>
+            )}
+            {goalError && (
+              <p role="alert" className="text-destructive">
+                {goalError}
+              </p>
+            )}
+          </section>
+          <section className="space-y-3 rounded-lg border bg-card p-5">
+            <h2 className="font-semibold">{copy.tasks.constraintsTitle}</h2>
+            {!graph.constraints.length && <p className="text-xs text-muted-foreground">{copy.emptyState}</p>}
+            {graph.constraints.map((c) => (
+              <p key={c.id} className="wrap-anywhere">
+                {constraintModeLabel(locale, c.mode)} · {c.rule}
+              </p>
+            ))}
+          </section>
+        </TabsContent>
+        <TabsContent value="graph">
+          <ExplorationGraphView
+            explorationId={id}
+            graph={graph}
+            onReload={reload}
+            readOnly={task.status !== "open"}
+            onSelect={(n) => {
+              setSession(String(n));
+              changeTab("sessions");
+            }}
+          />
+        </TabsContent>
+        <TabsContent value="memory">
+          <DomainKnowledge
+            project={project}
+            task={id}
+            finished={["achieved", "failed", "cancelled"].includes(task.status)}
+          />
+        </TabsContent>
+        <TabsContent value="files" className="space-y-4">
+          <ArtifactLibrary project={project} task={id} />
+          <WorkspaceFileExplorer project={project} mode="exploration" targetId={id} taskStatus={task.status} />
+        </TabsContent>
+        <TabsContent value="intercept">
+          <ApprovalFocus task={id} />
+          <ApprovalHistory key={id} task={id} project={project} />
+        </TabsContent>
+        <TabsContent value="sandbox">
+          <TaskSandboxControl taskId={id} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

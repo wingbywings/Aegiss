@@ -1,0 +1,18 @@
+.git
+.env
+.env.*
+config.json
+**/node_modules
+web/.next
+web/out
+server/**/webui/dist
+data
+/aegiss
+*.db
+transcripts
+
+# Private Web settings in custom data directories
+**/.settings-key
+**/.credential-key
+**/.settings.enc
+**/.settings-tmp-*

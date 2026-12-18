@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "version": "4",
+  "requires": [
+    {
+      "kind": "file",
+      "name": "write_text",
+      "version": "1",
+      "sha256": "405d9e7b5f63da73671ac14a9875a0d97ecfe45422221af5cc680999845e0da3"
+    }
+  ]
+}

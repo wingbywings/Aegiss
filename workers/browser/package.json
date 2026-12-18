@@ -1,0 +1,9 @@
+{
+  "name": "aegiss-browser-worker",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@playwright/cli": "0.1.26",
+    "playwright-core": "1.66.0"
+  }
+}

@@ -1,0 +1,200 @@
+# 10 · API、事件与 MCP 契约
+
+接口以 `/api/v1` 为前缀。以下 `P` 代表 `/projects/{project_id}`，`R` 代表 `P/runs/{run_id}`。工作台使用 `/explorations` 管理 ReAct 任务，使用 `/conversations` 管理独立对话，同时提供内置文件工作流、凭据、MCP、Webhook 与系统运维接口。
+
+## 接口设计约定
+
+- 首次初始化建立个人账户。浏览器使用安全会话和写请求来源校验，MCP 与外部 API 使用可撤销的范围令牌。权限按项目、资源、动作和有效期检查。日志只保存令牌指纹。
+- ID 为字符串，时间采用带时区的 RFC 3339，查询按稳定排序及不透明 cursor 翻页。返回 `items,next_cursor`。列表和检索都在服务端先过滤范围。
+- 创建、运行、操作请求使用 `Idempotency-Key`。同主体、同作用域、同动作和键的同内容重试返回原资源。不同内容返回 409。并发提交共享唯一记录。可变对象 GET 返回 ETag，修改与控制携带 `If-Match`。
+- 成功创建返回 201，异步控制返回 202 和操作 ID，查询返回 200。400 格式错误，401 未登录，403 动作受限，404 不存在或越域，409 状态或幂等冲突，412 版本过期，422 约束不满足，429 限流，503 依赖不可用。错误体含 `code,message,request_id,retryable,details`，不泄露其他项目或密钥。
+
+## 工具审批接口
+
+以下接口由[审批路由](../../server/runtime/approvals_api.go)注册，使用登录会话，路径相对 `/api/v1/approvals`。
+
+| 用途 | 方法与路径 | 行为 |
+| --- | --- | --- |
+| 审批队列 | `GET /pending-summary`、`GET /requests` | 列表按 `page` 和 `size` 分页，可按领域、任务、会话、状态、来源、关键词和 UTC 日期筛选。 |
+| 查看与处理 | `GET /requests/{id}`、`GET /requests/{id}/execution`、`POST /requests/{id}/approve`、`POST /requests/{id}/deny` | 查询裁决和关联执行结果，批准或拒绝待处理请求。 |
+| 拦截规则 | `GET/POST /rules`、`PUT/DELETE /rules/{id}` | 所有领域共用全局规则，按优先级降序、ID 升序匹配。新增或修改规则时传入 `project_id` 返回 400。 |
+| 全局审查 | `GET/PUT /config`、`GET /usage` | 读取或保存工具范围和模型复核设置，查询审批模型用量。 |
+| Jev 实例 | `GET/POST /jev`、`PUT/DELETE /jev/{id}` | 与通用模型池分开管理。删除时通过 `If-Match` 提交修订号。 |
+| Jev 测试 | `POST /jev/models`、`POST /jev/test`、`POST /jev/simulate` | 拉取模型、测试连接或[模拟策略](08-PermissionsAndIsolation.md#jev-策略模拟)。模拟使用 `preview` 或 `run` 模式，不执行样例工具。 |
+
+## 任务与运行接口
+
+- `GET /activity` 提供本人最近的任务和每个任务最近的 Run。`GET P/runs` 列出项目运行，`GET P/tasks/{task}/runs` 支持按任务筛选。
+- `POST P/tasks/auto` 接收任务定义，在一个事务内创建任务、修订和 Auto Run。附件先登记，传 `input_versions`。相同请求重试复用 `Idempotency-Key`。不传步骤时使用可用规划模型，ReAct 任务需要配置可用模型。
+- `POST P/tasks/{task}/runs` 固定修订。Execute 只接受已解析的步骤，空计划返回 422。PATCH 更改目标或要求时复用动作会返回 `plan_reconfirmation_required`。核对预览后在 PATCH 附 `?reviewed_revision={revision}` 及匹配的 `If-Match`。过期修订返回 412。
+- `GET/POST/DELETE P/chat` 读取、讨论和清空项目会话。POST 可传 `remember`，接口默认关闭。模型读取所选附件片段须指定 `allow_model_read`。Chat 的选择与任务执行授权分开。
+
+自由 Auto 的订单验收示例（使用已登记的文件版本 ID，需配置规划模型）
+
+```json
+{
+  "goal": "按 order_id 合并订单，分列冲突并保留来源",
+  "input_versions": ["1", "2"],
+  "outputs": ["merged.csv", "conflicts.csv"],
+  "criteria": [{"key":"coverage","kind":"assertion","validator":"orders.reconcile","required":true}],
+  "workers": 2,
+  "allow_model_read": true
+}
+```
+
+`workers` 限 1–2 个并发文件步骤。`text.equals` 需指定 `output` 和 `expected`。默认由 Planner 核验自由目标。显式 `files.readable` 仅核对文件可读性。
+
+Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 或 2），有值时返回 `feedback` 和 `more_work`。模型可请求 `read`、`wait` 或提出 `steps` 与 `workers` 子目标。中间批次用 `more=true`，模型协议中的 `workers` 是子目标数组。系统验证动作后才派发。`run.replanning` 通知下一轮和原因，已验证中间成果可按 `artifact:文件名` 复用。最多六轮，每份独立提案最多 32 步。固定计划、显式委派、技能、研究、外部副作用及设备操作不自动改写。
+
+### 删除任务与领域
+
+- 管理员登录后可调用 `DELETE /explorations/{id}` 删除已暂停、已完成、已终止或失败的 ReAct 任务，保留已发布成果与领域记忆。进行中的任务需先手动调用 `POST /explorations/{id}/cancel` 终止。
+- `GET /projects/{project_id}/deletion-blockers` 列出阻止删除的全部任务，不受任务列表的分页限制。每项包含 `task_id`，关联工作流运行另含 `run_id`。
+- `DELETE /projects/{project_id}` 永久删除整个领域，包括任务、独立对话和关联数据。可用 `If-Match` 指定领域版本，版本已变更时返回 412。
+- 删除任务或领域前会再次检查。存在进行中的任务时返回 409，`code` 为 `task_running`，`blockers` 列出相关任务。删除请求不会自动终止任务。
+- 成功返回 200，`deleted` 为删除的编号。若 `cleanup_failed` 为真，数据库已提交，但部分暂存文件未能清除，请查看服务日志。目标不存在时返回 404。
+- `PATCH P/tasks/{task}/manage` 的 `delete` 动作要求所有 Run 已结束。存在未结束的 Run 时，所属领域也无法删除。
+
+### 任务附件
+
+- `POST /explorations` 保留 JSON 创建方式。带附件时使用 `multipart/form-data`，`task` 字段为原创建参数的 JSON 字符串，每个原件使用一个 `files` 字段。保存成功返回 201 和任务对象。`auto_start=false` 时任务保持暂停。
+- `POST /explorations/{id}/files/upload?path=inputs` 使用相同的 `files` 字段，省略 `task`。路径为已存在的任务相对目录，默认根目录。201 响应含 `status` 和 `files`，每项包含 `path`、`size`、`type` 及可选的 `text_path`、`warning`。成功写入的批次会生成 `attachments` 活动，运行中的任务会唤醒规划者。
+- 每批 1–16 份，单份最多 32 MiB，总计最多 64 MiB。超限返回 413，非法路径返回 422，重名或任务已结束返回 409。附件不会自动发布到领域。模型请求附带最近 16 批、最多 32 份附件的元数据，文件内容由 Agent 按现有权限读取。
+
+### 领域资料与正文检索
+
+- 登录后用 `POST P/files/upload?path=notes%2Fguide.docx&reference=true` 上传单份原件，请求体为 `application/octet-stream`，目标目录须已存在。每份最多 32 MiB。重名返回 409。未传 `reference=true` 时只保存原稿。201 响应的 `version` 表示已发布，`reference_error` 表示已保存但未发布。
+- `GET P/files/reference?path=…` 返回该原稿最近的有效版本或 null。用 `POST P/artifacts` 提交 `source_path`、`name`、可选 `summary` 和 `require_text: true` 可发布已有原稿。用 `DELETE P/files/reference?path=…` 撤回该路径的所有资料版本。
+- `GET P/artifacts?q=…` 搜索名称、摘要和正文。正文命中时返回 `excerpt` 和 `match_offset`。管理员使用 `GET P/artifacts/{id}?preview=0` 分段读取，省略查询参数下载原件。Agent 使用 `domain_library` 的 `id` 和 `offset` 读取，每次最多 16 KiB。偏移按解析正文 UTF-8 字节计算，从 `match_offset` 或 0 开始，按 `next_offset` 继续直到 `eof`。
+
+### 公开资料对比
+
+`GET P/public-sources` 返回本项目管理员预先登记的 `[{ "label": "...", "url": "https://..." }]`。`POST P/tasks/auto` 可传其中 2 至 6 个不同项目内来源作为 `public_sources`，同时设置 `allow_model_read=true`、`outputs=["comparison.md"]` 和唯一的必需断言 `{"key":"sources","kind":"assertion","validator":"report.sources","required":true}`。仅允许自由 Auto 或目标调度，不得同时提交输入文件、手写步骤、委派、技能或其他专项。来源选择固定在任务修订中。模型不能增加 URL。`evaluation.human` 和 `evaluation.judge` 分别增加本人及独立评审门槛。
+
+`GET R` 为对比任务返回 `comparison=true`，等待时提供 `wait_reason`。显式恢复规划停滞的运行将使用新的请求键，续额或租约重领保留原有去重逻辑。格式修正最多尝试三次。
+
+## 主要接口目录
+
+| 分类 | 方法与路径 | 关键输入及输出 |
+|---|---|---|
+| 认证与会话 | POST `/setup`、`/sessions`，DELETE `/sessions/current` | 仅未初始化时可首次设立账户，登录建立会话，退出撤销会话（含按 IP 限流） |
+| 领域管理 | GET/POST `/projects`，GET/PATCH/DELETE `P` | 创建时提交 `name`。PATCH 携带 If-Match，可独立更新名称和布尔字段 `mcp_visible`。返回领域与修订号 |
+| 任务与修订 | POST/GET `P/tasks`，GET/PATCH `P/tasks/{id}` | 目标、约束、输入和标准。PATCH 新建任务修订 |
+| 模型与对话 | GET/POST `/models`、`P/conversations`，POST `P/conversations/{id}/messages` | 配置模型引用、建立基础会话、发送文本或附件 |
+| 上传与运行 | POST `P/uploads`，POST/GET `P/tasks/{id}/runs` | 上传原始 `application/octet-stream` 请求体（上限 64 MiB），启动运行固定修订与输入 |
+| 运行查询与控制 | GET `R`、`R/plan`、`R/activities`、`R/events`，POST `R/controls`、`R/hints` | 状态、代次、修订、SSE 事件；pause/resume/cancel 或追加用户输入 |
+| 成果与验收 | GET `R/artifacts`、`P/artifacts/{id}/versions/{version}/content`、`R/evaluations` | 成果清单、受控下载、摘要和验收明细 |
+| 凭据与归档 | POST/GET `P/credentials`，PUT/DELETE `P/credentials/{credential}`、`…/permanent`，GET `P/export[/archive]` | 凭据轮换、撤销与彻底删除（保留脱敏指纹）；导出脱敏或加密摘要 |
+| 控制策略与检查点 | GET/PUT `P/control-policy`，GET/POST `R/checkpoints`，POST `…/replay` | 暂停/继续/取消策略；按运行修订捕获与重跑检查点 |
+| 资料索引与记忆 | GET `P/index`，POST `P/index/documents`、`P/index/search`，GET/PATCH `P/memories/{id}` | 脱敏向量检索、记忆修订、作用域检索与知识图谱查询 |
+| 技能管理 | POST/GET `/skills`，POST `/skills/inline`，GET/PUT `/skills/{skill}/content`，POST `/skills/{skill}/review`，DELETE `/skills/{skill}`，GET/PUT `/role-models/{role}/skills`、`P/chat-agents/{agent}/skills` | 全局技能导入、在线编辑、审核、调用统计、包下载与角色/Agent 授权 |
+| 角色工具 | GET/PUT `/api/v1/role-models/{role}/tools`、`P/session-tools?agent=…` | 配置内置角色全局工具或领域自定义 Agent 工具授权 |
+| 定时与 Webhook | GET/POST `P/objectives`，GET/PATCH `P/objectives/{objective}`，POST `P/events`、`POST /webhooks/projects/{project}` | 定时或事件触发目标，按领域 Bearer 令牌接入外部 Webhook |
+| 证据、分叉与收件箱 | GET/POST `R/reviews`、`R/forks`、`R/takeover`，GET `R/graph`、`R/timeline`，GET `/inbox` | 独立证据评审、分叉重跑、人工接管与站内收件箱 |
+
+## 最短可执行交互示例
+
+前置为已认证用户在项目 `41` 上传两个文件并取得版本 `81` 和 `82`。以下 JSON 用作契约测试样例。
+
+```http
+POST /api/v1/projects/41/tasks
+Content-Type: application/json
+Idempotency-Key: merge-001
+
+{
+  "goal": "按订单号合并两份记录并单列金额冲突",
+  "input_versions": ["81", "82"],
+  "constraints": ["只读输入", "相同记录去重", "冲突订单从合并结果排除"],
+  "outputs": ["merged.csv", "conflicts.csv"],
+  "criteria": [
+    {"key":"files","kind":"assertion","validator":"files.readable","required":true},
+    {"key":"coverage","kind":"assertion","validator":"orders.reconcile","required":true}
+  ]
+}
+```
+
+`orders.reconcile` 属于验收样例的独立验证器。新建返回 `{"id":"61","revision":1,"state":"draft"}`。随后 `POST /api/v1/projects/41/tasks/61/runs` 使用另一个键 `run-001` 和 `{"task_revision":1,"mode":"execute"}`，返回 `{"id":"91","state":"queued","revision":1,"last_seq":1}`。重复发送得到同一 Run。查看 `GET /api/v1/projects/41/runs/91` 得到最新 ETag。
+
+```http
+POST /api/v1/projects/41/runs/91/controls
+If-Match: "7"
+Idempotency-Key: pause-001
+Content-Type: application/json
+
+{"action":"pause","reason":"用户检查输入"}
+```
+
+返回 202 后页面显示正在暂停，直至收到状态事件。旧修订发起新控制返回 412，客户端重新读取状态并提示用户。相同幂等请求先验身份与匹配摘要，再返回已处理结果。
+
+
+## 文件运行实现
+
+任务可携带显式 `steps`，也可由配置好的模型提出计划。每步使用稳定的 `key`、`operation`、`outputs`，可选 `inputs`、`after`，以及相应操作必需的 `text` 或 `column`。引用使用 `input:<版本 ID>` 和 `artifact:<文件名>`。服务检查作用域、输出冲突与依赖环。
+
+- `GET /api/v1/models` 返回当前规划模型及可用状态。
+- 登录后 `GET /api/v1/settings` 返回实例配置修订号 `revision`、分组字段 `fields` 和按实际回退顺序排列的 `models`。每个模型状态包含动态 `id`、`primary` 和 `excluded`。密钥、代理、连接串只返回设置状态和来源。非空环境覆盖字段锁定。
+- `GET /api/v1/llm/retry-policy` 只读，返回重试次数与等待序列、熔断阈值与冷却序列、连接测试和非流式规划时限、Planner 巡检间隔。时间单位为毫秒。模型配置不接受 `retry` 覆盖。
+- `PATCH /api/v1/settings` 提交 `{"revision":0,"changes":{"AEGISS_EMBEDDING_DIMENSIONS":"512"}}`。模型列表、主模型、回退顺序和排除名单分别通过 `AEGISS_LLM_MODEL_LIST`、`AEGISS_LLM_PRIMARY`、`AEGISS_LLM_FALLBACK_ORDER`、`AEGISS_LLM_EXCLUDED` 修改。只传要修改的字段，空字符串清除 Web 值。成功返回新快照，过期修订返回 409，校验失败返回 422。
+- `GET /api/v1/settings` 的 `webhooks` 按领域 ID 返回 `set` 和 `locked`，未列出的领域默认未启用。
+- 单独 `PATCH /api/v1/settings`，请求体为 `{"revision":1,"webhook":{"project_id":"7","token":"<新随机令牌>"}}`。撤销时以 `"revoke":true` 代替 `token`。令牌长度为 32–8192 字节，不能与在用令牌重复。重复令牌、部署锁定和目标领域不可用分别返回 422 及 `webhook_token_reused`、`webhook_locked`、`webhook_project_unavailable`。接收地址 `POST /api/v1/webhooks/projects/{project}` 仅接受对应领域的 Bearer 令牌。
+- `POST /api/v1/settings/test` 使用相同的草稿格式，附加 `model` 字段选择快照中的模型 ID。新增模型草稿需同时提交 `AEGISS_LLM_MODEL_LIST`。使用指定模型发送一次测试请求，成功返回 204，不保存草稿。
+- 模型调用失败或未返回正文时，测试接口返回 502，例 `{"code":"model_test_failed","reason":"http","message":"HTTP 404 Not Found"}`。其中 404 是模型服务的状态码。网络、协议及空回复等错误按 `reason` 分类。响应不包含上游原始报文、密钥或代理地址。
+- `POST P/planner/preview` 返回固定了能力版本及摘要的步骤，保持现有运行状态。可以把返回的计划保存到任务修订，再提交运行。传入未知版本或错误摘要时返回 422。
+- `GET R/plan` 和 `GET R/artifacts` 返回步骤与已登记产物。下载路径为 `GET R/artifacts/{name}`，响应 ETag 为文件 SHA-256。
+
+所有领域共用 `POST /api/v1/mcp`。通过读取令牌可调用 `get_run`、`list_plan`、`list_artifacts`。另行配置写入令牌后可调用 `control_run`。控制参数含 `run_id`、`revision`、`key` 和 `action`，沿用 REST 的事务与状态冲突检查。
+
+### 分层任务与长期目标
+
+任务定义可提供 `planner_role`、`context_entities` 和 `delegations`。子目标包含 `key`、`goal`、`outputs`，可指定 `role`、`input_versions`、`steps` 或 `children`。预览为只读。运行时，子会话只能提交提案。根 Planner 统一核对任务范围、输出归属、依赖及能力契约后提交计划。项目证据使用固定实体版本 ID。模型用量和定向消息分别保存在各自的 Run 中。
+
+创建目标时提供 `task_id`、`task_revision`、`name` 及 `kind`。定时目标提供 `schedule.timezone`、`schedule.at`，可选 `weekdays`、`window_minutes` 和 `misfire`。事件目标提供 `event_kind` 与 `event_source`，可选同样的时间窗口。事件提交使用 `kind`、`source`、`event_id` 和 `version`。Webhook 的 `kind` 可省略。运行完成自动生成 `upstream` 事件，来源为 `task:<任务 ID>`。
+
+### 验收、分叉与收件箱
+
+任务可用 `evaluation.judge` 启用 Planner 证据评审。检查通过后自动完成。检查失败且无法自动返工时进入 awaiting_input，可提交 reject 或 rework，携带当前 If-Match、evidence_sha256、note 和幂等键。禁止手工将未通过的交付标为成功。
+
+直接分叉保留原 Run 和检查点。子 Run 引用通过核对的旧成果，继续剩余文件步骤。检查点后的外部尝试或未确认外部回执会阻止可能重放的分叉。手工接管以前置授权暂停为准，租约绑定登录会话。自动恢复和其他会话输入在租约内拒绝。交还后通过现有运行控制恢复。
+
+收件箱按运行事件生成记录。查询时可用 `unread=1` 筛选未读项。重复标记已读会保留首次阅读时间。
+
+## 事件协议
+
+```text
+id: 91:8
+event: run.state_changed
+data: {"v":1,"event_id":"501","project_id":"41","run_id":"91","seq":8,"revision":8,"at":"2026-12-13T09:10:00+08:00","payload":{"state":"paused","reason":"manual"}}
+
+```
+
+事件类别覆盖计划、领取、进度、工具回执、记忆、成果、评测、终态及能力撤回。事件正文只携带摘要和受控详情引用。`event_id` 用于消费去重，`seq` 在单 Run 内有序，`revision` 用于状态并发控制。
+
+先读取快照及水位，再以 `Last-Event-ID` 或 `after` 订阅。服务端建立订阅并补读数据库中水位后的记录，合并去重后进入实时模式。断流或跳号时重新补读。已超过保留期返回 410 和新的快照入口。订阅、补读和下载均重验作用域，撤权后关闭连接。前端按序号合并，心跳不写业务事件。
+
+## MCP
+
+控制台使用 `/api/v1/mcp-servers` 管理全局服务。GET 列表，POST 新建。对 `/{id}` 使用 PUT 更新、PATCH 提交 `{"enabled":false}` 停用、DELETE 删除。POST `/test` 或 `/{id}/test` 测试配置，POST `/{id}/discover` 更新工具缓存。实例启动、保存或启用连接时，已启用且缓存为空的服务会自动探测。列表的 `discovery` 字段可显示 `pending`、`failed` 或 `empty`。成功后读取 `tools`。服务配置不接受 `project_id` 或 `visible_agents`。GET `/api/v1/mcp-calls` 返回最近 100 条调用记录。
+
+创建和更新 MCP 服务可指定 `project_ids` 数字数组。传入 `[]` 允许所有领域及全局对话，更新时省略则保留原范围。限定领域后可设置 `save_snapshots: true`。仅绑定一个领域的 HTTPS 连接可指定 `bearer_id` 和 `bearer_version` 引用 `http.bearer` 凭据。保留地址且替换凭据时需同时提交完整 `headers`。凭据引用和手填 Authorization 互斥。
+
+为内置角色使用 `/api/v1/role-models/{role}/mcp`，自定义 Agent 使用 `P/chat-agents/{agent}/mcp`。GET 返回 `revision` 和 `items`，每项包含服务标识、名称、传输方式、启用状态、工具清单、`bound` 和 `allowed`，不含凭据。PUT 携带 `If-Match` 和完整授权列表，如 `{"services":[{"id":1},{"id":2,"tools":["mcp__docs__read"]}]}`。省略 `tools` 或传入 `null` 授权整个服务，指定工具时须传入非空名单。`{"services":[]}` 撤销该 Agent 的全部 MCP 授权。
+
+新领域默认关闭对外 MCP 访问。关闭时，所有令牌都无法列出该领域或通过 ID 调用其工具，文件工作流和 ReAct 任务均受此限制。该设置不影响领域内 Agent 调用已授权的 MCP 服务。
+
+对外服务只提供一个实例级入口 `POST /api/v1/mcp`。全局服务令牌和未限定领域的 API 令牌可先调用 `list_projects` 查询领域。调用其他工具时须传入字符串形式的 `project_id`，例如 `{"name":"list_tasks","arguments":{"project_id":"2"}}`。限定领域的 API 令牌只能列出和访问授权领域，可省略该参数。服务端按令牌权限返回工具清单，每次请求重新验证令牌。
+
+`list_tasks` 返回工作台的 ReAct 任务，`list_project_tasks` 返回内置文件工作流任务；两类任务编号相互独立。
+
+| 令牌权限 | ReAct 工作台 | 文件工作流 |
+| --- | --- | --- |
+| `read` | `list_tasks`、`get_task`、`get_task_graph` | `list_project_tasks`、`get_run`、`list_plan`、`list_artifacts`、`read_artifact` |
+| `run_create` | `spawn_task` | `create_task`、`start_run` |
+| `run_control` | `pause_task`、`resume_task`、`cancel_task`、`add_task_hint` | `control_run` |
+
+各权限均可使用 `list_projects` 和只读工具。`write` 包含全部权限。暂停、恢复和取消还需符合领域控制策略。
+
+例如向 `tools/call` 传入 `{"name":"spawn_task","arguments":{"project_id":"2","goal":"汇总本周资料","auto_start":false}}` 可创建暂停的任务。省略 `auto_start` 则立即启动。还可指定 `description`、`max_workers` 和未来的秒级时间戳 `deadline_unix`。查询和控制时使用返回的整数 `task_id`。运行中的任务可通过 `add_task_hint` 的 `summary` 向规划者补充提示。文件工作流 `start_run` 继续使用字符串形式的 `task_id`。
+
+操作结果未知时查询原操作状态，禁止客户端用新键自动再次提交。
+
+[返回总览](00-Overview.md) · [文档索引](../README.md)

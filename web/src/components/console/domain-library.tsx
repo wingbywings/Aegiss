@@ -1,0 +1,462 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { consoleCopy } from "@/lib/console-i18n";
+import { type DocumentSegment, isMarkdownFile, readDocumentPage } from "@/lib/file-preview";
+import { useLocale } from "@/lib/locale";
+import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+
+import { MarkdownFileView } from "./markdown-file-view";
+import { materialError } from "./material-upload";
+
+type Props = { project: string; task?: number };
+type Item = {
+  id: number;
+  version: number;
+  name: string;
+  summary: string;
+  source_task?: number;
+  source_path: string;
+  size: number;
+  text_size?: number;
+  sha256: string;
+  excerpt?: string;
+  match_offset?: number;
+  created_at: string;
+  withdrawn_at?: string;
+  referenced_at?: string;
+};
+const base = (project: string) => `/api/v1/projects/${project}/artifacts`;
+function useText() {
+  const { locale } = useLocale();
+  return useCallback((zh: string, en: string) => (locale === "zh" ? zh : en), [locale]);
+}
+
+function DocumentPreview({ project, item }: { project: string; item: Item }) {
+  const t = useText();
+  const [offsets, setOffsets] = useState([item.match_offset ?? 0]);
+  const [part, setPart] = useState<DocumentSegment>();
+  const [failed, setFailed] = useState(false);
+  const offset = offsets.at(-1) ?? 0;
+  const url = `${base(project)}/${item.id}`;
+  const markdown = isMarkdownFile(item.source_path);
+  useEffect(() => {
+    const controller = new AbortController();
+    readDocumentPage(offset, markdown, (start) =>
+      runtimeFetch<DocumentSegment>(`${url}?preview=${start}`, { signal: controller.signal, cache: "no-store" }),
+    )
+      .then((data) => {
+        if (!controller.signal.aborted) setPart(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [url, offset, markdown]);
+  function jump(next: number[]) {
+    setPart(undefined);
+    setOffsets(next);
+  }
+  if (failed) return <p role="alert">{t("读取正文失败，请重新打开预览。", "Reopen the preview to retry.")}</p>;
+  if (!part) return <p role="status">{t("正在读取正文…", "Loading text…")}</p>;
+  if (part.binary) return <p>{t("请下载二进制文件查看", "Download to view binary data")}</p>;
+  const source = (
+    <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-3 text-xs">{part.text}</pre>
+  );
+  return (
+    <div className="space-y-2">
+      {markdown ? (
+        <MarkdownFileView path={item.source_path} text={part.text} partial={offset > 0 || !part.eof}>
+          {source}
+        </MarkdownFileView>
+      ) : (
+        source
+      )}
+      <div className="flex flex-wrap gap-2">
+        {!!offsets[0] && (
+          <Button size="sm" variant="outline" onClick={() => jump([0])}>
+            {t("从头阅读", "Start")}
+          </Button>
+        )}
+        {offsets.length > 1 && (
+          <Button size="sm" variant="outline" onClick={() => jump(offsets.slice(0, -1))}>
+            {t("上一段", "Previous chunk")}
+          </Button>
+        )}
+        {!part.eof && (
+          <Button size="sm" variant="outline" onClick={() => jump([...offsets, part.next_offset])}>
+            {t("下一段", "Next chunk")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function PublishArtifact({ project, task, path, disabled }: Props & { path: string; disabled: boolean }) {
+  const t = useText();
+  const [open, toggle] = useState(false);
+  const [busy, wait] = useState(false);
+  const [note, notice] = useState("");
+  const [dialogError, setDialogError] = useState("");
+  const [name, setName] = useState(path.split("/").pop() ?? "");
+  const [summary, describe] = useState("");
+  const [preview, setPreview] = useState(false);
+  const [active, setActive] = useState<Item | null>();
+  const reference = `/api/v1/projects/${project}/files/reference?path=${encodeURIComponent(path)}`;
+  useEffect(() => {
+    if (task) return;
+    const controller = new AbortController();
+    runtimeFetch<{ version: Item | null }>(reference, { signal: controller.signal, cache: "no-store" })
+      .then((r) => {
+        if (!controller.signal.aborted) setActive(r.version);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          notice(t("无法获取参考状态，请重新打开文件。", "Reopen the file to check sharing."));
+      });
+    return () => controller.abort();
+  }, [reference, task, t]);
+
+  async function disable() {
+    if (
+      !confirm(
+        t(
+          "撤回此路径在本领域发布的所有版本？已有引用记录和已读取的副本将保留。",
+          "Withdraw all versions published from this path? Receipts and copies already read remain.",
+        ),
+      )
+    )
+      return;
+    wait(true);
+    try {
+      await runtimeMutate(reference, undefined, "DELETE");
+      setActive(null);
+      notice(t("已停止参考", "Sharing disabled"));
+      window.dispatchEvent(new Event("aegiss:published"));
+    } catch {
+      notice(t("撤回失败，请重试。", "Could not withdraw. Retry."));
+    } finally {
+      wait(false);
+    }
+  }
+  async function publish(quick = false) {
+    wait(true);
+    if (quick) notice("");
+    else setDialogError("");
+    try {
+      const saved = await runtimeMutate<Item>(base(project), {
+        source_task: task,
+        source_path: path,
+        name: quick ? path.split("/").pop() : name,
+        summary: quick ? "" : summary,
+        require_text: quick,
+      });
+      if (!task) setActive(saved);
+      notice(`${t("已发布", "Published")} · ${saved.name} v${saved.version}`);
+      toggle(false);
+      window.dispatchEvent(new Event("aegiss:published"));
+    } catch (err) {
+      const msg = materialError(t, err instanceof RuntimeAPIError ? err.code : undefined);
+      if (quick) notice(msg);
+      else setDialogError(msg);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className="space-y-2 border-b p-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {!task && (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={!!active}
+              disabled={busy || active === undefined || (!active && !!disabled)}
+              onChange={(e) => void (e.target.checked ? publish(true) : disable())}
+            />
+            {t("允许 Agent 参考", "Share with agents")}
+          </label>
+        )}
+        <Button
+          disabled={busy || disabled || (!task && active === undefined)}
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setDialogError("");
+            setName(path.split("/").pop() ?? "");
+            toggle(true);
+          }}
+        >
+          {t("发布到成果库", "Publish to library")}
+        </Button>
+        {active?.text_size !== undefined && (
+          <Button size="sm" variant="outline" onClick={() => setPreview(!preview)}>
+            {preview ? t("收起正文", "Hide text") : t("预览已发布正文", "Preview published text")}
+          </Button>
+        )}
+        <span role="status">{note}</span>
+      </div>
+      {!task && (
+        <p className="text-muted-foreground">
+          {active
+            ? `#${active.id} · v${active.version} · ` +
+              t(
+                "修改原稿后需重新发布。关闭将撤回此路径的所有版本。",
+                "Republish after edits. Turning off withdraws all versions at this path.",
+              )
+            : t(
+                "开启后将当前文件发布到本领域成果库，任务和对话均可检索。",
+                "Enable to publish this file for tasks and chats in the current domain.",
+              )}
+        </p>
+      )}
+      {preview && active && <DocumentPreview key={active.id} project={project} item={active} />}
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          if (!busy) {
+            toggle(v);
+            if (!v) setDialogError("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("发布到成果库", "Publish to library")}</DialogTitle>
+            <DialogDescription>
+              {t(
+                "本领域任务和对话可读取此快照。同名发布会新增版本。上限 32 MiB，请先移除敏感信息。",
+                "Tasks and chats in this domain can read the snapshot. Publishing the same name adds a version. Remove sensitive data first. Limit 32 MiB.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3 text-xs"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void publish();
+            }}
+          >
+            <label htmlFor={`artifact-name-${project}`} className="grid gap-1.5">
+              <span>{t("成果名称", "Artifact name")}</span>
+              <Input
+                id={`artifact-name-${project}`}
+                aria-label={t("成果名称", "Artifact name")}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+                autoFocus
+              />
+            </label>
+            <label htmlFor={`artifact-summary-${project}`} className="grid gap-1.5">
+              <span>{t("摘要与适用范围", "Summary and applicability")}</span>
+              <Input
+                id={`artifact-summary-${project}`}
+                placeholder={t("摘要与适用范围", "Summary and applicability")}
+                value={summary}
+                onChange={(e) => describe(e.target.value)}
+              />
+            </label>
+            {dialogError && (
+              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-destructive">
+                {dialogError}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  toggle(false);
+                  setDialogError("");
+                }}
+              >
+                {t("取消", "Cancel")}
+              </Button>
+              <Button type="submit" size="sm" disabled={busy || disabled || !name.trim()}>
+                {t("确认发布", "Publish version")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export function ArtifactLibrary(props: Props) {
+  const { locale } = useLocale();
+  if (!props.task) return <ArtifactList key={props.project} {...props} />;
+  return (
+    <details className="min-w-0 rounded-xl border bg-card p-4 text-sm">
+      <summary className="cursor-pointer font-medium">{consoleCopy[locale].navArtifacts}</summary>
+      <ArtifactList key={props.project} {...props} />
+    </details>
+  );
+}
+
+function ArtifactList({ project, task }: Props) {
+  const t = useText();
+  const [query, search] = useState("");
+  const [items, set] = useState<Item[]>([]);
+  const [error, fail] = useState(false);
+  const [busy, wait] = useState(false);
+  const [pages, page] = useState<number[]>([]);
+  const [preview, show] = useState<number>();
+  const root = base(project);
+  useEffect(() => {
+    function reload() {
+      page([]);
+      search("");
+    }
+    window.addEventListener("aegiss:published", reload);
+    return () => window.removeEventListener("aegiss:published", reload);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ task: String(task ?? 0), q: query, before: String(pages.at(-1) ?? 0) });
+    const timer = setTimeout(() => {
+      runtimeFetch<{ items: Item[] }>(`${root}?${params}`, { signal: controller.signal, cache: "no-store" })
+        .then((r) => {
+          if (!controller.signal.aborted) {
+            set(r.items);
+            fail(false);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) fail(true);
+        });
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [root, task, query, pages]);
+  async function action(item: Item, op: "reference" | "withdraw") {
+    if (
+      op === "withdraw" &&
+      !confirm(
+        t(
+          "撤回后将禁止新引用和 Agent 读取。保留历史记录，已读取的副本不会被删除。",
+          "Stop new references and agent reads? Existing copies and receipts remain.",
+        ),
+      )
+    )
+      return;
+    wait(true);
+    fail(false);
+    try {
+      await runtimeMutate(`${root}/${item.id}/${op}`, op === "reference" ? { task } : {});
+      page((current) => [...current]);
+    } catch {
+      fail(true);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className={task ? "mt-3 space-y-3" : "space-y-4 text-sm"}>
+      <p className="text-muted-foreground text-xs">
+        {task
+          ? t(
+              "引用固定版本，Agent 在下一轮可见。任务仍需独立验证。",
+              "Pin a version for the next agent turn. Verify evidence in this task.",
+            )
+          : t(
+              "从领域资料或任务文件中选择文件发布。只有已发布的版本可供 Agent 检索。",
+              "Publish files from domain materials or a task. Agents can search published versions only.",
+            )}
+      </p>
+      <Input
+        placeholder={t("搜索名称、摘要或正文", "Search name, summary or text")}
+        value={query}
+        onChange={(e) => {
+          show(undefined);
+          search(e.target.value);
+          page([]);
+        }}
+      />
+      {error && <p role="alert">{t("操作失败，请刷新后重试", "Could not complete the action. Refresh and retry.")}</p>}
+      {!items.length && !error && (
+        <p className="text-muted-foreground">{t("暂无匹配的成果", "No matching versions")}</p>
+      )}
+      {items.map((a) => (
+        <article key={a.id} className="min-w-0 space-y-2 border-t pt-3 [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-2">
+            <strong>{a.name}</strong>
+            <Badge variant="outline">
+              v{a.version} · #{a.id}
+            </Badge>
+            {a.withdrawn_at && <Badge variant="secondary">{t("已撤回", "Withdrawn")}</Badge>}
+            {a.referenced_at && (
+              <Badge>
+                {t("已引用", "Pinned")} · {new Date(a.referenced_at).toLocaleString()}
+              </Badge>
+            )}
+          </div>
+          {a.excerpt && <blockquote className="whitespace-pre-wrap border-l-2 pl-2 text-sm">{a.excerpt}</blockquote>}
+          {a.summary && <p>{a.summary}</p>}
+          <div className="text-muted-foreground text-xs">
+            {a.source_task ? (
+              <a className="underline" href={`/tasks/?project=${project}&id=${a.source_task}&tab=files`}>
+                {t("任务", "Task")} #{a.source_task}
+              </a>
+            ) : (
+              t("领域资料", "Domain materials")
+            )}{" "}
+            · {a.source_path} · {a.size} B · {new Date(a.created_at).toLocaleString()}
+            <p className="font-mono">SHA-256 {a.sha256}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {task && !a.referenced_at && !a.withdrawn_at && (
+              <Button size="sm" disabled={busy} onClick={() => action(a, "reference")}>
+                {t("引用此版本", "Pin version")}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => show(preview === a.id ? undefined : a.id)}
+            >
+              {t("预览", "Preview")}
+            </Button>
+            <a className="underline" href={`${root}/${a.id}`}>
+              {t("下载", "Download")}
+            </a>
+            {!task && !a.withdrawn_at && (
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => action(a, "withdraw")}>
+                {t("撤回", "Withdraw")}
+              </Button>
+            )}
+          </div>
+          {preview === a.id && <DocumentPreview project={project} item={a} />}
+        </article>
+      ))}
+      {!!pages.length && (
+        <Button variant="outline" onClick={() => page(pages.slice(0, -1))}>
+          {t("上一页", "Previous")}
+        </Button>
+      )}
+      {items.length === 50 && (
+        <Button variant="outline" onClick={() => page([...pages, items[49].id])}>
+          {t("下一页", "Next")}
+        </Button>
+      )}
+    </div>
+  );
+}

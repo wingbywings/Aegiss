@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+# Standardized isolated sandbox image for Aegiss worker and chat execution.
+# Compatible with non-root execution (1000:1000) and read-only rootfs (+ /workspace & /tmp tmpfs).
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    dnsutils \
+    git \
+    gzip \
+    iputils-ping \
+    jq \
+    openssh-client \
+    procps \
+    python3 \
+    python3-pip \
+    python3-venv \
+    ripgrep \
+    tar \
+    unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 sandbox \
+    && useradd -u 1000 -g 1000 -m -s /bin/bash sandbox \
+    && install -d -o 1000 -g 1000 -m 0755 /workspace
+
+WORKDIR /workspace
+USER 1000:1000
+ENV HOME=/home/sandbox PATH="/home/sandbox/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CMD ["sleep", "infinity"]

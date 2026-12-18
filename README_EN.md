@@ -1,0 +1,161 @@
+# Aegiss
+
+[简体中文](README.md) · [Release notes](CHANGELOG.md) · [Docs index](docs/README.md) · [Deployment guide](docs/Aegiss/15-Deployment.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+Aegiss is a self-hosted ReAct workbench. Organize tasks by domain, follow the planner and workers in their sessions, and review goals, evidence and files. The single binary embeds the static web application with least-privilege isolation and encrypted secret storage by default.
+
+## Key Capabilities
+
+- **ReAct Tasks & Multi-Turn Collaboration**: Track the Planner and concurrent Workers, inspect the intent DAG, send `/btw` side questions, and verify goal evidence; chat with the built-in `@auto` technical expert or custom [domain agents](docs/Aegiss/11-WebUI.md#独立对话与技术专家) under **Conversations**.
+- **Domain Library, Artifacts & Knowledge Graph**: Keep materials, task attachments, and versioned artifacts scoped per domain; verify facts and conventions in **Memory & knowledge graph** and recall reviewed entries by domain and applicability.
+- **Global Skills & MCP Services**: Manage `SKILL.md` skills and inspect call history under **Skills & MCP → Skills**; configure global or domain-scoped `stdio`, `http`, and `sse` [MCP services](docs/Aegiss/15-Deployment.md#mcp-服务) and authorize roles under **Models & roles → Role models** or [domain agents](docs/Aegiss/11-WebUI.md#agent-工具).
+- **Sandbox Isolation & Approval Governance**: Enforce global tool approval rules with optional Jev model review; run Docker sandboxes through the least-privilege `docker-proxy` with `CAP_NET_RAW` disabled by default; protect domain credentials, LLM API keys, MCP env secrets, and instance settings with AES-256-GCM encryption and redaction.
+
+## Quick start
+
+These commands target macOS and Linux. ReAct tasks require a configured model. Choose one setup, then open the [local workbench](http://127.0.0.1:8585/).
+
+| Environment | Setup |
+| --- | --- |
+| PostgreSQL is already running | [Native](#native) with a prebuilt ZIP or source |
+| Start PostgreSQL and Aegiss together | [Docker Compose](#docker-compose) with the repository's Compose file |
+
+To build from source, start in the Aegiss source directory containing `cmd/aegiss`. Install Bash, Go 1.26.10 or later, Node.js (24 recommended), npm, and rsync. `./build.sh` statically exports the ReAct workbench, embeds it into the single binary, and compiles the recovery tool. `./install.sh` and `./update.sh` manage Docker/local installation, snapshot upgrades, and rollbacks.
+
+### Native
+
+This example assumes your current user can connect to a local PostgreSQL server (tested with 16) and create a database.
+
+1. **Prepare the binaries.** If you have a ZIP for your platform, verify its SHA-256 against the supplied checksum, extract it, and enter the directory containing `aegiss` and `aegiss-recovery`. Skip to step 2. For a source build, run the following commands.
+
+   ```bash
+   ./build.sh
+   cd "dist/aegiss-$(go env GOOS)-$(go env GOARCH)"
+   ```
+
+2. **Create the database once and start the service.** Aegiss applies migrations and pairs the database with the data directory on first startup.
+
+   ```bash
+   createdb aegiss
+   export AEGISS_PG_DSN='dbname=aegiss'
+   export AEGISS_DATA_DIR="$HOME/.aegiss/data"
+   ./aegiss
+   ```
+
+   If you already have a dedicated empty database, skip `createdb` and set `AEGISS_PG_DSN` to its connection string, such as `postgresql://aegiss:YOUR_PASSWORD@127.0.0.1:5432/aegiss?sslmode=disable`. You can also use `config.example.json` to create `config.json` beside the binary. The environment variable takes precedence.
+
+Stop with `Ctrl+C`. To restart in a new shell, set the same database and data directory variables and run `./aegiss`. To change the port, run `./aegiss -addr 127.0.0.1:8686`.
+
+For local, tunnel and LAN access together, run `./aegiss -addr "127.0.0.1:8585,192.0.2.10:8585"`, replacing the second IP with your LAN address. You can also set `AEGISS_LISTEN` to the same list. Point DNS or a forwarding endpoint at either listener. Use plain HTTP only on trusted networks; when running behind a trusted HTTPS reverse proxy, set `AEGISS_TRUST_PROXY=1`.
+
+### Docker Compose
+
+Install Docker, Compose, and OpenSSL. The included stack runs PostgreSQL 16, the least-privilege `docker-proxy`, and Aegiss with isolated Docker sandboxes enabled by default (`AEGISS_SANDBOX_MODE=docker`, `AEGISS_SANDBOX_TRANSPARENT=false`) so standalone chats and task Workers have working `Bash` and internet access out of the box. You can run `./install.sh --docker` directly, or run the command below once from the repository root to populate a random database password, `AEGISS_DOCKER_PROXY_TOKEN`, and an absolute `AEGISS_HOST_DATA_DIR` without overwriting an existing `.env`.
+
+```bash
+(
+  umask 077
+  set -C
+  mkdir -p ./data
+  password=$(openssl rand -hex 24) &&
+    proxy_token=$(openssl rand -hex 32) &&
+    host_data=$(pwd)/data &&
+    sed \
+      -e "s/replace_with_a_unique_password/$password/g" \
+      -e "s/^AEGISS_DOCKER_PROXY_TOKEN=$/AEGISS_DOCKER_PROXY_TOKEN=$proxy_token/" \
+      -e "s|^AEGISS_HOST_DATA_DIR=.*|AEGISS_HOST_DATA_DIR=$host_data|" \
+      .env.example > .env
+)
+```
+
+If you have an image archive for your architecture, load it with `docker load -i filename.tar.gz`, set `AEGISS_IMAGE` in `.env` to the loaded image name and version tag, and skip the build below.
+
+For a source build, compile a Linux binary for the Docker engine's architecture, then build both the main image and the standardized sandbox image (`aegiss-sandbox:local`):
+
+```bash
+./build.sh --target "linux/$(docker version --format '{{.Server.Arch}}')"
+docker build -t aegiss:local .
+docker build -f Dockerfile.sandbox -t aegiss-sandbox:local .
+```
+
+Create the isolated sandbox bridge network once if it does not exist yet (`./install.sh` / `./update.sh` create it automatically):
+
+```bash
+docker network create --driver bridge --opt com.docker.network.bridge.enable_icc=false --label aegiss.managed=true aegiss-sandbox
+```
+
+Start the stack and wait for the database health check.
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+Use `docker compose logs -f aegiss` to inspect logs, `docker compose stop` to stop, and `docker compose up -d` to start again. Keep `.env`, the `postgres_data` volume, and the host `AEGISS_HOST_DATA_DIR` directory (`docker compose down -v` deletes database volumes). When upgrading from an older deployment that used the legacy `aegiss_data` named volume, copy its contents into `AEGISS_HOST_DATA_DIR` while stopped:
+
+```bash
+docker run --rm -v aegiss_aegiss_data:/from -v "$(pwd)/data:/to" alpine sh -c 'cp -a /from/. /to/'
+```
+
+If port 8585 is busy, change `AEGISS_PORT` in `.env` and run `docker compose up -d` again. To disable Docker sandboxes in minimal environments, pass `./install.sh --no-sandbox` or set `AEGISS_SANDBOX_MODE=local`.
+
+## Run your first task
+
+Open the [workbench](http://127.0.0.1:8585/). You can also run `curl -fsS http://127.0.0.1:8585/api/health` in another terminal. Look for `"status":"ready"` and, before account setup, `"setup_required":true`. Adjust the URL if you changed the port.
+
+1. Set an administrator password of at least 10 characters and no more than 72 UTF-8 bytes. Create a domain from the sidebar.
+2. In **System → Models & roles → Model catalog**, add and test a model. Models configured by environment variables appear automatically with the **Imported from environment** label. Drag models under **Fallback order** or disable individual models with the switch. The first available model is the default. Environment keys stay on the host.
+3. In **ReAct Tasks**, select **New task**. Try “Create hello.txt containing hello world in the task workspace and read it back to verify.” Set the optional worker limit and deadline, then select **Create and start**.
+4. Follow the sessions, review the goals and evidence, and check the delivered file. See the [workbench guide](docs/Aegiss/11-WebUI.md).
+
+## Optional configuration
+
+Sign in and open [System Settings](http://127.0.0.1:8585/settings/). Search by feature or environment variable name. **Save & apply** updates new requests and newly claimed work. Nonempty environment overrides lock the corresponding fields. See [settings and backups](docs/Aegiss/15-Deployment.md#web-系统设置).
+
+| Feature | Setup |
+| --- | --- |
+| Chat and model planning | Under `/api/v1/llm/profiles` or **Models & roles → Model catalog**, add a model, select the provider (streaming SSE and SDK retries enabled by default), fetch upstream `/models` via `/api/v1/llm/models/fetch`, or run unsaved connectivity checks via `/api/v1/llm/test-draft` before saving. Supports PostgreSQL-backed failover pools, circuit-breaker health (`/api/v1/llm/health`), read-only call and planning policies (`GET /api/v1/llm/retry-policy`), and optional request and response recording that may contain sensitive content (`/api/v1/llm/records`). Choose any primary model, reorder fallbacks or exclude profiles from automatic fallback. Optional input and output prices enable cost estimates. |
+| Browser automation | Run `./scripts/ensure-browser-worker.sh` on the native host and restart the service; the Worker is granted access to the built-in `playwright-cli` skill by default. The v3 image supports screenshots, PDF, tabs, viewport changes, console output, video and traces. Agents can open public HTTPS URLs directly. If a local proxy uses Fake-IP (`198.18.0.0/15`), set `AEGISS_PUBLIC_DNS_FALLBACK=google` when launching natively (`./update-restart.sh` enables it by default); the public browser relay sends a standard browser `User-Agent`, surfaces Fake-IP blocks, and stops repeated retries on consecutive action failures. See [Playwright CLI](docs/Aegiss/15-Deployment.md#playwright-cli). |
+| File steps and task sandbox | All seven predefined file operations run in process. Configure ReAct and chat command sandboxes under Settings → Execution → Task sandbox. Docker Compose enables `docker-proxy` + `Dockerfile.sandbox` by default (`AEGISS_SANDBOX_MODE=docker`, `AEGISS_SANDBOX_TRANSPARENT=false`) and shares workspaces via `AEGISS_HOST_DATA_DIR`; sandboxes preserve standard DNS/outbound internet access by default and optionally accept `AEGISS_SANDBOX_PROXY_URL` / `AEGISS_SANDBOX_DNS`. Workers clone repositories in their own working directories as needed. |
+| Web search & page fetch | Built-in `web_search` and `WebFetch` tools: configure Tavily, Brave Search, Serper, or self-hosted SearXNG independently under **Settings → Execution → Web search** or via `AEGISS_WEBSEARCH_TAVILY_*`, `AEGISS_WEBSEARCH_BRAVE_*`, `AEGISS_WEBSEARCH_SERPER_*`, and `AEGISS_WEBSEARCH_SEARXNG_*` (SearXNG needs only a base URL with no API key, and Compose includes an optional `docker compose --profile searxng up -d` service at `http://searxng:8080` with Allow LAN HTTP; DuckDuckGo requires zero configuration), while `auto` mode selects `Tavily → Brave → Serper → SearXNG → DuckDuckGo` (each configured card supports direct one-click connection testing without confirmation dialogs, approval rules, and displays each provider's default official endpoint URL for troubleshooting when Base URL is blank; updating the global search proxy does not require re-entering saved API keys and shows a proxy security risk note under the input); proxy URL fields display in plain text unless embedded `user:pass@` credentials are present, and in Docker deployments use `http://host.docker.internal:<port>` instead of `127.0.0.1` (Compose maps `host.docker.internal:host-gateway`; enable Allow LAN in your host proxy) or clear the proxy field and set `AEGISS_PUBLIC_DNS_FALLBACK=google` for pure TUN Fake-IP (`198.18.0.0/15`) mode; `WebFetch` blocks loopback/private/metadata IP ranges by default (`AEGISS_WEBFETCH_ALLOW_PRIVATE=1` overrides on trusted labs) and honors `AEGISS_WEBFETCH_PROXY` or `HTTPS_PROXY`. |
+| MCP connections | Configure live `stdio` (local or sandbox), `http`, or `sse` MCP servers under `/api/v1/mcp-servers` or **Skills & MCP → MCP services**. Enabled services with empty tool lists are probed automatically. Use `POST /api/v1/mcp-servers/{id}/discover` to refresh manually. Pair with `Skill` + `DeferredTools` progressive unlocking (including ReAct Skill usage stats and inline `/skills/*/content` `SKILL.md` editing). |
+| Sandbox isolation | Bash commands run inside `toolguard` resource bounds and confined `/api/v1/sandbox/*` workspaces (`local` or `dockerproxy`-isolated Docker containers with `AEGISS_SANDBOX_ALLOW_NET_RAW=false` and `no-new-privileges:true` by default), with safe workspace file browsing/editing under `/api/v1/{projects,explorations}/{id}/files*`. |
+| Multi-turn ReAct runtime & live SSE | Run event-driven explorations via `/api/v1/explorations` (800ms-debounced `Planner`, 10-minute default heartbeat & thinking-only steering retry, startup `RecoverOpen`, two-stage timeout wrapup, dynamic `Worker` pool, budgeted `graph_overview`/`node_detail`/`prove_goal` & isolated trace tools, intent `pause`/`resume`/`rerun`, `coldgraph` compaction, async `MainAgent` + `/chat/stop`, zero-poll SSE) and async multi-turn chats via `/api/v1/conversations` (`/stop` cancellation, per-chat `llm_profile_id`, `norma/transcript` resume, and role-isolated `/btw` via `/side-questions`); live server logs stream at `/api/v1/logs/stream`. |
+| Approvals | Under **System → Approvals**, configure one set of rules for all domains and inspect decisions and execution results. Resolve requests in tasks, conversations or the approval queue. See [tool approvals](docs/Aegiss/08-PermissionsAndIsolation.md#工具审批). |
+| Optional Jev review | Under **Approvals → Global review settings**, add a Jev instance, test the connection and save the instance. Select the instance under **Reviewer**. You can [simulate the policy](docs/Aegiss/08-PermissionsAndIsolation.md#jev-策略模拟) before enabling **Review unmatched calls with a model**. Save global settings to apply the selection. Instances are encrypted separately and changes apply to the next review without a restart. |
+| Deployment, upgrade & rollback | Automated Docker & local setup via `./install.sh` and `./update.sh` (port `8585`, Docker deployments enable `docker-proxy` sandbox by default with `--no-sandbox` fallback, timezone-aware `zh`/`en` prompts, pre-upgrade snapshots with `pg_dump`, auto-rollback on failed health checks, verified by `scripts/deploy_test.sh`); set `AEGISS_TRUST_PROXY=1` behind a trusted HTTPS reverse proxy (`X-Forwarded-Proto`); authentication, webhook, and MCP endpoints enforce per-IP rate limiting and HTTP responses include `X-Frame-Options`, `Referrer-Policy`, and `Content-Security-Policy` headers; plus live runtime metrics & Web self-update orchestration via `/api/v1/system/metrics` and `/api/v1/system/update/*`. |
+| Web console | `/tasks/` (ReAct transcript, inline approval cards, DAG graph, `Steer/Kill`, intent controls, `/btw` dialog, workspace file explorer/editor, task sandbox `reset/remove`), `/chat/` (async conversations + `/stop` + profile picker + rename/`/btw` dialogs), `/materials/` (domain materials), `/artifacts/` (artifact library), `/knowledge/` (memory and knowledge graph), `/skills/` (global skills, MCP services and agent calls), `/approvals/` (approval history, guard rules, model review), and `/settings/` (global role models, domain management, instance settings, LLM pool + model fetch + draft test, wire record modal, sandbox override persistence, live logs SSE & system metrics/self-update dashboard). All form input, create/edit, selection, and side-question flows use modal dialogs that do not auto-dismiss on outside clicks so unsaved input is preserved. |
+| Domain credentials and the Aegiss MCP server | New domains have external MCP access disabled by default. Enable **Allow external MCP clients** under **Domain management → Domain profile**. Configure global tokens under **System Settings → External MCP server → Server settings**. With a global token, pass `project_id` to each domain tool. First startup generates a vault key by default to encrypt domain credentials, stored LLM API keys (`llm_profiles.api_key`), and MCP environment secrets (`mcp_servers.env`) at rest with AES-256-GCM. Back up `.credential-key` in the data directory separately from the database. Check the key source under **System Settings → Access → Encryption keys**. Manage credentials under **Domain management → Domain credentials**. Under **External MCP server**, use **API tokens** to issue and revoke tokens and **MCP audit log** to review external tool calls. Create scoped Bearer tokens via `/api/v1/tokens`, and inspect audit logs at `/api/v1/mcp/audit` for external `POST /api/v1/mcp` calls. `list_tasks` and `spawn_task` operate on ReAct workbench tasks, while `list_project_tasks` lists built-in file workflow tasks. See [tools and scopes](docs/Aegiss/10-APIDesign.md#mcp). |
+| Recovery and backups | Use the bundled `aegiss-recovery` to [encrypt instance or domain backups](docs/Aegiss/15-Deployment.md#一致性恢复演练) and restore into a new database and data directory. See the [build, upgrade and rollback procedures](docs/Aegiss/15-Deployment.md#构建与更新). |
+
+Compose stores Web settings on the host directory mounted at `AEGISS_HOST_DATA_DIR`. To pin a setting, pass the variable in `services.aegiss.environment` in the [Compose file](docker-compose.yml) and run `docker compose up -d` again.
+
+If `npm ci` stalls during the sharp Homebrew check on macOS, retry with `SHARP_IGNORE_GLOBAL_LIBVIPS=1 ./build.sh`. Keep the same `--target` argument for a container build.
+
+## Manual GitHub Release
+
+Maintainers can manually publish any semver version (such as `v0.1.0` or `v1.0.0-rc.1`) to GitHub Releases using either method below. Release notes automatically extract the matching `## [version]` section from [CHANGELOG.md](CHANGELOG.md).
+
+1. **Local CLI (`./release.sh`)**: Requires GitHub CLI (`gh auth login`) and the target commit pushed to `origin` (or pass `--push`).
+
+   ```bash
+   # Run checks, cross-build 5 platform ZIPs locally, verify SHA256SUMS, and publish atomically
+   ./release.sh v0.1.0
+
+   # Create a draft release without updating :latest, or update an existing release
+   ./release.sh v0.1.0 --draft
+   ./release.sh v0.1.0 --overwrite
+
+   # Dispatch GitHub Actions Release workflow (binaries + multi-arch GHCR images) and watch
+   ./release.sh v0.1.0 --ci --watch
+   ```
+
+   Supports `--dry-run`, `--target <REF>`, `--prerelease`/`--no-prerelease`, `--skip-build`, `--skip-tests`, and `--no-docker`. Run `./release.sh --help` or see [build and update procedures](docs/Aegiss/15-Deployment.md#构建与更新).
+
+2. **GitHub Actions Web UI (`workflow_dispatch`)**: Open **Actions → Release → Run workflow**, enter `tag` (e.g. `v0.1.0`), and optionally configure `target_ref` (defaults to the existing tag or selected branch HEAD), `draft`, `prerelease` (`auto` detects `-` suffixes), `publish_docker`, and `overwrite_release`. The workflow verifies backend/frontend builds, publishes multi-arch GHCR images when enabled, uploads all `.zip` archives and `SHA256SUMS` to a draft release, and atomically finalizes it.
+
+## Documentation and license
+
+[Docs index](docs/README.md) · [Scripts guide](scripts/README.md) · [Architecture](docs/Aegiss/00-Overview.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
+
+Aegiss builds on general-purpose infrastructure from ARTEX. See the Git history for prior contributions and [LICENSE](LICENSE) (GNU AGPL-3.0) for the applicable terms.

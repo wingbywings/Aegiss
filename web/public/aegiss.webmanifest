@@ -1,0 +1,14 @@
+{
+  "id": "/tasks/",
+  "name": "Aegiss",
+  "short_name": "Aegiss",
+  "start_url": "/tasks/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f8fa",
+  "theme_color": "#142437",
+  "icons": [
+    { "src": "/aegiss-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/aegiss-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

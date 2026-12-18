@@ -1,0 +1,240 @@
+package agentrt
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
+	acperm "github.com/Autumn-27/norma/permission"
+	"github.com/Autumn-27/norma/transcript"
+	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/intercept"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
+	"github.com/wingbywings/Aegiss/internal/toolguard"
+	"github.com/wingbywings/Aegiss/sidequestion"
+)
+
+const workerDefaultPrompt = `You are a Worker agent executing one specific intent inside an autonomous task.
+
+Execution guidelines:
+1. Keep all created/modified files inside your workspace directory.
+2. Check existing context with graph_overview, node_detail, or search_all_worker_traces before repeating work already done by other workers.
+3. Immediately persist verified observations using record_fact (with intent_id, concrete evidence, and observed vs inferred confidence).
+4. Use add_hint only if the Planner needs to act before you finish. Your completion automatically wakes it.
+5. On an out-of-workspace denial, stop filesystem probes. Never try other commands to bypass it. Use domain_library for a referenced report. If unavailable, add_hint with the path, error and required input, then report blocked. Do not infer absence from denied access.
+6. Respect all operational constraints and return a concise one-sentence summary of verified outcomes.
+
+When the intent needs Git, use authorized Bash to make an independent git clone in ./repo under your intent directory (use separate names for multiple repositories). For local sources use --no-local. Never share a checkout, linked worktree or object store with another Worker. On resume verify the origin and base before reusing your own clone and preserve pending edits. Check the requested revision and report the base commit and resulting commit or patch. Keep credentials out of URLs and logs. Push only when authorized.`
+
+// WorkerSessionID returns the deterministic transcript session key for an intent.
+func WorkerSessionID(expID, intentID int64) string {
+	return fmt.Sprintf("exp%d-worker-i%d", expID, intentID)
+}
+
+type WorkerConfig struct {
+	CurrentEngine  func() *execution.Engine
+	Store          *db.AegissStore
+	KnowledgeIndex *db.KnowledgeIndex
+	Sandbox        *sandbox.Manager
+	Provider       llm.Provider
+	Model          string
+	DataDir        string
+	Transcripts    *transcript.Store
+	WindowTokens   int
+	MaxTurns       int
+	MaxDuration    time.Duration
+	NonStreaming   func() bool
+	NoaEnabled     func() bool
+	MaxTokens      func() int
+	Hooks          harness.HookRunner
+	NotifyWake     func()
+}
+
+// Worker executes a single claimed intent via a ReAct loop.
+type Worker struct {
+	cfg WorkerConfig
+}
+
+func NewWorker(cfg WorkerConfig) *Worker {
+	return &Worker{cfg: cfg}
+}
+
+func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.ExplorationNode, workerName string, emit func(db.Activity)) (summary string, factsWritten int, reason harness.TerminalReason, err error) {
+	if w.cfg.Provider == nil || exp == nil || intent == nil || w.cfg.Store == nil {
+		return "", 0, "", fmt.Errorf("worker missing required dependencies")
+	}
+	ts := w.cfg.Store.ExplorationGraph(exp.ID)
+	toolSet := NewToolSet(ts, workerName)
+	toolSet.SetOwnerNode(intent.ID)
+	toolSet.SetNotify(w.cfg.NotifyWake)
+
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprintf("%d", exp.ID)}
+	taskRoot := filepath.Join(w.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
+	subdir := fmt.Sprintf("i%d", intent.ID)
+	workDir := filepath.Join(taskRoot, subdir)
+	visibleDir := workDir
+	if w.cfg.Sandbox != nil && w.cfg.Sandbox.Enabled() {
+		w.cfg.Sandbox.Acquire(sbTarget)
+		defer w.cfg.Sandbox.Release(sbTarget)
+		ctx = sandbox.WithTarget(ctx, sbTarget)
+		taskRoot = w.cfg.Sandbox.Config().LocalRootFor(sbTarget)
+		workDir = filepath.Join(taskRoot, subdir)
+		visibleDir = sandbox.HostToContainerPath(taskRoot, workDir)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		return "", 0, "", fmt.Errorf("prepare worker directory: %w", err)
+	}
+	ctx = db.WithReportDirectory(ctx, filepath.Dir(taskRoot))
+	ctx = execution.WithMCPRunInfo(ctx, execution.MCPRunInfo{
+		WorkDir:   workDir,
+		TmpDir:    filepath.Join(workDir, ".tmp"),
+		ProjectID: exp.ProjectID,
+		TaskID:    exp.ID,
+	})
+
+	var payload map[string]any
+	_ = json.Unmarshal(intent.Payload, &payload)
+	intentSummary, _ := payload["summary"].(string)
+	intentDetail, _ := payload["detail"].(string)
+	assembled, err := execution.AssembleSessionTools(ctx, execution.AssemblyConfig{
+		CurrentEngine:  w.cfg.CurrentEngine,
+		KnowledgeIndex: w.cfg.KnowledgeIndex,
+		KnowledgeScope: exp.Description + " " + intentSummary,
+		TaskID:         exp.ID,
+		IntentID:       intent.ID,
+		Store:          w.cfg.Store,
+		Sandbox:        w.cfg.Sandbox,
+		DataDir:        w.cfg.DataDir,
+		ProjectID:      exp.ProjectID,
+		AgentRole:      "worker",
+		WorkDir:        taskRoot,
+		DefaultSubdir:  subdir,
+		ExtraTools:     toolSet.WorkerTools(),
+		OnSkillLoad: func(skillID int64, name string) {
+			go func() {
+				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_ = w.cfg.Store.RecordReactSkillUse(rCtx, exp.ProjectID, skillID, name, "worker", workerName)
+			}()
+		},
+	})
+	if err != nil {
+		return "", 0, "", err
+	}
+	defer assembled.Cleanup()
+
+	sysText := workerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nAssigned Intent #%d: %s", visibleDir, intent.ID, intentSummary)
+	var spec db.EvidenceFields
+	if json.Unmarshal(intent.Payload, &spec) == nil && spec.ReviewOf > 0 {
+		sysText += fmt.Sprintf("\nIndependently review fact #%d. Inspect it with node_detail, check the actual artifacts or rerun the specified tests in your workspace. Leave the original unchanged. Use record_fact with observed evidence and review_result passed, failed or blocked. Report missing access or prerequisites as blocked.", spec.ReviewOf)
+	}
+	if cons, _ := ts.ListConstraints(ctx); len(cons) > 0 {
+		var cb strings.Builder
+		cb.WriteString("\n\nOperational Constraints:")
+		for _, c := range cons {
+			fmt.Fprintf(&cb, "\n- [%s] %s", strings.ToUpper(c.Mode), c.Rule)
+		}
+		sysText += cb.String()
+	}
+	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
+
+	tc := TaskClockFrom(ctx)
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.cfg.MaxDuration)
+	sessionID := WorkerSessionID(exp.ID, intent.ID)
+
+	ctx = intercept.WithReviewContext(ctx, workDir, intercept.ReviewBackground{})
+	opts := agentcore.Options{
+		Provider:        assembled.GuardProvider(w.cfg.Provider),
+		SystemPrompt:    system,
+		DynamicBoundary: boundary,
+		Tools:           assembled.Tools,
+		// Assembly already hides deferred tools and supplies their bound registry.
+		// The SDK's Monitor would otherwise start commands outside our workspace guard.
+		DisableBackgroundTasks: true,
+		PermissionMode:         acperm.ModeBypass,
+		Hooks:                  w.cfg.Hooks,
+		BashEnv:                toolguard.EnsureTempEnv(workDir, nil),
+		WorkingDir:             workDir,
+		ToolOutputDir:          filepath.Join(workDir, ".tool-out"),
+		MaxTurns:               w.cfg.MaxTurns,
+		MaxDuration:            maxDur,
+		Compaction:             compactionConfig(w.cfg.WindowTokens),
+		Settlement:             wrapupSettlementForTask("worker", []string{"Bash", "Write", "Edit", "MultiEdit"}, clamped),
+		NonStreaming:           w.cfg.NonStreaming != nil && w.cfg.NonStreaming(),
+		MaxTokens:              maxTokensOrZero(w.cfg.MaxTokens),
+	}
+	if w.cfg.Transcripts != nil {
+		opts.Transcript = w.cfg.Transcripts
+		opts.SessionID = sessionID
+	}
+	configureSessionExtras(&opts, assembled.Selection, nil, w.cfg.NoaEnabled, w.cfg.DataDir, sessionID)
+	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, IntentID: intent.ID}, w.cfg.Model, w.cfg.WindowTokens)
+
+	s := agentcore.NewSession(opts)
+	defer s.Close()
+	if w.cfg.Transcripts != nil {
+		_ = s.Resume(sessionID)
+		assembled.RefreshHistory(s.Messages())
+	}
+	execution.SeedUnlockFromHistory(s.Messages(), assembled.UnlockSkill)
+
+	input := fmt.Sprintf("Execute Intent #%d: %s", intent.ID, intentSummary)
+	if strings.TrimSpace(intentDetail) != "" {
+		input += "\nDetails: " + intentDetail
+	}
+	// A denial is an access problem, not proof of absence. Notify the planner
+	// once and stop repeated probes without cancelling the parent task.
+	var denied int
+	linked := len(db.RelatedTasks(exp.Goal+"\n"+exp.Description)) > 0
+	turn, stop := context.WithCancel(ctx)
+	defer stop()
+	text, reason, runErr := CaptureRunSession(turn, s, input, func(a db.Activity) {
+		if a.Kind == "tool_result" && a.Tool == "domain_library" && !a.IsError && strings.Contains(a.Summary, "\"source_task\"") {
+			denied = 0
+		}
+		if linked && reportAccessDenied(a) {
+			denied++
+			if denied == 1 {
+				_, err := ts.AddNode(ctx, db.NodeKindHint, map[string]any{"summary": fmt.Sprintf("Intent #%d: report access denied, not evidence of absence. Use domain_library(source_task=ID) or request the original. Do not probe outside the task.", intent.ID)}, 0, "active", workerName)
+				if err == nil {
+					toolSet.wake()
+				}
+			}
+			if denied >= 3 {
+				stop()
+			}
+		}
+		if emit != nil {
+			a.Worker = workerName
+			a.NodeID = &intent.ID
+			emit(a)
+		}
+	})
+	if denied >= 3 && ctx.Err() == nil {
+		return "", toolSet.FactsWritten, reason, fmt.Errorf("repeated workspace access denials: use domain_library for the referenced task or request its report")
+	}
+	return firstLine(text, 300), toolSet.FactsWritten, reason, runErr
+}
+
+func reportAccessDenied(a db.Activity) bool {
+	if a.Kind != "tool_result" {
+		return false
+	}
+	switch a.Tool {
+	case "Read", "Glob", "Grep", "LS":
+		return a.IsError && (strings.Contains(a.Summary, "outside task workspace") || strings.Contains(a.Summary, "outside sandbox workspace"))
+	case "Bash":
+		return (strings.Contains(a.Detail, "/explorations/") || strings.Contains(a.Detail, "/tasks/")) && strings.Contains(a.Detail, "Operation not permitted")
+	case "domain_library":
+		return a.IsError && strings.Contains(a.Summary, "Referenced report unavailable")
+	}
+	return false
+}

@@ -1,0 +1,72 @@
+package runstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"reflect"
+
+	"github.com/wingbywings/Aegiss/skills"
+)
+
+// Install one copy per instance and preserve its review across restarts.
+func seedBuiltinSkills(ctx context.Context, q *sql.Conn, fresh bool) error {
+	entries, err := skills.Catalog()
+	if err != nil {
+		return err
+	}
+	tx, err := q.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, entry := range entries {
+		if err := installBuiltin(ctx, tx, entry, fresh); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func installBuiltin(ctx context.Context, q *sql.Tx, pkg skills.Builtin, fresh bool) error {
+	manifest, err := json.Marshal(pkg.Manifest)
+	if err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `WITH upgraded AS (
+ UPDATE public.skill_candidates c SET archive_sha256=$1,manifest=$2::jsonb,review_revision=review_revision+1
+ WHERE c.upload_id IS NULL AND c.archive IS NULL AND c.merged_into IS NULL AND c.manifest->>'name'=$3
+ AND c.manifest->>'version' = ANY($4::text[]) AND c.review_state IN ('enabled','revoked','rejected')
+ AND NOT EXISTS(SELECT FROM public.skill_candidates WHERE merged_into IS NULL AND archive_sha256=$1)
+ RETURNING id,review_revision,archive_sha256,review_state
+ ), installed AS (
+		INSERT INTO public.skill_candidates(archive_sha256,manifest,review_state)
+		SELECT $1,$2::jsonb,'enabled' WHERE NOT EXISTS (
+			SELECT 1 FROM public.skill_candidates WHERE merged_into IS NULL AND manifest->>'name'=$3
+			AND ((upload_id IS NULL AND archive IS NULL) OR review_state='enabled'))
+		ON CONFLICT DO NOTHING RETURNING id,review_revision,archive_sha256
+	)
+	INSERT INTO public.skill_reviews(skill_id,review_revision,archive_sha256,decision)
+	SELECT id,review_revision,archive_sha256,'enabled' FROM installed UNION ALL SELECT * FROM upgraded`, pkg.SHA256, manifest, pkg.Manifest.Name, pkg.UpgradeFrom)
+	if err != nil || !fresh {
+		return err
+	}
+	for _, role := range pkg.DefaultRoles {
+		_, err = q.ExecContext(ctx, `INSERT INTO public.skill_agent_bindings(skill_id,agent_key)
+         SELECT id,$2 FROM public.skill_candidates WHERE archive_sha256=$1 AND merged_into IS NULL
+         AND upload_id IS NULL AND archive IS NULL AND review_state='enabled' ON CONFLICT DO NOTHING`, pkg.SHA256, role)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only a built-in row pinned to this exact archive can resolve embedded content.
+func (c SkillCandidate) BuiltinPackage() (skills.Package, bool) {
+	pkg, ok := skills.Lookup(c.Manifest.Name)
+	if !c.Builtin || !ok || c.SHA256 != pkg.SHA256 || !reflect.DeepEqual(c.Manifest, pkg.Manifest) {
+		return skills.Package{}, false
+	}
+	return pkg, true
+}

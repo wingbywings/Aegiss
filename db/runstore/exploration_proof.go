@@ -1,0 +1,219 @@
+package runstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+// ReviewOf identifies a fact, not a worker slot. Reusing a slot for a new
+// intent still creates a separate session and workspace.
+type EvidenceFields struct {
+	Delivery       string `json:"delivery,omitempty"`
+	DeliveryDigest string `json:"delivery_sha256,omitempty"`
+	ReviewOf       int64  `json:"review_of"`
+	ReviewGoal     int64  `json:"review_goal_id"`
+	Result         string `json:"review_result"`
+	Evidence       string `json:"evidence"`
+	Confidence     string `json:"confidence"`
+}
+
+type EvidenceGraph struct {
+	nodes                   map[int64]*ExplorationNode
+	fields                  map[int64]EvidenceFields
+	source, review, verdict map[int64]int64
+	proofs                  map[int64][]int64
+}
+
+func IndexEvidence(nodes []*ExplorationNode, edges []ExplorationEdge) *EvidenceGraph {
+	g := &EvidenceGraph{nodes: map[int64]*ExplorationNode{}, fields: map[int64]EvidenceFields{}, source: map[int64]int64{}, review: map[int64]int64{}, verdict: map[int64]int64{}, proofs: map[int64][]int64{}}
+	for _, n := range nodes {
+		g.nodes[n.ID] = n
+		if n.Kind != NodeKindIntent && n.Kind != NodeKindFact {
+			continue
+		}
+		var v EvidenceFields
+		if json.Unmarshal(n.Payload, &v) != nil {
+			continue
+		}
+		g.fields[n.ID] = v
+		if n.Kind == NodeKindIntent && v.ReviewGoal > 0 {
+			g.review[v.ReviewGoal] = max(n.ID, g.review[v.ReviewGoal])
+		}
+	}
+	for _, e := range edges {
+		switch e.Rel {
+		case RelYields:
+			g.source[e.DstID] = e.SrcID
+			if g.fields[e.DstID].Result != "" {
+				g.verdict[e.SrcID] = max(e.DstID, g.verdict[e.SrcID])
+			}
+		case RelProves:
+			g.proofs[e.DstID] = append(g.proofs[e.DstID], e.SrcID)
+		}
+	}
+	return g
+}
+
+func (g *EvidenceGraph) observed(id int64) bool {
+	n := g.nodes[id]
+	v := g.fields[id]
+	src := g.nodes[g.source[id]]
+	return n != nil && n.Kind == NodeKindFact && n.State == StateFactConfirmed && (v.Confidence == "" || v.Confidence == "observed") &&
+		strings.TrimSpace(v.Evidence) != "" && src != nil && src.Kind == NodeKindIntent && src.State == StateIntentDone
+}
+
+func (g *EvidenceGraph) CheckReview(goal, fact int64) error {
+	n := g.nodes[goal]
+	if n == nil || n.Kind != NodeKindGoal || n.State != StateGoalOpen || !g.observed(fact) || g.fields[g.source[fact]].ReviewOf != 0 {
+		return errors.New("review requires an open parent goal and an observed fact from a completed work intent")
+	}
+	if r := g.nodes[g.review[goal]]; r != nil && (r.State == StateIntentOpen || r.State == StateIntentRunning || r.State == StateIntentPaused) {
+		return errors.New("this goal already has a pending review")
+	}
+	return nil
+}
+
+// Both Planner proof submission and final settlement use the same rules.
+// A failed review can be superseded by a new review after rework.
+func (g *EvidenceGraph) CheckProof(goal int64, ids []int64) error {
+	if n := g.nodes[goal]; n == nil || n.Kind != NodeKindGoal || len(ids) == 0 {
+		return errors.New("expected a task goal and supporting facts")
+	}
+	review := g.review[goal]
+	target := g.fields[review].ReviewOf
+	original, verified := false, false
+	for _, id := range ids {
+		if !g.observed(id) {
+			return errors.New("cite observed facts with evidence from completed intents in this task")
+		}
+		src := g.source[id]
+		if g.fields[src].ReviewOf != 0 {
+			if src != review || g.fields[id].ReviewOf != target || id != g.verdict[review] || g.fields[id].Result != "passed" {
+				return errors.New("the cited review is unrelated, stale or has not passed")
+			}
+			verified = true
+		} else if id == target {
+			original = true
+		}
+	}
+	if review != 0 && (!original || !verified) {
+		return errors.New("cite the original fact and a passing result from the latest independent review")
+	}
+	return nil
+}
+
+func (g *EvidenceGraph) Complete() bool {
+	count := 0
+	for id, n := range g.nodes {
+		if n.Kind != NodeKindGoal {
+			continue
+		}
+		if n.State != StateGoalMet || g.CheckProof(id, g.proofs[id]) != nil {
+			return false
+		}
+		count++
+	}
+	return count > 0
+}
+
+func evidenceTx(ctx context.Context, tx *sql.Tx, exp int64) (*EvidenceGraph, error) {
+	nodes, err := explorationNodes(ctx, tx, exp)
+	if err != nil {
+		return nil, err
+	}
+	edges, err := explorationEdges(ctx, tx, exp)
+	if err != nil {
+		return nil, err
+	}
+	return IndexEvidence(nodes, edges), nil
+}
+
+func (es *ExplorationStore) RecordWorkerFact(ctx context.Context, intent int64, owner string, payload map[string]any) (int64, error) {
+	if err := es.bindDelivery(ctx, payload); err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = es.store.pool.QueryRowContext(ctx, `WITH fact AS (
+  INSERT INTO public.exploration_nodes(exploration_id,kind,payload,priority,state,origin)
+  SELECT exploration_id,'fact',$4::jsonb,0,'confirmed',owner FROM
+   (SELECT exploration_id,owner FROM public.exploration_nodes WHERE exploration_id=$1 AND id=$2 AND kind='intent'
+    AND state='running' AND owner=$3 FOR UPDATE) AS claimed RETURNING id
+ ) INSERT INTO public.exploration_edges(exploration_id,src_id,rel,dst_id)
+ SELECT $1,$2,'yields',id FROM fact RETURNING dst_id`, es.expID, intent, owner, string(jsonbClean(raw))).Scan(&id)
+	return id, err
+}
+
+// Serialize review dispatch with other reviews, proof submission and final settlement.
+func (es *ExplorationStore) addReview(ctx context.Context, raw []byte, priority int, origin string) (int64, error) {
+	var spec EvidenceFields
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return 0, err
+	}
+	tx, err := es.store.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE id=$1 AND status='open'
+	  AND (deadline_unix=0 OR deadline_unix>extract(epoch FROM now())) FOR UPDATE`, es.expID).Scan(&id); err != nil {
+		return 0, err
+	}
+	g, err := evidenceTx(ctx, tx, es.expID)
+	if err != nil {
+		return 0, err
+	}
+	if err := g.CheckReview(spec.ReviewGoal, spec.ReviewOf); err != nil {
+		return 0, err
+	}
+	err = tx.QueryRowContext(ctx, `WITH review AS (
+	  INSERT INTO public.exploration_nodes(exploration_id,kind,payload,priority,state,origin)
+	  VALUES ($1,'intent',$2::jsonb,$3,'open',$4) RETURNING id
+	) INSERT INTO public.exploration_edges(exploration_id,src_id,rel,dst_id)
+	SELECT $1,$5,'spawns',id FROM review RETURNING dst_id`, es.expID, string(jsonbClean(raw)), priority, utf8Clean(origin), spec.ReviewGoal).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (es *ExplorationStore) ProveGoal(ctx context.Context, goal int64, ids []int64, summary string) error {
+	tx, err := es.store.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var active int64
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE id=$1 AND status='open' FOR UPDATE`, es.expID).Scan(&active); err != nil {
+		return err
+	}
+	graph, err := evidenceTx(ctx, tx, es.expID)
+	if err != nil {
+		return err
+	}
+	if err = graph.CheckProof(goal, ids); err != nil {
+		return err
+	}
+	if _, err = graph.checkReports(ctx, tx, es.expID, goal, ids); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM public.exploration_edges WHERE exploration_id=$1 AND dst_id=$2 AND rel='proves'`, es.expID, goal); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO public.exploration_edges(exploration_id,src_id,rel,dst_id)
+ SELECT $1,unnest($3::bigint[]),'proves',$2 ON CONFLICT DO NOTHING`, es.expID, goal, ids); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE public.exploration_nodes SET state='met',payload=payload||jsonb_build_object('resolution',$3::text),
+ content_version=content_version+1,updated_at=now(),completed_at=now() WHERE exploration_id=$1 AND kind='goal' AND id=$2`, es.expID, goal, utf8Clean(summary)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
