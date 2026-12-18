@@ -226,6 +226,49 @@ func (s *AegissStore) ListConvActivities(ctx context.Context, convID, afterID in
 	return out, rows.Err()
 }
 
+// ConvActivityPage returns up to limit transcript rows before the cursor
+// (0 = newest) in chronological order. Model selections and usage rows are omitted.
+func (s *AegissStore) ConvActivityPage(ctx context.Context, convID, before int64, limit int) ([]Activity, bool, error) {
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.QueryContext(ctx, `
+		SELECT * FROM (
+			SELECT id, conversation_id, worker, kind, tool, tool_use_id, is_error,
+				summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+			FROM public.conversation_activities
+			WHERE conversation_id=$1 AND kind NOT IN ('model','usage')
+			  AND ($2::bigint=0 OR id<$2)
+			ORDER BY id DESC LIMIT $3
+		) recent ORDER BY id
+	`, convID, before, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(
+			&a.ID, &a.ConversationID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+		); err != nil {
+			return nil, false, err
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	more := len(out) > limit
+	if more {
+		out = out[1:]
+	}
+	return out, more, nil
+}
+
 func (s *AegissStore) InsertServerLog(ctx context.Context, level, tag, text string) (int64, error) {
 	var id int64
 	err := s.pool.QueryRowContext(ctx, `

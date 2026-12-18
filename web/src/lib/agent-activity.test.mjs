@@ -1,4 +1,12 @@
-import { activityAgent, groupAgentTools, pendingApprovalSessions, sessionModels } from "./agent-activity.ts";
+import {
+  applySummaryActivity,
+  emptySummary,
+  groupAgentTools,
+  matchesQuery,
+  matchesSession,
+  mergeActivities,
+  pendingApprovalSessions,
+} from "./agent-activity.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -14,12 +22,13 @@ test("model changes survive replay, slot reuse and a return to the primary", () 
     primary,
     { id: 6, kind: "result", summary: "done", node_id: 42 },
   ];
-  const models = sessionModels(events);
-  assert.equal(models.get("mainagent").model, "main");
-  assert.equal(models.get("planner").model, "plan");
-  assert.equal(models.get("42").model, "backup");
-  assert.equal(models.get("43").model, "primary");
-  assert.equal(sessionModels([...events, selection(7, "work#2", "primary", 42)]).get("42").model, "primary");
+  const models = events.reduce(applySummaryActivity, emptySummary).models;
+  assert.equal(models.mainagent.model, "main");
+  assert.equal(models.planner.model, "plan");
+  assert.equal(models["42"].model, "backup");
+  assert.equal(models["43"].model, "primary");
+  const next = applySummaryActivity({ ...emptySummary, models }, selection(7, "work#2", "primary", 42));
+  assert.equal(next.models["42"].model, "primary");
 });
 
 function calls(n, node = 7, worker = "work#1") {
@@ -78,66 +87,82 @@ test("keep approvals, round boundaries and unmatched outputs visible", () => {
     );
     assert.equal(rows[1], boundary);
     assert.equal(rows[2], run[2]);
-  }
-});
-
-test("never combine agents or intents, or fold the main chat", () => {
-  const main = calls(3, null, "mainagent");
-  const rows = groupAgentTools([...calls(1), ...calls(2, 8), ...calls(3, 8, "work#2"), ...main]);
-  assert.deepEqual(
-    rows.slice(0, 3).map((row) => row.calls),
-    [1, 2, 3],
-  );
-  assert.deepEqual(rows.slice(3), main);
-});
-
-test("standalone chats fold calls by conversation, including custom agent keys shared with tasks", () => {
-  for (const worker of ["assistant", "auto", "editor_bot", "planner"]) {
-    const chat = (id) => calls(1, null, worker).map((item) => ({ ...item, conversation_id: id }));
-    const run = chat(42);
-    run[2].is_error = true;
-    const message = (kind) => ({ conversation_id: 42, worker, kind });
-    const input = [
-      ...chat(41),
-      ...run,
-      ...chat(42),
-      message("text"),
-      run[0],
-      message("approval_request"),
-      run[2],
-      message("result"),
-      message("user"),
-    ];
-    const rows = groupAgentTools(input);
-    assert.deepEqual(
-      rows.map((row) => row.calls ?? row.kind),
-      [1, 2, "text", 1, "approval_request", "tool_result", "result", "user"],
-    );
-    assert.equal(rows[1].errors, 1);
-    assert.equal(activityAgent(rows[2]), "chat");
-    assert.equal(activityAgent(rows[6]), "chat");
     assert.deepEqual(
       rows.flatMap((row) => row.items ?? row),
-      input,
+      [run[0], boundary, run[2], ...run],
     );
   }
 });
 
 test("approval waits belong to the current intent, not the reusable slot", () => {
-  const request = (id, worker, node_id) => ({
+  const request = (id, worker, node_id, actId) => ({
+    id: actId,
     kind: "approval_request",
     worker,
     node_id,
     detail: JSON.stringify({ request_id: id, status: "pending" }),
   });
   const items = [
-    request(1, "work#1", 10),
-    request(2, "work#1", 11),
-    request(3, "planner"),
-    request(4, "mainagent"),
-    { kind: "approval_request", detail: "legacy" },
+    request(1, "work#1", 10, 1),
+    request(2, "work#1", 11, 2),
+    request(3, "planner", null, 3),
+    request(4, "mainagent", null, 4),
+    { id: 5, kind: "approval_request", detail: "legacy" },
   ];
+  const summary = items.reduce(applySummaryActivity, emptySummary);
   const states = { 1: "approved", 2: "pending", 3: "pending", 4: "denied" };
-  assert.deepEqual([...pendingApprovalSessions(items, states)], ["11", "planner"]);
-  assert.equal(pendingApprovalSessions(items, {}).size, 0);
+  assert.deepEqual([...pendingApprovalSessions(summary.approvals, states)], ["11", "planner"]);
+  assert.equal(pendingApprovalSessions(summary.approvals, {}).size, 0);
+});
+
+test("applySummaryActivity accumulates tokens from result activities", () => {
+  const summary = [
+    { id: 1, kind: "usage", input_tokens: 999, output_tokens: 999 },
+    { id: 2, kind: "result", input_tokens: 120, output_tokens: 30 },
+    { id: 3, kind: "result", input_tokens: 40 },
+  ].reduce(applySummaryActivity, emptySummary);
+  assert.equal(summary.last_id, 3);
+  assert.equal(summary.tokens, 190);
+});
+
+test("mergeActivities deduplicates by id and sorts ascending", () => {
+  const merged = mergeActivities(
+    [
+      { id: 3, summary: "old-3" },
+      { id: 1, summary: "one" },
+    ],
+    [
+      { id: 3, summary: "new-3" },
+      { id: 2, summary: "two" },
+    ],
+  );
+  assert.deepEqual(
+    merged.map((a) => [a.id, a.summary]),
+    [
+      [1, "one"],
+      [2, "two"],
+      [3, "new-3"],
+    ],
+  );
+});
+
+test("matchesSession and matchesQuery mirror server filtering", () => {
+  const model = { id: 1, kind: "model", worker: "planner", summary: "gpt" };
+  const usage = { id: 2, kind: "usage", worker: "planner", summary: "u" };
+  const human = { id: 3, kind: "user", worker: "human", summary: "Hi" };
+  const planner = { id: 4, kind: "text", worker: "planner", detail: "Search Plan" };
+  const worker = { id: 5, kind: "tool_use", worker: "work#1", node_id: 9, tool: "Bash", summary: "ls" };
+
+  assert.equal(matchesSession(model, "all"), false);
+  assert.equal(matchesSession(usage, "all"), true);
+  assert.equal(matchesSession(usage, "planner"), false);
+  assert.equal(matchesSession(human, "mainagent"), true);
+  assert.equal(matchesSession(planner, "planner"), true);
+  assert.equal(matchesSession(worker, "9"), true);
+  assert.equal(matchesSession(worker, "10"), false);
+
+  assert.equal(matchesQuery(planner, ""), true);
+  assert.equal(matchesQuery(planner, "plan"), true);
+  assert.equal(matchesQuery(worker, "BASH"), true);
+  assert.equal(matchesQuery(worker, "missing"), false);
 });

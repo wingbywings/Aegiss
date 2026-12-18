@@ -73,6 +73,13 @@ Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 
 
 `GET R` 为对比任务返回 `comparison=true`，等待时提供 `wait_reason`。显式恢复规划停滞的运行将使用新的请求键，续额或租约重领保留原有去重逻辑。格式修正最多尝试三次。
 
+### 活动分页
+
+- `GET /conversations/{id}/activities?before=0&limit=50`：当请求携带 `before` 参数时返回 `{ "items": [...], "has_more": bool }`，`items` 按 `id` 升序返回游标之前的最近一页记录（`before=0` 表示从最新一条开始），`limit` 默认 50、上限 200，自动排除 `model` 与 `usage` 活动。未携带 `before` 时保留原有的 `?after=` 增量返回行为。
+- `GET /explorations/{id}/activities?before=0&limit=50&session=all|mainagent|planner|<intent>&q=`：携带 `before` 时按 `session` 过滤（`mainagent`、`planner` 与指定 `<intent>` 额外排除 `usage`；所有视图均排除 `model`），支持可选 `q` 对 `summary`、`detail` 和 `tool` 做大小写不敏感匹配，按 `id` 升序返回 `{ "items": [...], "has_more": bool }`。未携带 `before` 时保留原有的 `?after=` 全量增量接口行为。
+- `GET /explorations/{id}/activity-summary`：返回任务活动聚合快照 `{ "last_id": int64, "tokens": int64, "models": { "<session>": { "id": int64, "model": string } }, "approvals": { "<request_id>": "<session>" } }`，用于初始化页签的 Token 统计、会话模型标识与待审批关联，而无需回放完整历史活动流。
+- SSE 订阅 `GET /conversations/{id}/events?after=<id>` 与 `GET /explorations/{id}/events?after=<id>` 支持通过 `?after=` 游标只推送分页快照之后的新增实时事件。
+
 ## 主要接口目录
 
 | 分类 | 方法与路径 | 关键输入及输出 |

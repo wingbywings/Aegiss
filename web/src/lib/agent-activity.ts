@@ -1,17 +1,83 @@
-import type { Activity } from "./runtime-api";
+import type { Activity, ActivitySummary } from "./runtime-api";
 
 type ToolGroup = { items: Activity[]; calls: number; errors: number; tools: string[] };
 
-// A worker slot can serve many intents. Replayed or late events must not
-// replace a more recent model selection for the same session.
-export function sessionModels(activities: Activity[]) {
-  const models = new Map<string, { id: number; model: string }>();
-  for (const item of activities) {
-    if (item.kind !== "model" || !item.summary) continue;
-    const key = String(item.node_id ?? item.worker);
-    if ((models.get(key)?.id ?? 0) < item.id) models.set(key, { id: item.id, model: item.summary });
+export const emptySummary: ActivitySummary = {
+  last_id: 0,
+  tokens: 0,
+  models: {},
+  approvals: {},
+};
+
+// Keep summary state consistent as live SSE activities arrive after the initial snapshot.
+export function applySummaryActivity(s: ActivitySummary, a: Activity): ActivitySummary {
+  const last_id = Math.max(s.last_id, a.id);
+  let tokens = s.tokens;
+  if (a.kind === "result") {
+    tokens += (a.input_tokens ?? 0) + (a.output_tokens ?? 0);
   }
-  return models;
+  let models = s.models;
+  if (a.kind === "model" && a.summary) {
+    const key = String(a.node_id ?? a.worker);
+    if ((s.models[key]?.id ?? 0) < a.id) {
+      models = { ...s.models, [key]: { id: a.id, model: a.summary } };
+    }
+  }
+  let approvals = s.approvals;
+  if (a.kind === "approval_request" && a.detail) {
+    try {
+      const id = JSON.parse(a.detail)?.request_id;
+      if (typeof id === "number" && Number.isFinite(id) && id > 0) {
+        const key = String(a.node_id ?? a.worker);
+        approvals = { ...s.approvals, [String(id)]: key };
+      }
+    } catch {
+      // Legacy activities may lack a structured request ID.
+    }
+  }
+  if (last_id === s.last_id && tokens === s.tokens && models === s.models && approvals === s.approvals) {
+    return s;
+  }
+  return { last_id, tokens, models, approvals };
+}
+
+// An old request stays in the transcript after it is decided. Only the
+// current graph snapshot can tell us whether a session is still waiting.
+export function pendingApprovalSessions(
+  approvals: Record<string, string>,
+  states?: Record<number, string>,
+): Set<string> {
+  const sessions = new Set<string>();
+  if (!states || !Object.values(states).includes("pending")) return sessions;
+  for (const [reqId, session] of Object.entries(approvals)) {
+    if (states[Number(reqId)] === "pending" && session) {
+      sessions.add(session);
+    }
+  }
+  return sessions;
+}
+
+export function mergeActivities(a: Activity[], b: Activity[]): Activity[] {
+  const byId = new Map<number, Activity>();
+  for (const item of a) byId.set(item.id, item);
+  for (const item of b) byId.set(item.id, item);
+  return [...byId.values()].sort((left, right) => left.id - right.id);
+}
+
+export function matchesSession(a: Activity, session: string): boolean {
+  if (a.kind === "model") return false;
+  if (session === "all") return true;
+  if (a.kind === "usage") return false;
+  if (session === "mainagent") return a.worker === "human" || a.worker === "mainagent";
+  if (session === "planner") return a.worker === "planner";
+  return a.node_id != null && String(a.node_id) === session;
+}
+
+export function matchesQuery(a: Activity, q: string): boolean {
+  const trimmed = q.trim();
+  if (!trimmed) return true;
+  const needle = trimmed.toLowerCase();
+  return [a.summary, a.detail, a.tool].some((field) => field?.toLowerCase().includes(needle));
 }
 
 export function activityAgent(item: Activity) {
@@ -56,21 +122,4 @@ export function groupAgentTools(activities: Activity[]): (Activity | ToolGroup)[
   }
   flush();
   return rows;
-}
-
-// An old request stays in the transcript after it is decided. Only the
-// current graph snapshot can tell us whether a session is still waiting.
-export function pendingApprovalSessions(activities: Activity[], states?: Record<number, string>) {
-  const sessions = new Set<string>();
-  if (!states || !Object.values(states).includes("pending")) return sessions;
-  for (const item of activities) {
-    if (item.kind !== "approval_request" || !item.detail) continue;
-    try {
-      const id = JSON.parse(item.detail)?.request_id;
-      if (states[id] === "pending") sessions.add(String(item.node_id ?? item.worker));
-    } catch {
-      // Legacy activities may lack a structured request ID.
-    }
-  }
-  return sessions;
 }

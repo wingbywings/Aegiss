@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -799,6 +801,168 @@ func (es *ExplorationStore) ListActivities(ctx context.Context, afterID int64, l
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+type ActivityPageFilter struct {
+	Session string
+	Before  int64
+	Limit   int
+	Query   string
+}
+
+var ErrInvalidActivitySession = errors.New("invalid_session")
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func likeEscape(s string) string {
+	return likeEscaper.Replace(s)
+}
+
+// ActivityPage returns up to Limit task activities matching f before f.Before
+// (0 = newest) in chronological order, and whether older rows exist.
+func (es *ExplorationStore) ActivityPage(ctx context.Context, f ActivityPageFilter) ([]Activity, bool, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
+	conds := []string{"exploration_id=$1", "kind<>'model'"}
+	args := []any{es.expID}
+	switch f.Session {
+	case "", "all":
+	case "mainagent":
+		conds = append(conds, "worker IN ('human','mainagent')", "kind<>'usage'")
+	case "planner":
+		conds = append(conds, "worker='planner'", "kind<>'usage'")
+	default:
+		intentID, err := strconv.ParseInt(f.Session, 10, 64)
+		if err != nil || intentID <= 0 {
+			return nil, false, ErrInvalidActivitySession
+		}
+		args = append(args, intentID)
+		conds = append(conds, fmt.Sprintf("intent_id=$%d", len(args)), "kind<>'usage'")
+	}
+	if f.Before > 0 {
+		args = append(args, f.Before)
+		conds = append(conds, fmt.Sprintf("id<$%d", len(args)))
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		args = append(args, "%"+likeEscape(q)+"%")
+		p := len(args)
+		conds = append(conds, fmt.Sprintf("(summary ILIKE $%d OR detail ILIKE $%d OR tool ILIKE $%d)", p, p, p))
+	}
+	args = append(args, limit+1)
+	query := fmt.Sprintf(`
+		SELECT * FROM (
+			SELECT id, exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
+				summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+			FROM public.task_activities
+			WHERE %s
+			ORDER BY id DESC LIMIT $%d
+		) recent ORDER BY id
+	`, strings.Join(conds, " AND "), len(args))
+	rows, err := es.store.pool.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(
+			&a.ID, &a.ExplorationID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+		); err != nil {
+			return nil, false, err
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	more := len(out) > limit
+	if more {
+		out = out[1:]
+	}
+	return out, more, nil
+}
+
+type SessionModel struct {
+	ID    int64  `json:"id"`
+	Model string `json:"model"`
+}
+
+type ActivitySummary struct {
+	LastID    int64                   `json:"last_id"`
+	Tokens    int64                   `json:"tokens"`
+	Models    map[string]SessionModel `json:"models"`
+	Approvals map[string]string       `json:"approvals"`
+}
+
+// ActivitySummary returns an ID-bounded snapshot of task token totals, latest
+// model selections per session, and approval request -> session mappings.
+func (es *ExplorationStore) ActivitySummary(ctx context.Context) (ActivitySummary, error) {
+	out := ActivitySummary{
+		Models:    make(map[string]SessionModel),
+		Approvals: make(map[string]string),
+	}
+	if err := es.store.pool.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(id),0),
+			COALESCE(SUM(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) FILTER (WHERE kind='result'),0)
+		FROM public.task_activities
+		WHERE exploration_id=$1
+	`, es.expID).Scan(&out.LastID, &out.Tokens); err != nil {
+		return out, err
+	}
+	if out.LastID == 0 {
+		return out, nil
+	}
+	modelRows, err := es.store.pool.QueryContext(ctx, `
+		SELECT DISTINCT ON (session) id, session, summary FROM (
+			SELECT id, COALESCE(intent_id::text, worker) AS session, summary
+			FROM public.task_activities
+			WHERE exploration_id=$1 AND kind='model' AND summary<>'' AND id<=$2
+		) m ORDER BY session, id DESC
+	`, es.expID, out.LastID)
+	if err != nil {
+		return out, err
+	}
+	defer modelRows.Close()
+	for modelRows.Next() {
+		var sm SessionModel
+		var session string
+		if err := modelRows.Scan(&sm.ID, &session, &sm.Model); err != nil {
+			return out, err
+		}
+		out.Models[session] = sm
+	}
+	if err := modelRows.Err(); err != nil {
+		return out, err
+	}
+	appRows, err := es.store.pool.QueryContext(ctx, `
+		SELECT COALESCE(intent_id::text, worker), detail
+		FROM public.task_activities
+		WHERE exploration_id=$1 AND kind='approval_request' AND id<=$2
+	`, es.expID, out.LastID)
+	if err != nil {
+		return out, err
+	}
+	defer appRows.Close()
+	for appRows.Next() {
+		var session, detail string
+		if err := appRows.Scan(&session, &detail); err != nil {
+			return out, err
+		}
+		var payload struct {
+			RequestID int64 `json:"request_id"`
+		}
+		if err := json.Unmarshal([]byte(detail), &payload); err != nil || payload.RequestID <= 0 {
+			continue
+		}
+		out.Approvals[strconv.FormatInt(payload.RequestID, 10)] = session
+	}
+	return out, appRows.Err()
 }
 
 func (es *ExplorationStore) ListIntentActivities(ctx context.Context, intentID int64, limit int) ([]Activity, error) {

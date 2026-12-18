@@ -1,5 +1,13 @@
 # Aegiss 更新记录
 
+## [Unreleased]
+
+- **会话固定高度内部滚动与历史分页加载**：
+  - 将「独立对话」消息区域调整为参照任务会话的固定高度内部滚动布局，避免长会话拉长整页，并把审批现场提示固定在滚动区上方。
+  - 为独立对话（`GET /api/v1/conversations/{id}/activities?before=&limit=`）与任务会话（`GET /api/v1/explorations/{id}/activities?before=&limit=&session=&q=`）新增后端游标分页，默认加载最近 50 条记录，向上滚动自动加载更早历史并保持阅读位置。
+  - 新增 `GET /api/v1/explorations/{id}/activity-summary` 聚合任务 Token、各会话最新模型及审批映射，前端仅通过 `?after=` 订阅最新事件流。
+  - 修复独立对话 SSE（`/api/v1/conversations/{id}/events`）重放历史时仅单次读取最早 500 条记录的问题，改为循环分页读取直到游标末尾。
+
 ## [v1.0.0] - 2026-12-18 · 首次公开发布（Initial Public Release）
 
 Aegiss 首个公开发行版本，提供完整的自托管 ReAct 任务工作台、领域隔离与审批治理、长期记忆与知识图谱，以及单二进制内嵌 Web 控制台。

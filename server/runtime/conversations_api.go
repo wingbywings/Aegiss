@@ -151,7 +151,22 @@ func (a *aegissAPI) listConvActivities(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	q := r.URL.Query()
+	if q.Has("before") {
+		before, err := strconv.ParseInt(q.Get("before"), 10, 64)
+		if err != nil || before < 0 {
+			aegissError(w, http.StatusBadRequest, "invalid_cursor")
+			return
+		}
+		items, more, err := a.store.ConvActivityPage(r.Context(), id, before, activityPageLimit(q.Get("limit")))
+		if err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+		aegissJSON(w, http.StatusOK, map[string]any{"items": items, "has_more": more})
+		return
+	}
+	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
 	items, err := a.store.ListConvActivities(r.Context(), id, after, 300)
 	if err != nil {
 		aegissStoreError(w, err)
@@ -321,12 +336,19 @@ func (a *aegissAPI) streamConvEvents(w http.ResponseWriter, r *http.Request) {
 	sendApprovals()
 
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	if hist, err := a.store.ListConvActivities(r.Context(), id, after, 500); err == nil {
+	for {
+		hist, err := a.store.ListConvActivities(r.Context(), id, after, 500)
+		if err != nil {
+			break
+		}
 		for _, item := range hist {
 			if item.ID > after {
 				after = item.ID
 			}
 			writeSSE(w, flusher, "activity", item)
+		}
+		if len(hist) < 500 {
+			break
 		}
 	}
 	flusher.Flush()

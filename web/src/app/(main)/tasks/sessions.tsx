@@ -8,17 +8,21 @@ import { IntentControls } from "@/components/console/exploration-graph";
 import { MessageInput } from "@/components/console/message-input";
 import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
+import { TranscriptHistory } from "@/components/console/transcript-history";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { pendingApprovalSessions, sessionModels } from "@/lib/agent-activity";
-import { consoleCopy, taskAgentLabel, taskRoundTitle } from "@/lib/console-i18n";
+import { useTailScroll } from "@/hooks/use-tail-scroll";
+import { matchesQuery, matchesSession, mergeActivities, pendingApprovalSessions } from "@/lib/agent-activity";
+import { consoleCopy, taskAgentLabel } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import {
   type Activity,
+  type ActivitySummary,
   chatExplorationMain,
   type Exploration,
   type ExplorationGraph,
+  getExplorationActivityPage,
   rerunBlockedExplorationIntents,
   stopExplorationMain,
 } from "@/lib/runtime-api";
@@ -46,7 +50,8 @@ function AgentStatus({ state }: { state: string }) {
 export function Sessions({
   task,
   graph,
-  acts,
+  live,
+  summary,
   modelDefaults,
   running,
   plannerPhase,
@@ -57,7 +62,8 @@ export function Sessions({
 }: {
   task: Exploration;
   graph: ExplorationGraph;
-  acts: Activity[];
+  live: Activity[];
+  summary: ActivitySummary;
   modelDefaults: Record<string, string>;
   running: boolean;
   plannerPhase: string;
@@ -70,19 +76,25 @@ export function Sessions({
   const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
   const copy = consoleCopy[locale];
   const [query, setQuery] = useState("");
+  const [debounced, setDebounced] = useState("");
   const [side, setSide] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [workerFilter, setWorkerFilter] = useState("");
-  const list = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
+  const [page, setPage] = useState<{ items: Activity[]; hasMore: boolean; loading: boolean; error: string }>({
+    items: [],
+    hasMore: false,
+    loading: true,
+    error: "",
+  });
+  const [retry, setRetry] = useState(0);
+  const gen = useRef(0);
   const intents = graph.nodes.filter((n) => n.kind === "intent");
   const active = intents.find((n) => String(n.id) === session);
-  const approvals = pendingApprovalSessions(acts, graph.approval_states);
-  const models = sessionModels(acts);
+  const approvals = pendingApprovalSessions(summary.approvals, graph.approval_states);
   function modelLabel(key: string, owner?: string) {
-    const model = models.get(key)?.model;
+    const model = summary.models[key]?.model;
     if (model) return `${t("模型", "Model")} · ${model}`;
     const preview = modelDefaults[owner ?? key] ?? (owner ? modelDefaults.worker : undefined);
     return preview ? `${t("预设", "Default")} · ${preview}` : t("模型待定", "Model pending");
@@ -124,28 +136,72 @@ export function Sessions({
   const grouped = [...fixedSessions, ...workers];
   const selected = grouped.find((row) => row.key === session);
   const title = selected?.title;
-  const shown = acts
-    .filter((a) => {
-      if (a.kind === "model") return false;
-      if (session === "all") return true;
-      if (a.kind === "usage") return false;
-      if (session === "mainagent") return a.worker === "human" || a.worker === "mainagent";
-      if (session === "planner") return a.worker === "planner";
-      return !!active && a.node_id === active.id;
-    })
-    .filter((a) => {
-      if (!query) return true;
-      const title = a.kind === "round" ? taskRoundTitle(locale, a.summary) : "";
-      return [a.summary, a.detail, a.tool, title].join(" ").toLowerCase().includes(query.toLowerCase());
-    });
-  const last = shown.at(-1)?.id;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on new events and when returning to the transcript
+
   useEffect(() => {
-    if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [last, session, side]);
+    const trimmed = query.trim();
+    const id = window.setTimeout(() => setDebounced(trimmed), 300);
+    return () => window.clearTimeout(id);
+  }, [query]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly retriggers the initial page fetch
+  useEffect(() => {
+    const n = ++gen.current;
+    setPage({ items: [], hasMore: false, loading: true, error: "" });
+    void (async () => {
+      try {
+        const res = await getExplorationActivityPage(task.id, { session, q: debounced, limit: 50 });
+        if (n !== gen.current) return;
+        setPage({ items: res.items, hasMore: res.has_more, loading: false, error: "" });
+      } catch (e) {
+        if (n !== gen.current) return;
+        setPage({ items: [], hasMore: false, loading: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    })();
+  }, [task.id, session, debounced, retry]);
+
+  const shown = mergeActivities(
+    page.items,
+    live.filter((a) => matchesSession(a, session) && matchesQuery(a, debounced)),
+  );
+
+  async function loadOlder(force = false) {
+    const first = shown[0];
+    if (!first || page.loading || !page.hasMore || (page.error && !force)) return;
+    const n = gen.current;
+    setPage((prev) => ({ ...prev, loading: true, error: "" }));
+    try {
+      const res = await getExplorationActivityPage(task.id, { session, before: first.id, q: debounced, limit: 50 });
+      if (n !== gen.current) return;
+      setPage((prev) => ({
+        items: mergeActivities(res.items, prev.items),
+        hasMore: res.has_more,
+        loading: false,
+        error: "",
+      }));
+    } catch (e) {
+      if (n !== gen.current) return;
+      setPage((prev) => ({ ...prev, loading: false, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+
+  const { ref, onScroll, stick } = useTailScroll({
+    resetKey: `${session}\n${debounced}`,
+    firstId: shown[0]?.id,
+    lastId: shown.at(-1)?.id,
+    hasMore: page.hasMore && !page.error,
+    loading: page.loading,
+    onLoadOlder: () => void loadOlder(),
+  });
+  let emptyLabel: string = copy.emptyState;
+  if (page.loading && !page.items.length) {
+    emptyLabel = copy.loading;
+  } else if (page.error || (session === "mainagent" && !debounced)) {
+    emptyLabel = "";
+  }
+
   function choose(id: string) {
-    follow.current = true;
     setQuery("");
+    setDebounced("");
     setSide(false);
     setError("");
     select(id);
@@ -307,15 +363,14 @@ export function Sessions({
             )}
           </div>
         )}
-        <div
-          ref={list}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 60;
-          }}
-          className="wrap-anywhere min-h-0 flex-1 overflow-auto p-3"
-        >
-          {session === "mainagent" && !query && (
+        <div ref={ref} onScroll={onScroll} className="wrap-anywhere min-h-0 flex-1 overflow-auto p-3">
+          <TranscriptHistory
+            loading={page.loading}
+            hasMore={page.hasMore}
+            error={page.error}
+            onRetry={() => (page.items.length ? void loadOlder(true) : setRetry((r) => r + 1))}
+          />
+          {session === "mainagent" && !debounced && !page.hasMore && !(page.loading && !page.items.length) && (
             <div className="mb-4 space-y-2 rounded-lg bg-muted/45 p-4">
               <p className="font-medium text-muted-foreground text-xs">{t("任务目标", "Task goal")}</p>
               <p className="whitespace-pre-wrap">{task.goal}</p>
@@ -335,9 +390,9 @@ export function Sessions({
           <ActivityTranscript
             key={session}
             activities={shown}
-            foldAgentTools={!query}
+            foldAgentTools={!debounced}
             approvalStates={graph.approval_states}
-            emptyLabel={session === "mainagent" && !query ? "" : copy.emptyState}
+            emptyLabel={emptyLabel}
           />
         </div>
         {session === "mainagent" && (
@@ -349,7 +404,7 @@ export function Sessions({
               void act(async () => {
                 await chatExplorationMain(task.id, input.trim());
                 setInput("");
-                follow.current = true;
+                stick();
               });
             }}
           >

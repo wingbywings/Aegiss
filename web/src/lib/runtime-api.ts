@@ -627,9 +627,45 @@ export function getExplorationGraph(id: number) {
   return runtimeFetch<ExplorationGraph>(`/api/v1/explorations/${id}/graph`);
 }
 
+export type ActivityPage = {
+  items: Activity[];
+  has_more: boolean;
+};
+
+export type ActivitySummary = {
+  last_id: number;
+  tokens: number;
+  models: Record<string, { id: number; model: string }>;
+  approvals: Record<string, string>;
+};
+
 export async function listExplorationActivities(id: number, after = 0): Promise<Activity[]> {
   const res = await runtimeFetch<{ items: Activity[] }>(`/api/v1/explorations/${id}/activities?after=${after}`);
   return res.items ?? [];
+}
+
+export async function getExplorationActivityPage(
+  id: number,
+  {
+    session = "all",
+    before = 0,
+    limit = 50,
+    q = "",
+  }: { session?: string; before?: number; limit?: number; q?: string } = {},
+): Promise<ActivityPage> {
+  const params = new URLSearchParams({
+    session,
+    before: String(before),
+    limit: String(limit),
+  });
+  const trimmed = q.trim();
+  if (trimmed) params.set("q", trimmed);
+  const res = await runtimeFetch<Partial<ActivityPage>>(`/api/v1/explorations/${id}/activities?${params.toString()}`);
+  return { items: res.items ?? [], has_more: !!res.has_more };
+}
+
+export function getExplorationActivitySummary(id: number) {
+  return runtimeFetch<ActivitySummary>(`/api/v1/explorations/${id}/activity-summary`);
 }
 
 export function controlExploration(id: number, action: "pause" | "resume" | "cancel") {
@@ -738,6 +774,18 @@ export function deleteConversation(id: number) {
 export async function listConversationActivities(id: number, after = 0): Promise<Activity[]> {
   const res = await runtimeFetch<{ items: Activity[] }>(`/api/v1/conversations/${id}/activities?after=${after}`);
   return res.items ?? [];
+}
+
+export async function getConversationActivityPage(
+  id: number,
+  { before = 0, limit = 50 }: { before?: number; limit?: number } = {},
+): Promise<ActivityPage> {
+  const params = new URLSearchParams({
+    before: String(before),
+    limit: String(limit),
+  });
+  const res = await runtimeFetch<Partial<ActivityPage>>(`/api/v1/conversations/${id}/activities?${params.toString()}`);
+  return { items: res.items ?? [], has_more: !!res.has_more };
 }
 
 export function sendConversationMessage(id: number, message: string) {

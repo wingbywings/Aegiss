@@ -30,14 +30,17 @@ import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explo
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { applySummaryActivity, emptySummary } from "@/lib/agent-activity";
 import { consoleCopy, constraintModeLabel } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import {
   type Activity,
+  type ActivitySummary,
   addExplorationGoal,
   type Exploration,
   type ExplorationGraph,
   getExploration,
+  getExplorationActivitySummary,
   getExplorationGraph,
   resizeExploration,
 } from "@/lib/runtime-api";
@@ -48,7 +51,8 @@ import { field, TaskControls, TaskStatus } from "./task-controls";
 function useTask(id: number, project: string) {
   const [task, setTask] = useState<Exploration>();
   const [graph, setGraph] = useState<ExplorationGraph>();
-  const [acts, setActs] = useState<Activity[]>([]);
+  const [live, setLive] = useState<Activity[]>([]);
+  const [summary, setSummary] = useState<ActivitySummary>(emptySummary);
   const [modelDefaults, setModelDefaults] = useState<Record<string, string>>({});
   const [online, setOnline] = useState(false);
   const [plannerPhase, setPlannerPhase] = useState("idle");
@@ -76,12 +80,16 @@ function useTask(id: number, project: string) {
   }, [reload]);
   const ready = !!task;
   useEffect(() => {
+    setLive([]);
+    setSummary(emptySummary);
     if (!ready) return;
-    const source = new EventSource(`/api/v1/explorations/${id}/events`, { withCredentials: true });
     const seen = new Set<number>();
     let buffer: Activity[] = [];
     let timer: number | undefined;
     let refresh: number | undefined;
+    let retryTimer: number | undefined;
+    let closed = false;
+    let source: EventSource | undefined;
     function schedule() {
       if (refresh === undefined)
         refresh = window.setTimeout(() => {
@@ -89,48 +97,69 @@ function useTask(id: number, project: string) {
           void reload();
         }, 160);
     }
-    source.onopen = () => setOnline(true);
-    source.onerror = () => setOnline(false);
-    source.addEventListener("model_defaults", (event) => setModelDefaults(JSON.parse(event.data)));
-    source.addEventListener("activity", (event) => {
-      const activity = JSON.parse(event.data) as Activity;
-      if (seen.has(activity.id)) return;
-      seen.add(activity.id);
-      buffer.push(activity);
-      if (timer === undefined)
-        timer = window.setTimeout(() => {
-          const batch = buffer;
-          buffer = [];
-          timer = undefined;
-          setActs((prev) => prev.concat(batch));
-          if (batch.some((a) => a.kind === "tool_result" || a.kind === "result")) schedule();
-        }, 60);
-    });
-    source.addEventListener("status", (event) => {
-      const status = JSON.parse(event.data);
-      if (status.status === "deleted") {
-        source.close();
-        window.history.replaceState(null, "", `/tasks/?project=${project}`);
-        return;
+    async function connect() {
+      try {
+        const snap = await getExplorationActivitySummary(id);
+        if (closed) return;
+        setSummary(snap);
+        source = new EventSource(`/api/v1/explorations/${id}/events?after=${snap.last_id}`, {
+          withCredentials: true,
+        });
+        source.onopen = () => setOnline(true);
+        source.onerror = () => setOnline(false);
+        source.addEventListener("model_defaults", (event) => setModelDefaults(JSON.parse(event.data)));
+        source.addEventListener("activity", (event) => {
+          const activity = JSON.parse(event.data) as Activity;
+          if (seen.has(activity.id)) return;
+          seen.add(activity.id);
+          buffer.push(activity);
+          if (timer === undefined)
+            timer = window.setTimeout(() => {
+              const batch = buffer;
+              buffer = [];
+              timer = undefined;
+              setLive((prev) => prev.concat(batch));
+              setSummary((prev) => batch.reduce(applySummaryActivity, prev));
+              if (batch.some((a) => a.kind === "tool_result" || a.kind === "result")) schedule();
+            }, 60);
+        });
+        source.addEventListener("status", (event) => {
+          const status = JSON.parse(event.data);
+          if (status.status === "deleted") {
+            source?.close();
+            window.history.replaceState(null, "", `/tasks/?project=${project}`);
+            return;
+          }
+          if (typeof status.running === "boolean") setMainRunning(status.running);
+          if (typeof status.planner_phase === "string") setPlannerPhase(status.planner_phase);
+          schedule();
+        });
+      } catch {
+        if (!closed) {
+          retryTimer = window.setTimeout(connect, 3000);
+        }
       }
-      if (typeof status.running === "boolean") setMainRunning(status.running);
-      if (typeof status.planner_phase === "string") setPlannerPhase(status.planner_phase);
-      schedule();
-    });
+    }
+    void connect();
     return () => {
-      source.close();
+      closed = true;
+      source?.close();
       window.clearTimeout(timer);
       window.clearTimeout(refresh);
+      window.clearTimeout(retryTimer);
     };
   }, [id, project, ready, reload]);
-  return { task, graph, acts, modelDefaults, mainRunning, plannerPhase, reload, online, error };
+  return { task, graph, live, summary, modelDefaults, mainRunning, plannerPhase, reload, online, error };
 }
 
 export function TaskDetail({ id, project }: { id: number; project: string }) {
   const { locale } = useLocale();
   const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
   const copy = consoleCopy[locale];
-  const { task, graph, acts, modelDefaults, mainRunning, plannerPhase, reload, online, error } = useTask(id, project);
+  const { task, graph, live, summary, modelDefaults, mainRunning, plannerPhase, reload, online, error } = useTask(
+    id,
+    project,
+  );
   const params = useSearchParams();
   const base = `/tasks/?project=${project}`;
   const tabs = [
@@ -223,7 +252,8 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           <Sessions
             task={task}
             graph={graph}
-            acts={acts}
+            live={live}
+            summary={summary}
             modelDefaults={modelDefaults}
             running={mainRunning}
             plannerPhase={plannerPhase}
@@ -292,15 +322,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                 {t("截止时间", "Deadline")}{" "}
                 {task.deadline_unix ? new Date(task.deadline_unix * 1000).toLocaleString(locale) : t("不限时", "None")}
               </span>
-              <span>
-                Token{" "}
-                {acts
-                  .reduce(
-                    (sum, a) => sum + (a.kind === "result" ? (a.input_tokens ?? 0) + (a.output_tokens ?? 0) : 0),
-                    0,
-                  )
-                  .toLocaleString()}
-              </span>
+              <span>Token {summary.tokens.toLocaleString()}</span>
             </div>
             {task.summary && <p className="whitespace-pre-wrap wrap-anywhere border-t pt-3">{task.summary}</p>}
           </section>

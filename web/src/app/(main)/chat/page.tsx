@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -12,10 +12,13 @@ import { useConsoleContext } from "@/components/console/console-shell";
 import { MessageInput } from "@/components/console/message-input";
 import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
+import { TranscriptHistory } from "@/components/console/transcript-history";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useTailScroll } from "@/hooks/use-tail-scroll";
+import { mergeActivities } from "@/lib/agent-activity";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import {
@@ -27,6 +30,7 @@ import {
   createConversation,
   deleteConversation,
   getChatModels,
+  getConversationActivityPage,
   listChatAgents,
   listConversations,
   patchConversation,
@@ -57,6 +61,12 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
   );
   const [approvalStates, setApprovalStates] = useState<Record<number, string>>({});
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [historyNonce, setHistoryNonce] = useState(0);
+  const gen = useRef(0);
   const [newTitle, setNewTitle] = useState("");
   const [agents, setAgents] = useState<ChatAgent[]>([]);
   const defaultAgent = projectId ? "auto" : "assistant";
@@ -107,52 +117,105 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
     void loadList();
   }, [loadList]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: historyNonce explicitly retriggers initial page + SSE load on retry
   useEffect(() => {
-    // The event stream replays persisted activities and current status on connect.
+    // Load the latest page first, then open SSE starting after its newest ID.
     setActivities([]);
     setApprovalStates({});
     setRunning(false);
     setMessage("");
+    setHasMore(false);
+    setLoadingOlder(false);
+    setHistoryError("");
+    setLoaded(false);
     if (!selectedId) return;
-    const es = new EventSource(`/api/v1/conversations/${selectedId}/events`, { withCredentials: true });
-    const onAct = (evt: MessageEvent) => {
+    const n = ++gen.current;
+    let closed = false;
+    let es: EventSource | undefined;
+
+    void (async () => {
       try {
-        const act = JSON.parse(evt.data) as Activity;
-        // The final result already carries token counts for the turn.
-        if (act.kind === "usage") return;
-        if (act.kind === "model") {
-          const model = act.summary;
-          if (model) {
-            setLiveModels((prev) =>
-              (prev[selectedId]?.id ?? 0) >= act.id ? prev : { ...prev, [selectedId]: { id: act.id, model } },
-            );
+        const page = await getConversationActivityPage(selectedId, { limit: 50 });
+        if (closed || n !== gen.current) return;
+        setActivities(page.items);
+        setHasMore(page.has_more);
+        setLoaded(true);
+        const cursor = page.items.at(-1)?.id ?? 0;
+        es = new EventSource(`/api/v1/conversations/${selectedId}/events?after=${cursor}`, { withCredentials: true });
+        const onAct = (evt: MessageEvent) => {
+          try {
+            const act = JSON.parse(evt.data) as Activity;
+            // The final result already carries token counts for the turn.
+            if (act.kind === "usage") return;
+            if (act.kind === "model") {
+              const model = act.summary;
+              if (model) {
+                setLiveModels((prev) =>
+                  (prev[selectedId]?.id ?? 0) >= act.id ? prev : { ...prev, [selectedId]: { id: act.id, model } },
+                );
+              }
+              return;
+            }
+            setActivities((prev) => (prev.some((a) => a.id === act.id) ? prev : mergeActivities(prev, [act])));
+          } catch {
+            // ignore keepalive
           }
-          return;
-        }
-        setActivities((prev) => (prev.some((a) => a.id === act.id) ? prev : [...prev, act]));
-      } catch {
-        // ignore keepalive
+        };
+        es.addEventListener("activity", onAct as EventListener);
+        es.addEventListener("approval_states", (evt) => setApprovalStates(JSON.parse(evt.data)));
+        let wasRunning = false;
+        es.addEventListener("status", (evt: MessageEvent) => {
+          try {
+            const st = JSON.parse(evt.data) as { status: string };
+            if (st.status.startsWith("approval.")) return;
+            const active = st.status === "running";
+            setRunning(active);
+            if (wasRunning && !active) void loadList();
+            wasRunning = active;
+          } catch {
+            // ignore
+          }
+        });
+      } catch (e) {
+        if (closed || n !== gen.current) return;
+        setHistoryError(e instanceof Error ? e.message : String(e));
+        setLoaded(true);
       }
-    };
-    es.addEventListener("activity", onAct as EventListener);
-    es.addEventListener("approval_states", (evt) => setApprovalStates(JSON.parse(evt.data)));
-    let wasRunning = false;
-    es.addEventListener("status", (evt: MessageEvent) => {
-      try {
-        const st = JSON.parse(evt.data) as { status: string };
-        if (st.status.startsWith("approval.")) return;
-        const active = st.status === "running";
-        setRunning(active);
-        if (wasRunning && !active) void loadList();
-        wasRunning = active;
-      } catch {
-        // ignore
-      }
-    });
+    })();
+
     return () => {
-      es.close();
+      closed = true;
+      es?.close();
     };
-  }, [selectedId, loadList]);
+  }, [selectedId, loadList, historyNonce]);
+
+  async function loadOlder(force = false) {
+    const first = activities[0];
+    if (!selectedId || !first || loadingOlder || !hasMore || (historyError && !force)) return;
+    const n = gen.current;
+    setLoadingOlder(true);
+    setHistoryError("");
+    try {
+      const r = await getConversationActivityPage(selectedId, { before: first.id, limit: 50 });
+      if (n !== gen.current) return;
+      setActivities((prev) => mergeActivities(r.items, prev));
+      setHasMore(r.has_more);
+    } catch (e) {
+      if (n !== gen.current) return;
+      setHistoryError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (n === gen.current) setLoadingOlder(false);
+    }
+  }
+
+  const { ref, onScroll, stick } = useTailScroll({
+    resetKey: selectedId,
+    firstId: activities[0]?.id,
+    lastId: activities.at(-1)?.id,
+    hasMore: hasMore && !historyError,
+    loading: loadingOlder || !loaded,
+    onLoadOlder: () => void loadOlder(),
+  });
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -194,6 +257,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
     try {
       await sendConversationMessage(selectedId, text);
       setMessage("");
+      stick();
     } catch (err) {
       setRunning(false);
       setError(err instanceof Error ? err.message : String(err));
@@ -269,6 +333,43 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
     return { ...c, modelLabel };
   });
   const current = conversations.find((c) => c.id === selectedId);
+  const showAutoEmpty =
+    !!current && current.agent_kind === "auto" && loaded && !activities.length && !hasMore && !historyError;
+  let bodyContent = null;
+  if (current) {
+    if (!loaded && !activities.length && !historyError) {
+      bodyContent = <p className="py-8 text-center text-muted-foreground text-sm">{copy.loading}</p>;
+    } else if (showAutoEmpty) {
+      bodyContent = (
+        <div className="mx-auto flex max-w-md flex-col gap-2 py-10 text-sm">
+          <h3 className="mb-2 flex items-center gap-2 font-medium">
+            <Bot className="size-5" />
+            {cCopy.expert}
+          </h3>
+          {[cCopy.taskExample, cCopy.toolExample].map((text) => (
+            <button
+              key={text}
+              type="button"
+              onClick={() => setMessage(text)}
+              className="rounded-lg border px-3 py-2.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      );
+    } else {
+      bodyContent = (
+        <ActivityTranscript
+          key={current.id}
+          foldAgentTools
+          approvalStates={approvalStates}
+          activities={activities}
+          emptyLabel={historyError ? "" : copy.emptyState}
+        />
+      );
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -278,9 +379,9 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
       </div>
       {error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-destructive text-xs">{error}</p>}
 
-      <div className="grid gap-4 lg:grid-cols-[290px_minmax(0,1fr)]">
-        <div className="min-w-0 space-y-3">
-          <form onSubmit={handleCreate} className="space-y-2 rounded-xl border bg-card p-3">
+      <div className="grid gap-4 lg:h-[calc(100dvh-8rem)] lg:min-h-96 lg:grid-cols-[290px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+        <div className="flex min-h-0 min-w-0 flex-col gap-3">
+          <form onSubmit={handleCreate} className="shrink-0 space-y-2 rounded-xl border bg-card p-3">
             <div className="flex items-center justify-between">
               <label htmlFor="chat-agent" className="flex items-center gap-1.5 font-medium text-xs">
                 <Bot className="size-4" />
@@ -366,7 +467,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
             </Button>
           </form>
 
-          <div className="max-h-[36dvh] space-y-1.5 overflow-y-auto rounded-xl border bg-card p-2 lg:max-h-[56dvh]">
+          <div className="max-h-[36dvh] min-h-0 space-y-1.5 overflow-y-auto rounded-xl border bg-card p-2 lg:max-h-none lg:flex-1">
             {items.length === 0 ? (
               <p className="py-6 text-center text-muted-foreground text-xs">{copy.emptyState}</p>
             ) : (
@@ -396,76 +497,63 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
           </div>
         </div>
 
-        <div className="grid min-w-0 grid-cols-1 gap-4">
-          <div className="flex min-w-0 flex-col rounded-xl border bg-card p-4">
-            {!current ? (
-              <p className="py-12 text-center text-muted-foreground text-sm">{cCopy.noChat}</p>
-            ) : (
-              <>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <h2 className="max-w-full truncate font-semibold text-sm">{current.title}</h2>
-                    <Badge variant="outline" className="max-w-full">
-                      <span className="truncate">{agentLabel(current)}</span>
-                    </Badge>
-                    <span className="wrap-anywhere text-muted-foreground text-xs">{current.modelLabel}</span>
-                    {running && <Badge>{cCopy.running}</Badge>}
-                  </div>
-                  <Button variant="outline" size="sm" onClick={() => setShowSide(true)}>
-                    {cCopy.sideTitle}
+        <div className="flex h-[70dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-xl border bg-card p-4 lg:h-full lg:min-h-0">
+          {!current ? (
+            <div className="flex flex-1 items-center justify-center">
+              <p className="text-center text-muted-foreground text-sm">{cCopy.noChat}</p>
+            </div>
+          ) : (
+            <>
+              <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <h2 className="max-w-full truncate font-semibold text-sm">{current.title}</h2>
+                  <Badge variant="outline" className="max-w-full">
+                    <span className="truncate">{agentLabel(current)}</span>
+                  </Badge>
+                  <span className="wrap-anywhere text-muted-foreground text-xs">{current.modelLabel}</span>
+                  {running && <Badge>{cCopy.running}</Badge>}
+                </div>
+                <Button variant="outline" size="sm" onClick={() => setShowSide(true)}>
+                  {cCopy.sideTitle}
+                </Button>
+              </div>
+              <div className="shrink-0">
+                <ApprovalFocus conversation={current.id} />
+              </div>
+              <div
+                ref={ref}
+                onScroll={onScroll}
+                className="wrap-anywhere min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
+              >
+                <TranscriptHistory
+                  loading={loadingOlder}
+                  hasMore={hasMore}
+                  error={historyError}
+                  onRetry={() => (activities.length ? void loadOlder(true) : setHistoryNonce((n) => n + 1))}
+                />
+                {bodyContent}
+              </div>
+              <form onSubmit={handleSend} className="mt-4 flex shrink-0 gap-2 border-t pt-3">
+                <MessageInput
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder={cCopy.msgPlaceholder}
+                  disabled={busy || running}
+                />
+                {running ? (
+                  <Button type="button" variant="destructive" onClick={() => void handleStop()}>
+                    <Square className="mr-1.5 size-3.5" />
+                    {cCopy.stop}
                   </Button>
-                </div>
-                <div className="min-h-[320px] flex-1 space-y-3 overflow-y-auto">
-                  <ApprovalFocus conversation={current.id} />
-                  {current.agent_kind === "auto" && !activities.length ? (
-                    <div className="mx-auto flex max-w-md flex-col gap-2 py-10 text-sm">
-                      <h3 className="mb-2 flex items-center gap-2 font-medium">
-                        <Bot className="size-5" />
-                        {cCopy.expert}
-                      </h3>
-                      {[cCopy.taskExample, cCopy.toolExample].map((text) => (
-                        <button
-                          key={text}
-                          type="button"
-                          onClick={() => setMessage(text)}
-                          className="rounded-lg border px-3 py-2.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground"
-                        >
-                          {text}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <ActivityTranscript
-                      key={current.id}
-                      foldAgentTools
-                      approvalStates={approvalStates}
-                      activities={activities}
-                      emptyLabel={copy.emptyState}
-                    />
-                  )}
-                </div>
-                <form onSubmit={handleSend} className="mt-4 flex gap-2 border-t pt-3">
-                  <MessageInput
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder={cCopy.msgPlaceholder}
-                    disabled={busy || running}
-                  />
-                  {running ? (
-                    <Button type="button" variant="destructive" onClick={() => void handleStop()}>
-                      <Square className="mr-1.5 size-3.5" />
-                      {cCopy.stop}
-                    </Button>
-                  ) : (
-                    <Button type="submit" disabled={busy || !message.trim()}>
-                      <Send className="mr-1.5 size-3.5" />
-                      {cCopy.send}
-                    </Button>
-                  )}
-                </form>
-              </>
-            )}
-          </div>
+                ) : (
+                  <Button type="submit" disabled={busy || !message.trim()}>
+                    <Send className="mr-1.5 size-3.5" />
+                    {cCopy.send}
+                  </Button>
+                )}
+              </form>
+            </>
+          )}
         </div>
       </div>
 

@@ -3,12 +3,14 @@ package runtimeapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/agentrt"
@@ -28,6 +30,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals", a.auth(a.addExplorationGoal))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/graph", a.auth(a.getExplorationGraph))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/activities", a.auth(a.listExplorationActivities))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/activity-summary", a.auth(a.getExplorationActivitySummary))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/events", a.auth(a.streamExplorationEvents))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/pause", a.auth(a.pauseExploration))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/resume", a.auth(a.withWorkspace(a.resumeExploration)))
@@ -234,18 +237,71 @@ func (a *aegissAPI) getExplorationGraph(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func activityPageLimit(raw string) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 50
+	}
+	if n > 200 {
+		return 200
+	}
+	return n
+}
+
 func (a *aegissAPI) listExplorationActivities(w http.ResponseWriter, r *http.Request) {
 	id, ok := aegissID(w, r, "id")
 	if !ok {
 		return
 	}
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	q := r.URL.Query()
+	if q.Has("before") {
+		before, err := strconv.ParseInt(q.Get("before"), 10, 64)
+		if err != nil || before < 0 {
+			aegissError(w, http.StatusBadRequest, "invalid_cursor")
+			return
+		}
+		query := q.Get("q")
+		if utf8.RuneCountInString(query) > 200 {
+			aegissError(w, http.StatusBadRequest, "query_too_long")
+			return
+		}
+		items, more, err := a.store.ExplorationGraph(id).ActivityPage(r.Context(), db.ActivityPageFilter{
+			Session: q.Get("session"),
+			Before:  before,
+			Limit:   activityPageLimit(q.Get("limit")),
+			Query:   query,
+		})
+		if errors.Is(err, db.ErrInvalidActivitySession) {
+			aegissError(w, http.StatusBadRequest, "invalid_session")
+			return
+		}
+		if err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+		aegissJSON(w, http.StatusOK, map[string]any{"items": items, "has_more": more})
+		return
+	}
+	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
 	items, err := a.store.ExplorationGraph(id).ListActivities(r.Context(), after, 300)
 	if err != nil {
 		aegissStoreError(w, err)
 		return
 	}
 	aegissJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (a *aegissAPI) getExplorationActivitySummary(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	summary, err := a.store.ExplorationGraph(id).ActivitySummary(r.Context())
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, http.StatusOK, summary)
 }
 
 func (a *aegissAPI) streamExplorationEvents(w http.ResponseWriter, r *http.Request) {
