@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { AlertTriangle } from "lucide-react";
+
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -28,10 +30,18 @@ import {
   testLLMProfile,
 } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 import { modelImpact, useText } from "./common";
 import { selectClass } from "./credential-panel";
-import { canReuseKey, draftRequest, linkedModelRequest, modelSettingKey } from "./llm-models";
+import {
+  activeFallbackModelId,
+  canReuseKey,
+  draftRequest,
+  linkedModelRequest,
+  modelHealthAlertLevel,
+  modelSettingKey,
+} from "./llm-models";
 import { ModelOrder } from "./model-order";
 import { modelTestMessage } from "./settings-copy";
 import type { Snapshot } from "./settings-panel";
@@ -277,6 +287,7 @@ export function ModelManager({ focus }: { focus: string }) {
       setNotice(t("已保存，下次选模生效。", "Saved for subsequent model selections."));
     });
   }
+  const fallbackModelId = activeFallbackModelId(catalog.items, catalog.usable, health);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -636,12 +647,25 @@ export function ModelManager({ focus }: { focus: string }) {
         usable={catalog.usable}
         disabled={actionsDisabled}
         onReorder={(before, order) => void run(() => setLLMOrder(before, order))}
+        rowClassName={(p) => {
+          if (p.disabled) return undefined;
+          const level = modelHealthAlertLevel(health.find((h) => h.profile_id === p.id));
+          if (level === "open") {
+            return "border-red-500/45 bg-red-500/[0.04] dark:border-red-400/45 dark:bg-red-500/[0.08]";
+          }
+          if (level === "fallback" || fallbackModelId === p.id) {
+            return "border-amber-500/45 bg-amber-500/[0.04] dark:border-amber-400/45 dark:bg-amber-500/[0.08]";
+          }
+          return undefined;
+        }}
       >
         {(p, primary) => {
           const usable = catalog.usable.includes(p.id);
           const configured = !!p.instance_model_id && catalog.instances.includes(p.instance_model_id);
           const state = health.find((h) => h.profile_id === p.id);
           const open = state?.open;
+          const alertLevel = modelHealthAlertLevel(state);
+          const isFallbackActive = !p.disabled && fallbackModelId === p.id;
           const toggleLabel = `${p.disabled ? t("启用", "Enable") : t("禁用", "Disable")} ${p.name}`;
           return (
             <>
@@ -658,16 +682,46 @@ export function ModelManager({ focus }: { focus: string }) {
                   {primary && <Badge>{zh ? "主模型" : "Primary"}</Badge>}
                   {!p.disabled && !usable && <Badge variant="destructive">{zh ? "配置不可用" : "Unavailable"}</Badge>}
                   {open && <Badge variant="destructive">{zh ? "熔断中" : "Circuit open"}</Badge>}
+                  {alertLevel === "fallback" && (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-500/50 bg-amber-500/15 text-amber-800 dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      {state && state.trips > 0 ? t("曾熔断", "Recently tripped") : t("失败回退", "Failing over")}
+                    </Badge>
+                  )}
+                  {isFallbackActive && (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-500/50 bg-amber-500/15 text-amber-800 dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      {t("当前回退", "Active fallback")}
+                    </Badge>
+                  )}
                 </div>
                 {tested[p.id] !== undefined && (
                   <p>
                     {t("最近测试通过", "Last test passed")} · {tested[p.id]} ms
                   </p>
                 )}
-                {state && (state.fails > 0 || state.trips > 0) && (
-                  <p>
-                    {t("连续失败", "Failures")} {state.fails} · {t("熔断次数", "Trips")} {state.trips}{" "}
-                    {open && state.open_until && new Date(state.open_until).toLocaleString()} {state.last_error}
+                {state && alertLevel !== "none" && (
+                  <p
+                    role="alert"
+                    className={cn(
+                      "flex w-fit max-w-full items-start gap-1.5 break-all rounded-md border px-2 py-1 font-medium",
+                      alertLevel === "open"
+                        ? "border-red-500/45 bg-red-500/10 text-red-700 dark:border-red-400/45 dark:bg-red-500/15 dark:text-red-400"
+                        : "border-amber-500/50 bg-amber-500/10 text-amber-800 dark:border-amber-400/45 dark:bg-amber-500/15 dark:text-amber-300",
+                    )}
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0">
+                      {t("连续失败", "Failures")} {state.fails} · {t("熔断次数", "Trips")} {state.trips}
+                      {open && state.open_until
+                        ? ` · ${t("冷却至", "Cooldown until")} ${new Date(state.open_until).toLocaleString()}`
+                        : ""}
+                      {state.last_error ? ` · ${state.last_error}` : ""}
+                    </span>
                   </p>
                 )}
                 <p className="break-all text-muted-foreground">

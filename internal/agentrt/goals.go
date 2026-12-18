@@ -105,6 +105,12 @@ func GoalTools(ts *db.ExplorationStore, submittedGoals *[]GoalSpec) []actool.Cor
 
 // DecomposeGoals extracts constraints and initial sub-goals into ts.
 func DecomposeGoals(ctx context.Context, prov llm.Provider, description, goal string, ts *db.ExplorationStore, selection db.SessionTools, cfg execution.AssemblyConfig, hooks harness.HookRunner) error {
+	return DecomposeGoalsWithLocale(ctx, prov, description, goal, "", ts, selection, cfg, hooks)
+}
+
+// DecomposeGoalsWithLocale extracts constraints and initial sub-goals into ts
+// while applying output language guidance for locale.
+func DecomposeGoalsWithLocale(ctx context.Context, prov llm.Provider, description, goal, locale string, ts *db.ExplorationStore, selection db.SessionTools, cfg execution.AssemblyConfig, hooks harness.HookRunner) error {
 	if prov == nil || ts == nil {
 		return nil
 	}
@@ -115,6 +121,7 @@ func DecomposeGoals(ctx context.Context, prov llm.Provider, description, goal st
 	if selection != nil {
 		prompt += "\nOnly perform the steps with tools available in this session."
 	}
+	prompt += "\n\n" + OutputLanguageGuidance(locale, "goals")
 	system := []string{prompt}
 	if len(tools) > 0 {
 		cfg.AgentRole = "goals"

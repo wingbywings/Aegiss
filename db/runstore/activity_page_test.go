@@ -160,6 +160,44 @@ func TestActivityPageAndSummary(t *testing.T) {
 	if cMore || len(cOlder) != 1 || cOlder[0].Summary != "u1" {
 		t.Fatalf("unexpected conv older: more=%v items=%+v", cMore, cOlder)
 	}
+
+	// ActivitySummary.Todos returns latest valid TodoWrite per session and skips errors/malformed inputs.
+	todoRows := []Activity{
+		{Worker: "planner", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tp-1", Detail: `{"todos":[{"content":"Old plan","status":"pending"}]}`},
+		{Worker: "planner", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tp-2", Detail: `{"todos":[{"content":"Plan A","status":"completed"},{"content":"Plan B","status":"in_progress"}]}`},
+		{Worker: "planner", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tp-err", Detail: `{"todos":[{"content":"Broken","status":"pending"}]}`},
+		{Worker: "planner", Kind: "tool_result", Tool: "TodoWrite", ToolUseID: "tp-err", IsError: true, Summary: "failed"},
+		{NodeID: &intentID, Worker: "work#1", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tw-1", Detail: `{"todos":[{"content":"Step 1","status":"completed"}]}`},
+		{NodeID: &intentID, Worker: "work#1", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tw-bad", Detail: `{"todos":`},
+	}
+	for i := range todoRows {
+		check(g.AppendActivity(ctx, &todoRows[i]))
+	}
+	sumWithTodos, err := g.ActivitySummary(ctx)
+	check(err)
+	if got := sumWithTodos.Todos["planner"]; len(got.Items) != 2 || got.Items[0].Content != "Plan A" || got.Items[1].Status != "in_progress" {
+		t.Fatalf("unexpected planner todos: %+v", got)
+	}
+	if got := sumWithTodos.Todos[fmt.Sprintf("%d", intentID)]; len(got.Items) != 1 || got.Items[0].Content != "Step 1" {
+		t.Fatalf("unexpected worker todos: %+v", got)
+	}
+
+	// ConvLatestTodos picks latest valid TodoWrite and ignores failed/malformed calls.
+	convTodoRows := []Activity{
+		{Worker: "assistant", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tc-1", Detail: `{"todos":[{"content":"Old chat todo","status":"pending"}]}`},
+		{Worker: "assistant", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tc-2", Detail: `{"todos":[{"content":"Check logs","status":"completed"},{"content":"Reply user","status":"in_progress"}]}`},
+		{Worker: "assistant", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tc-err", Detail: `{"todos":[{"content":"Errored","status":"pending"}]}`},
+		{Worker: "assistant", Kind: "tool_result", Tool: "TodoWrite", ToolUseID: "tc-err", IsError: true, Summary: "failed"},
+		{Worker: "assistant", Kind: "tool_use", Tool: "TodoWrite", ToolUseID: "tc-bad", Detail: `{}`},
+	}
+	for i := range convTodoRows {
+		check(s.AppendConvActivity(ctx, conv.ID, &convTodoRows[i]))
+	}
+	convTodos, err := s.ConvLatestTodos(ctx, conv.ID)
+	check(err)
+	if convTodos == nil || len(convTodos.Items) != 2 || convTodos.Items[0].Content != "Check logs" || convTodos.Items[1].Status != "in_progress" {
+		t.Fatalf("unexpected conv todos: %+v", convTodos)
+	}
 }
 
 func intPtr(v int) *int { return &v }

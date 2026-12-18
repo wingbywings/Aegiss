@@ -76,7 +76,7 @@ func (rt *providerRuntime) doRequest(ctx context.Context, req *http.Request) (in
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
 	if err != nil {
-		return resp.StatusCode, nil, fmt.Errorf("%w: %v", ErrNetwork, err)
+		return resp.StatusCode, nil, classifyTransportError(err, useProxy)
 	}
 	return resp.StatusCode, body, nil
 }

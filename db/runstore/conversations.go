@@ -269,6 +269,50 @@ func (s *AegissStore) ConvActivityPage(ctx context.Context, convID, before int64
 	return out, more, nil
 }
 
+// ConvLatestTodos returns the latest valid TodoWrite snapshot for a conversation.
+func (s *AegissStore) ConvLatestTodos(ctx context.Context, convID int64) (*SessionTodos, error) {
+	rows, err := s.pool.QueryContext(ctx, `
+		SELECT a.id, a.detail, a.created_at
+		FROM public.conversation_activities a
+		WHERE a.conversation_id=$1
+		  AND a.kind='tool_use'
+		  AND a.tool='TodoWrite'
+		  AND NOT EXISTS (
+			SELECT 1 FROM public.conversation_activities r
+			WHERE r.conversation_id=$1
+			  AND r.kind='tool_result'
+			  AND r.tool_use_id=a.tool_use_id
+			  AND a.tool_use_id<>''
+			  AND r.is_error
+		  )
+		ORDER BY a.id DESC
+	`, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id        int64
+			detail    string
+			createdAt time.Time
+		)
+		if err := rows.Scan(&id, &detail, &createdAt); err != nil {
+			return nil, err
+		}
+		items, ok := ParseTodoWriteInput(detail)
+		if !ok {
+			continue
+		}
+		return &SessionTodos{
+			ID:        id,
+			Items:     items,
+			UpdatedAt: createdAt,
+		}, nil
+	}
+	return nil, rows.Err()
+}
+
 func (s *AegissStore) InsertServerLog(ctx context.Context, level, tag, text string) (int64, error) {
 	var id int64
 	err := s.pool.QueryRowContext(ctx, `

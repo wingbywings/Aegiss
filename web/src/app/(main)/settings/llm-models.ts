@@ -1,4 +1,4 @@
-import type { LLMProfile } from "@/lib/runtime-api";
+import type { LLMHealthItem, LLMProfile } from "@/lib/runtime-api";
 
 // Only connection fields go through encrypted settings. Never post saved
 // credentials, an unchanged provider default, or a masked URL back to the server.
@@ -104,4 +104,28 @@ export function draftRequest(draft: LLMProfile, key: string) {
     context_window_k,
     session_header_key,
   };
+}
+
+export type ModelHealthAlertLevel = "none" | "fallback" | "open";
+
+export function modelHealthAlertLevel(
+  state: Pick<LLMHealthItem, "open" | "fails" | "trips"> | undefined,
+): ModelHealthAlertLevel {
+  if (!state) return "none";
+  if (state.open) return "open";
+  if (state.fails > 0 || state.trips > 0) return "fallback";
+  return "none";
+}
+
+export function activeFallbackModelId(
+  items: Pick<LLMProfile, "id" | "is_default" | "pool_exclude">[],
+  usable: number[],
+  health: Pick<LLMHealthItem, "profile_id" | "open">[],
+): number | undefined {
+  const chain = items.filter((p) => p.is_default || !p.pool_exclude);
+  const primary = chain.find((p) => usable.includes(p.id));
+  if (!primary) return undefined;
+  const openIds = new Set(health.filter((h) => h.open).map((h) => h.profile_id));
+  if (!openIds.has(primary.id)) return undefined;
+  return chain.find((p) => p.id !== primary.id && usable.includes(p.id) && !openIds.has(p.id))?.id;
 }

@@ -25,9 +25,10 @@ type OrderProps = {
   onReorder: (before: number[], order: number[]) => void;
   children: (model: LLMProfile, primary: boolean) => ReactNode;
   usable: number[];
+  rowClassName?: (model: LLMProfile) => string | undefined;
 };
 
-export function ModelOrder({ items, disabled, onReorder, children, usable }: OrderProps) {
+export function ModelOrder({ items, disabled, onReorder, children, usable, rowClassName }: OrderProps) {
   const t = useText();
   const sensors = useSensors(
     useSensor(PointerSensor),
@@ -54,7 +55,15 @@ export function ModelOrder({ items, disabled, onReorder, children, usable }: Ord
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
           <ol aria-label={t("回退排序", "Fallback order")} className="space-y-2">
             {chain.map((p, i) => (
-              <ModelRow key={p.id} model={p} index={i} count={ids.length} disabled={disabled} move={move}>
+              <ModelRow
+                key={p.id}
+                model={p}
+                index={i}
+                count={ids.length}
+                disabled={disabled}
+                move={move}
+                className={rowClassName?.(p)}
+              >
                 {children(p, p === primary)}
               </ModelRow>
             ))}
@@ -73,7 +82,10 @@ export function ModelOrder({ items, disabled, onReorder, children, usable }: Ord
             <fieldset
               key={p.id}
               aria-label={p.name}
-              className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-xs"
+              className={cn(
+                "flex min-w-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-xs",
+                rowClassName?.(p),
+              )}
             >
               {children(p, false)}
             </fieldset>
@@ -90,6 +102,7 @@ function ModelRow({
   count,
   disabled,
   move,
+  className,
   children,
 }: {
   model: LLMProfile;
@@ -97,6 +110,7 @@ function ModelRow({
   count: number;
   disabled: boolean;
   move: (from: number, to: number) => void;
+  className?: string;
   children: ReactNode;
 }) {
   const t = useText();
@@ -112,6 +126,7 @@ function ModelRow({
       className={cn(
         "relative rounded-xl border bg-card",
         model.disabled && "bg-muted/40",
+        className,
         isDragging && "z-10 bg-card shadow-lg ring-1 ring-primary",
       )}
     >

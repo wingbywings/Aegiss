@@ -163,7 +163,16 @@ func (a *aegissAPI) listConvActivities(w http.ResponseWriter, r *http.Request) {
 			aegissStoreError(w, err)
 			return
 		}
-		aegissJSON(w, http.StatusOK, map[string]any{"items": items, "has_more": more})
+		resp := map[string]any{"items": items, "has_more": more}
+		if before == 0 {
+			todos, err := a.store.ConvLatestTodos(r.Context(), id)
+			if err != nil {
+				aegissStoreError(w, err)
+				return
+			}
+			resp["todos"] = todos
+		}
+		aegissJSON(w, http.StatusOK, resp)
 		return
 	}
 	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
@@ -215,6 +224,8 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	locale := requestLocale(r)
+
 	a.emitConvActivity(r.Context(), id, db.Activity{
 		Worker: "human", Kind: "user", Summary: req.Message, Detail: req.Message,
 	})
@@ -223,7 +234,7 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 		go func(msg string) {
 			tctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			title := agentrt.GenerateAutoTitle(tctx, res.Provider, res.Model, msg)
+			title := agentrt.GenerateAutoTitleForLocale(tctx, res.Provider, res.Model, msg, locale)
 			if title != "" {
 				_ = a.store.UpdateConversationTitle(tctx, id, title)
 			}
@@ -237,6 +248,7 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 		Sandbox:        a.engine.Sandbox,
 		Provider:       res.Provider,
 		Model:          res.Model,
+		OutputLocale:   locale,
 		DataDir:        a.dataDir,
 		Transcripts:    a.live.Transcripts(),
 		WindowTokens:   res.WindowTokens,
@@ -263,16 +275,19 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 			a.broadcaster.PublishGlobal(GlobalEvent{Type: "conversation_status", ConversationID: id, Status: "idle"})
 		}()
 
-		cCtx := llmrec.WithAttribution(
-			intercept.WithContextInfo(a.live.wrapSideCtx(runCtx), intercept.ContextInfo{
-				ProjectID:      projID,
-				ConversationID: id,
-				Worker:         c.AgentKey,
-				EmitActivity: func(act db.Activity) {
-					a.emitConvActivity(context.Background(), id, act)
-				},
-			}),
-			llmrec.Attribution{ProjectID: projID, Worker: "chat"},
+		cCtx := agentrt.WithRequestLocale(
+			llmrec.WithAttribution(
+				intercept.WithContextInfo(a.live.wrapSideCtx(runCtx), intercept.ContextInfo{
+					ProjectID:      projID,
+					ConversationID: id,
+					Worker:         c.AgentKey,
+					EmitActivity: func(act db.Activity) {
+						a.emitConvActivity(context.Background(), id, act)
+					},
+				}),
+				llmrec.Attribution{ProjectID: projID, Worker: "chat"},
+			),
+			locale,
 		)
 		_, chatErr := chat.Chat(cCtx, projID, id, c.AgentKey, req.Message, 24, 10*time.Minute, func(act db.Activity) {
 			a.emitConvActivity(context.Background(), id, act)
@@ -412,11 +427,12 @@ func (a *aegissAPI) askConvSideQuestion(w http.ResponseWriter, r *http.Request) 
 		aegissError(w, http.StatusServiceUnavailable, "no_llm_configured")
 		return
 	}
+	locale := requestLocale(r)
 	p := sidequestion.Parent{ConversationID: id}
 	runner := agentrt.NewSideQuestionRunner(a.store, prov, sidequestion.Model{Name: model, Model: model, WindowTokens: win})
 	ctx, finish := a.live.sideTurn(r.Context(), p)
 	defer finish()
-	ex, err := runner.Ask(ctx, p, req.ClientID, req.Question, func(update sidequestion.Exchange) {
+	ex, err := runner.AskWithLocale(ctx, p, req.ClientID, req.Question, locale, func(update sidequestion.Exchange) {
 		a.broadcaster.PublishSide(p.Key(), update)
 	})
 	if err != nil {

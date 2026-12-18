@@ -55,6 +55,10 @@ func NewSideQuestionRunner(store *db.AegissStore, prov llm.Provider, model sideq
 }
 
 func (r *SideQuestionRunner) Ask(ctx context.Context, parent sidequestion.Parent, clientID, question string, publish func(sidequestion.Exchange)) (*sidequestion.Exchange, error) {
+	return r.AskWithLocale(ctx, parent, clientID, question, "", publish)
+}
+
+func (r *SideQuestionRunner) AskWithLocale(ctx context.Context, parent sidequestion.Parent, clientID, question, locale string, publish func(sidequestion.Exchange)) (*sidequestion.Exchange, error) {
 	if r == nil || r.store == nil {
 		return nil, fmt.Errorf("side-question store not initialized")
 	}
@@ -101,7 +105,7 @@ func (r *SideQuestionRunner) Ask(ctx context.Context, parent sidequestion.Parent
 			return r.store.SaveSideMemory(ctx, parent.Key(), m)
 		},
 	}
-	opts := sidequestion.ContextOptions{OutputTokens: sidequestion.DefaultOutputTokens}
+	opts := sidequestion.ContextOptions{OutputTokens: sidequestion.DefaultOutputTokens, Locale: NormalizeLocale(locale)}
 	ans, ctxInfo, askErr := svc.Respond(ctx, *snap, question, replay, opts, func(partial sidequestion.Answer, ci sidequestion.ContextInfo) {
 		seq++
 		_ = r.store.UpdateSideRequest(ctx, ex.ID, "running", partial.Text, "", seq, partial.Usage, ci)
@@ -139,11 +143,18 @@ func (r *SideQuestionRunner) Ask(ctx context.Context, parent sidequestion.Parent
 }
 
 func GenerateAutoTitle(ctx context.Context, prov llm.Provider, model, firstMessage string) string {
+	return GenerateAutoTitleForLocale(ctx, prov, model, firstMessage, "")
+}
+
+func GenerateAutoTitleForLocale(ctx context.Context, prov llm.Provider, model, firstMessage, locale string) string {
 	firstMessage = strings.TrimSpace(firstMessage)
 	if prov == nil || firstMessage == "" {
 		return firstLine(firstMessage, 48)
 	}
-	prompt := fmt.Sprintf("Summarize the user request into a concise conversation title (3-6 words, plain text, no quotes):\n\n%s", firstLine(firstMessage, 300))
+	prompt := fmt.Sprintf("Summarize the user request into a concise conversation title in the same language as the user request (3-6 words, plain text, no quotes):\n\n%s", firstLine(firstMessage, 300))
+	if NormalizeLocale(locale) == "zh" {
+		prompt = fmt.Sprintf("Summarize the user request into a concise conversation title in Simplified Chinese (3-12 Chinese characters, plain text, no quotes):\n\n%s", firstLine(firstMessage, 300))
+	}
 	msg, _, _, err := prov.Complete(ctx, llm.CompletionRequest{
 		Messages: []llm.Message{llm.UserText(prompt)},
 	})

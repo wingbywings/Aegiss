@@ -1,4 +1,4 @@
-import type { Activity, ActivitySummary } from "./runtime-api";
+import type { Activity, ActivitySummary, SessionTodos, TodoItem } from "./runtime-api";
 
 type ToolGroup = { items: Activity[]; calls: number; errors: number; tools: string[] };
 
@@ -7,7 +7,59 @@ export const emptySummary: ActivitySummary = {
   tokens: 0,
   models: {},
   approvals: {},
+  todos: {},
 };
+
+export function parseTodoWriteInput(detail?: string): TodoItem[] | null {
+  if (!detail) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(detail);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || !("todos" in parsed)) return null;
+  const raw = (parsed as { todos?: unknown }).todos;
+  if (!Array.isArray(raw)) return null;
+  const items: TodoItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawContent = (entry as { content?: unknown }).content;
+    if (typeof rawContent !== "string") continue;
+    const content = rawContent.trim();
+    if (!content) continue;
+    const rawStatus = (entry as { status?: unknown }).status;
+    const status = typeof rawStatus === "string" && rawStatus.trim() ? rawStatus.trim().toLowerCase() : "pending";
+    items.push({ content, status });
+  }
+  return items;
+}
+
+export function extractSessionTodos(a: Activity): SessionTodos | null {
+  if (a.kind !== "tool_use" || a.tool !== "TodoWrite") return null;
+  const items = parseTodoWriteInput(a.detail);
+  if (items === null) return null;
+  return { id: a.id, items, updated_at: a.created_at };
+}
+
+export function applyConversationTodo(current: SessionTodos | null, a: Activity): SessionTodos | null {
+  const next = extractSessionTodos(a);
+  if (!next || next.id <= (current?.id ?? 0)) return current;
+  return next;
+}
+
+export function summarizeTodoCounts(items: TodoItem[]) {
+  let completed = 0;
+  let inProgress = 0;
+  for (const item of items) {
+    if (item.status === "completed") completed++;
+    else if (item.status === "in_progress") inProgress++;
+  }
+  const total = items.length;
+  const pending = total - completed - inProgress;
+  const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
+  return { total, completed, inProgress, pending, percent };
+}
 
 // Keep summary state consistent as live SSE activities arrive after the initial snapshot.
 export function applySummaryActivity(s: ActivitySummary, a: Activity): ActivitySummary {
@@ -35,10 +87,24 @@ export function applySummaryActivity(s: ActivitySummary, a: Activity): ActivityS
       // Legacy activities may lack a structured request ID.
     }
   }
-  if (last_id === s.last_id && tokens === s.tokens && models === s.models && approvals === s.approvals) {
+  let todos = s.todos;
+  if (a.kind === "tool_use" && a.tool === "TodoWrite") {
+    const next = extractSessionTodos(a);
+    const key = String(a.node_id ?? a.worker ?? "");
+    if (next && key && (todos[key]?.id ?? 0) < next.id) {
+      todos = { ...todos, [key]: next };
+    }
+  }
+  if (
+    last_id === s.last_id &&
+    tokens === s.tokens &&
+    models === s.models &&
+    approvals === s.approvals &&
+    todos === s.todos
+  ) {
     return s;
   }
-  return { last_id, tokens, models, approvals };
+  return { last_id, tokens, models, approvals, todos };
 }
 
 // An old request stays in the transcript after it is decided. Only the

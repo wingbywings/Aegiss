@@ -188,6 +188,18 @@ export const consoleCopy = {
       dockerNotice: "当前运行在容器内，热替换仅作用于可写层；容器部署请优先使用 ./update.sh。",
       selfupdateDisabled: "未启用在线自升级（启动时需设置 AEGISS_SELFUPDATE=1 且使用正式版本标签）。",
     },
+    todos: {
+      button: "待办",
+      title: "待办清单",
+      empty: "当前会话暂无待办事项",
+      emptyAll: "当前任务暂无任何 Agent 创建待办事项",
+      progress: "完成进度",
+      completed: "已完成",
+      inProgress: "进行中",
+      pending: "待开始",
+      updatedAt: "更新于",
+      close: "关闭",
+    },
   },
   en: {
     brand: "Aegiss ReAct",
@@ -377,6 +389,18 @@ export const consoleCopy = {
       dockerNotice:
         "Running inside a container; in-place binary replacement only affects the writable layer. Prefer ./update.sh for Docker upgrades.",
       selfupdateDisabled: "Self-update is disabled (requires AEGISS_SELFUPDATE=1 and a release semver tag).",
+    },
+    todos: {
+      button: "Todos",
+      title: "Todo list",
+      empty: "No todo items in this session yet",
+      emptyAll: "No agent has created a todo list in this task yet",
+      progress: "Progress",
+      completed: "Completed",
+      inProgress: "In progress",
+      pending: "Pending",
+      updatedAt: "Updated",
+      close: "Close",
     },
   },
 } as const;

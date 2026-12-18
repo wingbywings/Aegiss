@@ -37,6 +37,7 @@ type ChatConfig struct {
 	Sandbox        *sandbox.Manager
 	Provider       llm.Provider
 	Model          string
+	OutputLocale   string
 	DataDir        string
 	Transcripts    *transcript.Store
 	WindowTokens   int
@@ -112,7 +113,7 @@ func (c *ChatAgent) Chat(ctx context.Context, projectID, convID int64, agentKey,
 	if sysText == "" {
 		sysText = defaultChatPrompt
 	}
-	sysText += fmt.Sprintf("\n\nWorking directory: %s\nCurrent time: %s", visibleDir, time.Now().Format(time.RFC3339))
+	sysText += fmt.Sprintf("\n\nWorking directory: %s\nCurrent time: %s", visibleDir, time.Now().Format(time.RFC3339)) + "\n\n" + OutputLanguageGuidance(c.cfg.OutputLocale, "chat")
 	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
 
 	ctx = intercept.WithReviewContext(ctx, sessionDir, intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: message})
@@ -132,7 +133,7 @@ func (c *ChatAgent) Chat(ctx context.Context, projectID, convID int64, agentKey,
 		MaxTurns:               maxTurns,
 		MaxDuration:            maxDuration,
 		Compaction:             compactionConfig(c.cfg.WindowTokens),
-		Settlement:             wrapupSettlement("chat", nil),
+		Settlement:             wrapupSettlementWithLocale("chat", nil, c.cfg.OutputLocale),
 		NonStreaming:           c.cfg.NonStreaming != nil && c.cfg.NonStreaming(),
 		MaxTokens:              maxTokensOrZero(c.cfg.MaxTokens),
 	}

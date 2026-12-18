@@ -144,6 +144,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		}
 		sysText += cb.String()
 	}
+	sysText += "\n\n" + OutputLanguageGuidance(exp.OutputLocale, "worker")
 	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
 
 	tc := TaskClockFrom(ctx)
@@ -167,7 +168,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		MaxTurns:               w.cfg.MaxTurns,
 		MaxDuration:            maxDur,
 		Compaction:             compactionConfig(w.cfg.WindowTokens),
-		Settlement:             wrapupSettlementForTask("worker", []string{"Bash", "Write", "Edit", "MultiEdit"}, clamped),
+		Settlement:             wrapupSettlementForTaskWithLocale("worker", []string{"Bash", "Write", "Edit", "MultiEdit"}, clamped, exp.OutputLocale),
 		NonStreaming:           w.cfg.NonStreaming != nil && w.cfg.NonStreaming(),
 		MaxTokens:              maxTokensOrZero(w.cfg.MaxTokens),
 	}

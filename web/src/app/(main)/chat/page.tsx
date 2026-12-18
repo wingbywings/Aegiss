@@ -10,6 +10,7 @@ import { Bot, MessageSquarePlus, Pencil, Send, Square, Trash2 } from "lucide-rea
 import { ApprovalFocus } from "@/components/console/approval-records";
 import { useConsoleContext } from "@/components/console/console-shell";
 import { MessageInput } from "@/components/console/message-input";
+import { SessionTodosControl } from "@/components/console/session-todos-dialog";
 import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
@@ -18,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useTailScroll } from "@/hooks/use-tail-scroll";
-import { mergeActivities } from "@/lib/agent-activity";
+import { applyConversationTodo, mergeActivities } from "@/lib/agent-activity";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import {
@@ -35,6 +36,7 @@ import {
   listConversations,
   patchConversation,
   RuntimeAPIError,
+  type SessionTodos,
   sendConversationMessage,
   stopConversation,
 } from "@/lib/runtime-api";
@@ -61,6 +63,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
   );
   const [approvalStates, setApprovalStates] = useState<Record<number, string>>({});
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [todos, setTodos] = useState<SessionTodos | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -121,6 +124,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
   useEffect(() => {
     // Load the latest page first, then open SSE starting after its newest ID.
     setActivities([]);
+    setTodos(null);
     setApprovalStates({});
     setRunning(false);
     setMessage("");
@@ -138,6 +142,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
         const page = await getConversationActivityPage(selectedId, { limit: 50 });
         if (closed || n !== gen.current) return;
         setActivities(page.items);
+        setTodos(page.todos ?? null);
         setHasMore(page.has_more);
         setLoaded(true);
         const cursor = page.items.at(-1)?.id ?? 0;
@@ -157,6 +162,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
               return;
             }
             setActivities((prev) => (prev.some((a) => a.id === act.id) ? prev : mergeActivities(prev, [act])));
+            setTodos((prev) => applyConversationTodo(prev, act));
           } catch {
             // ignore keepalive
           }
@@ -513,9 +519,12 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
                   <span className="wrap-anywhere text-muted-foreground text-xs">{current.modelLabel}</span>
                   {running && <Badge>{cCopy.running}</Badge>}
                 </div>
-                <Button variant="outline" size="sm" onClick={() => setShowSide(true)}>
-                  {cCopy.sideTitle}
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <SessionTodosControl key={current.id} title={current.title} todos={todos} />
+                  <Button variant="outline" size="sm" onClick={() => setShowSide(true)}>
+                    {cCopy.sideTitle}
+                  </Button>
+                </div>
               </div>
               <div className="shrink-0">
                 <ApprovalFocus conversation={current.id} />

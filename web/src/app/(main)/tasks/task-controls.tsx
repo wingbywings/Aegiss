@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { controlExploration, type Exploration, type ExplorationNode } from "@/lib/runtime-api";
+import { statusBadgeClass, statusTextColors } from "@/lib/task-status";
 
 const labels: Record<string, string> = {
   open: "进行中",
@@ -38,21 +39,12 @@ export function stateLabel(state: string, locale: string) {
   if (locale === "zh") return labels[state] ?? state;
   return state === "approval" ? "Awaiting approval" : state;
 }
-export const intentColors: Record<string, string> = {
-  blocked: "text-red-700 dark:text-red-400",
-  exhausted: "text-amber-700 dark:text-amber-400",
-};
+export const intentColors: Record<string, string> = statusTextColors;
 
 export function TaskStatus({ task, stacked = false }: { task: Exploration; stacked?: boolean }) {
   const { locale } = useLocale();
   const { status: state, blocked_intents: blocked, exhausted_intents: exhausted } = task;
-  const color = ["met", "achieved", "done"].includes(state)
-    ? "text-emerald-700 bg-emerald-500/10 dark:text-emerald-400"
-    : ["open", "running"].includes(state)
-      ? "text-blue-700 bg-blue-500/10 dark:text-blue-400"
-      : ["exhausted", "blocked", "failed"].includes(state)
-        ? "text-amber-700 bg-amber-500/10 dark:text-amber-400"
-        : "bg-muted text-muted-foreground";
+  const color = statusBadgeClass(state);
   return (
     <div
       className={

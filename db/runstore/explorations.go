@@ -113,6 +113,7 @@ type Exploration struct {
 	Summary      string    `json:"summary,omitempty"`
 	MaxWorkers   int       `json:"max_workers"`
 	DeadlineUnix int64     `json:"deadline_unix"`
+	OutputLocale string    `json:"output_locale,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -176,7 +177,7 @@ type StampOp struct {
 	Round int64
 }
 
-const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, created_at, updated_at`
+const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at`
 const progressCols = `, (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='goal'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='goal' AND state='met'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='intent' AND state='running'),
@@ -187,7 +188,7 @@ const nodeCols = `id, exploration_id, kind, payload, priority, state, origin, ow
 func scanExploration(sc aegissScanner) (*Exploration, error) {
 	var e Exploration
 	if err := sc.Scan(&e.ID, &e.ProjectID, &e.TaskID, &e.Description, &e.Goal, &e.Status, &e.RoundNo,
-		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.CreatedAt, &e.UpdatedAt,
+		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt,
 		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents); err != nil {
 		return nil, err
 	}
@@ -203,6 +204,18 @@ func scanExpNode(sc aegissScanner) (*ExplorationNode, error) {
 	return &n, nil
 }
 
+func normalizeExplorationLocale(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case v == "zh" || strings.HasPrefix(v, "zh-") || strings.HasPrefix(v, "zh_"):
+		return "zh"
+	case v == "en" || strings.HasPrefix(v, "en-") || strings.HasPrefix(v, "en_"):
+		return "en"
+	default:
+		return ""
+	}
+}
+
 func (s *AegissStore) CreateExploration(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64) (*Exploration, error) {
 	return s.CreateExplorationWithFiles(ctx, projectID, taskID, description, goal, maxWorkers, deadlineUnix, false, nil)
 }
@@ -210,12 +223,19 @@ func (s *AegissStore) CreateExploration(ctx context.Context, projectID int64, ta
 // CreateExplorationWithFiles keeps the new task invisible to schedulers until
 // its files and the corresponding activity are ready.
 func (s *AegissStore) CreateExplorationWithFiles(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch) (*Exploration, error) {
+	return s.CreateExplorationWithFilesAndLocale(ctx, projectID, taskID, description, goal, maxWorkers, deadlineUnix, paused, batch, "")
+}
+
+// CreateExplorationWithFilesAndLocale persists the preferred output locale alongside
+// the exploration and optional initial files.
+func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch, outputLocale string) (*Exploration, error) {
 	if maxWorkers <= 0 {
 		maxWorkers = 3
 	}
 	if maxWorkers > MaxExplorationWorkers {
 		maxWorkers = MaxExplorationWorkers
 	}
+	outputLocale = normalizeExplorationLocale(outputLocale)
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -226,10 +246,10 @@ func (s *AegissStore) CreateExplorationWithFiles(ctx context.Context, projectID 
 		status = "paused"
 	}
 	exp, err := scanExploration(tx.QueryRowContext(ctx, `
-		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, output_locale, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING `+expCols+`,0,0,0,0,0`,
-		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, status))
+		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, outputLocale, status))
 	if err != nil {
 		return nil, err
 	}
@@ -959,14 +979,16 @@ type ActivitySummary struct {
 	Tokens    int64                   `json:"tokens"`
 	Models    map[string]SessionModel `json:"models"`
 	Approvals map[string]string       `json:"approvals"`
+	Todos     map[string]SessionTodos `json:"todos"`
 }
 
 // ActivitySummary returns an ID-bounded snapshot of task token totals, latest
-// model selections per session, and approval request -> session mappings.
+// model selections per session, approval request -> session mappings, and latest todos.
 func (es *ExplorationStore) ActivitySummary(ctx context.Context) (ActivitySummary, error) {
 	out := ActivitySummary{
 		Models:    make(map[string]SessionModel),
 		Approvals: make(map[string]string),
+		Todos:     make(map[string]SessionTodos),
 	}
 	if err := es.store.pool.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(id),0),
@@ -1023,7 +1045,57 @@ func (es *ExplorationStore) ActivitySummary(ctx context.Context) (ActivitySummar
 		}
 		out.Approvals[strconv.FormatInt(payload.RequestID, 10)] = session
 	}
-	return out, appRows.Err()
+	if err := appRows.Err(); err != nil {
+		return out, err
+	}
+	todoRows, err := es.store.pool.QueryContext(ctx, `
+		SELECT a.id, COALESCE(a.intent_id::text, a.worker) AS session, a.detail, a.created_at
+		FROM public.task_activities a
+		WHERE a.exploration_id=$1
+		  AND a.kind='tool_use'
+		  AND a.tool='TodoWrite'
+		  AND a.id<=$2
+		  AND NOT EXISTS (
+			SELECT 1 FROM public.task_activities r
+			WHERE r.exploration_id=$1
+			  AND r.kind='tool_result'
+			  AND r.tool_use_id=a.tool_use_id
+			  AND a.tool_use_id<>''
+			  AND r.is_error
+		  )
+		ORDER BY a.id DESC
+	`, es.expID, out.LastID)
+	if err != nil {
+		return out, err
+	}
+	defer todoRows.Close()
+	for todoRows.Next() {
+		var (
+			id        int64
+			session   string
+			detail    string
+			createdAt time.Time
+		)
+		if err := todoRows.Scan(&id, &session, &detail, &createdAt); err != nil {
+			return out, err
+		}
+		if session == "" {
+			continue
+		}
+		if _, exists := out.Todos[session]; exists {
+			continue
+		}
+		items, ok := ParseTodoWriteInput(detail)
+		if !ok {
+			continue
+		}
+		out.Todos[session] = SessionTodos{
+			ID:        id,
+			Items:     items,
+			UpdatedAt: createdAt,
+		}
+	}
+	return out, todoRows.Err()
 }
 
 func (es *ExplorationStore) ListIntentActivities(ctx context.Context, intentID int64, limit int) ([]Activity, error) {

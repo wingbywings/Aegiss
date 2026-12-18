@@ -629,8 +629,8 @@ export function InstanceSettings({
                     )}
                     <p>
                       {t(
-                        "为通用助手和任务 Worker 提供内置 web_search 能力，出站请求自动使用「执行与资源 → 全局代理」的配置。各引擎在下方的独立卡片按需配置；DuckDuckGo 免密钥、无需配置，默认自动兜底。",
-                        "Provides built-in web_search for General Assistant and task Workers, automatically using the proxy configured under Execution → Network proxy. Configure each engine independently below; DuckDuckGo requires no API key or setup and serves as the default fallback.",
+                        "为通用助手和任务 Worker 提供内置 web_search 能力，出站请求自动使用「执行与资源 → 全局代理」的配置。各引擎在下方的独立卡片按需配置；自动模式（auto）在超时、限流、认证或网络异常时按 Tavily → Brave → Serper → SearXNG → DuckDuckGo 顺序自动回退（DuckDuckGo 免密钥、无需配置，默认自动兜底）。",
+                        "Provides built-in web_search for General Assistant and task Workers, automatically using the proxy configured under Execution → Network proxy. Configure each engine independently below; Auto mode falls back sequentially across configured engines (Tavily → Brave → Serper → SearXNG → DuckDuckGo) on timeout, rate-limit, auth, or network errors (DuckDuckGo requires no API key or setup).",
                       )}
                     </p>
                     <p className="text-xs text-muted-foreground">

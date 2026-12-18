@@ -1,4 +1,11 @@
-import { canReuseKey, draftRequest, linkedModelRequest, modelSettingKey } from "./llm-models.ts";
+import {
+  activeFallbackModelId,
+  canReuseKey,
+  draftRequest,
+  linkedModelRequest,
+  modelHealthAlertLevel,
+  modelSettingKey,
+} from "./llm-models.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -48,4 +55,34 @@ test("draft probes use advanced fields and omit routing and key hints", () => {
   assert.equal(payload.streaming, false);
   assert.equal(payload.max_tokens, 300);
   assert.ok(!("api_key_hint" in payload || "priority" in payload));
+});
+
+test("modelHealthAlertLevel distinguishes healthy, fallback/tripped, and circuit-open states", () => {
+  assert.equal(modelHealthAlertLevel(undefined), "none");
+  assert.equal(modelHealthAlertLevel({ open: false, fails: 0, trips: 0 }), "none");
+  assert.equal(modelHealthAlertLevel({ open: false, fails: 2, trips: 0 }), "fallback");
+  assert.equal(modelHealthAlertLevel({ open: false, fails: 0, trips: 3 }), "fallback");
+  assert.equal(modelHealthAlertLevel({ open: true, fails: 0, trips: 3 }), "open");
+});
+
+test("activeFallbackModelId selects first usable non-open chain model when primary is open", () => {
+  const items = [
+    { id: 1, is_default: true, pool_exclude: false },
+    { id: 2, is_default: false, pool_exclude: true },
+    { id: 3, is_default: false, pool_exclude: false },
+    { id: 4, is_default: false, pool_exclude: false },
+  ];
+  assert.equal(activeFallbackModelId(items, [1, 2, 3, 4], [{ profile_id: 1, open: false }]), undefined);
+  assert.equal(
+    activeFallbackModelId(
+      items,
+      [1, 2, 3, 4],
+      [
+        { profile_id: 1, open: true },
+        { profile_id: 3, open: true },
+      ],
+    ),
+    4,
+  );
+  assert.equal(activeFallbackModelId(items, [1, 2], [{ profile_id: 1, open: true }]), undefined);
 });

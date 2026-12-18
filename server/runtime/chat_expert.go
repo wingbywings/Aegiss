@@ -132,7 +132,7 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project int64, name strin
 		if !boundedText(goal, 12000) || (in.Description != "" && !boundedText(in.Description, 24000)) || in.MaxWorkers < 0 || in.MaxWorkers > db.MaxExplorationWorkers || (in.DeadlineUnix != 0 && in.DeadlineUnix <= time.Now().Unix()) {
 			return nil, errors.New("invalid goal, description, worker count or deadline")
 		}
-		exp, err := a.launchExploration(ctx, explorationRequest{ProjectID: project, Goal: goal, Description: in.Description, MaxWorkers: in.MaxWorkers, DeadlineUnix: in.DeadlineUnix, AutoStart: in.AutoStart})
+		exp, err := a.launchExploration(ctx, explorationRequest{ProjectID: project, Goal: goal, Description: in.Description, MaxWorkers: in.MaxWorkers, DeadlineUnix: in.DeadlineUnix, AutoStart: in.AutoStart, OutputLocale: agentrt.RequestLocaleFrom(ctx)})
 		if err != nil {
 			return nil, err
 		}

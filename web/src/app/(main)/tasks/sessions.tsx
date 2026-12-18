@@ -2,10 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { Bot, CircleHelp, ListTree, LoaderCircle, MessageSquare, Search, Send, Square, UserRound } from "lucide-react";
+import {
+  Bot,
+  CircleHelp,
+  ListTodo,
+  ListTree,
+  LoaderCircle,
+  MessageSquare,
+  Search,
+  Send,
+  Square,
+  UserRound,
+} from "lucide-react";
 
 import { IntentControls } from "@/components/console/exploration-graph";
 import { MessageInput } from "@/components/console/message-input";
+import { SessionTodosControl, type TodoGroup } from "@/components/console/session-todos-dialog";
 import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
@@ -13,7 +25,13 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useTailScroll } from "@/hooks/use-tail-scroll";
-import { matchesQuery, matchesSession, mergeActivities, pendingApprovalSessions } from "@/lib/agent-activity";
+import {
+  matchesQuery,
+  matchesSession,
+  mergeActivities,
+  pendingApprovalSessions,
+  summarizeTodoCounts,
+} from "@/lib/agent-activity";
 import { consoleCopy, taskAgentLabel } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import {
@@ -26,22 +44,26 @@ import {
   rerunBlockedExplorationIntents,
   stopExplorationMain,
 } from "@/lib/runtime-api";
+import { isBusyAgentState, statusBadgeClass } from "@/lib/task-status";
+import { cn } from "@/lib/utils";
 
-import { field, intentColors, stateLabel } from "./task-controls";
-
-const busyStates = new Set(["running", "decomposing", "planning", "verifying", "finalizing"]);
+import { field, stateLabel } from "./task-controls";
 
 function AgentStatus({ state }: { state: string }) {
   const { locale } = useLocale();
-  const busy = busyStates.has(state);
+  const busy = isBusyAgentState(state);
   return (
     <span
-      className={
-        "inline-flex shrink-0 items-center gap-1 text-xs" +
-        (busy ? "text-blue-600 dark:text-blue-400" : (intentColors[state] ?? "text-muted-foreground"))
-      }
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-medium text-xs leading-4",
+        statusBadgeClass(state),
+      )}
     >
-      {busy && <LoaderCircle aria-hidden className="size-3.5 motion-safe:animate-spin" />}
+      {busy ? (
+        <LoaderCircle aria-hidden className="size-3 motion-safe:animate-spin" />
+      ) : (
+        <span aria-hidden className="size-1.5 rounded-full bg-current" />
+      )}
       {stateLabel(state, locale)}
     </span>
   );
@@ -101,7 +123,7 @@ export function Sessions({
   }
   function liveState(key: string, state: string) {
     if (!online) return "connecting";
-    return approvals.has(key) && busyStates.has(state) ? "approval" : state;
+    return approvals.has(key) && isBusyAgentState(state) ? "approval" : state;
   }
   const plannerState = task.status !== "open" ? task.status : liveState("planner", plannerPhase);
   const workerState = (id: number, state: string) => {
@@ -136,6 +158,23 @@ export function Sessions({
   const grouped = [...fixedSessions, ...workers];
   const selected = grouped.find((row) => row.key === session);
   const title = selected?.title;
+  const sessionTodos = summary.todos;
+  const knownTodoKeys = new Set<string>();
+  const allTodoGroups: TodoGroup[] = [];
+  for (const row of grouped) {
+    if (row.key === "all") continue;
+    knownTodoKeys.add(row.key);
+    const entry = sessionTodos[row.key];
+    if (entry && entry.items.length > 0) {
+      allTodoGroups.push({ key: row.key, label: row.title, todos: entry });
+    }
+  }
+  for (const [key, entry] of Object.entries(sessionTodos)) {
+    if (!knownTodoKeys.has(key) && entry.items.length > 0) {
+      allTodoGroups.push({ key, label: taskAgentLabel(locale, key), todos: entry });
+    }
+  }
+  const activeTodos = session === "all" ? undefined : (sessionTodos[session] ?? null);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -239,33 +278,52 @@ export function Sessions({
           ))}
         </select>
         <div className="hidden min-h-0 space-y-1 overflow-y-auto p-2 lg:block">
-          {fixedSessions.map(({ key, title, icon: Icon, state, model }) => (
-            <button
-              key={key}
-              type="button"
-              aria-label={title}
-              aria-description={state ? [stateLabel(state, locale), model].join(" · ") : undefined}
-              aria-pressed={session === key}
-              className={
-                "flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent" +
-                (session === key ? "bg-accent font-medium" : "")
-              }
-              onClick={() => choose(key)}
-            >
-              <Icon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center justify-between gap-1">
-                  <span className="truncate">{title}</span>
-                  {state && <AgentStatus state={state} />}
-                </span>
-                {model && (
-                  <span className="mt-1 block truncate text-muted-foreground text-xs" title={model}>
-                    {model}
-                  </span>
+          {fixedSessions.map(({ key, title, icon: Icon, state, model }) => {
+            const todoList = key === "all" ? undefined : sessionTodos[key];
+            const todoCounts = todoList && todoList.items.length > 0 ? summarizeTodoCounts(todoList.items) : null;
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-label={title}
+                aria-description={state ? [stateLabel(state, locale), model].join(" · ") : undefined}
+                aria-pressed={session === key}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent",
+                  session === key && "bg-accent font-medium",
                 )}
-              </span>
-            </button>
-          ))}
+                onClick={() => choose(key)}
+              >
+                <Icon className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-1">
+                    <span className="truncate">{title}</span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {todoCounts && (
+                        <span
+                          className={cn(
+                            "inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px]",
+                            todoCounts.completed === todoCounts.total
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          <ListTodo className="size-3" />
+                          {todoCounts.completed}/{todoCounts.total}
+                        </span>
+                      )}
+                      {state && <AgentStatus state={state} />}
+                    </span>
+                  </span>
+                  {model && (
+                    <span className="mt-1 block truncate text-muted-foreground text-xs" title={model}>
+                      {model}
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
           <div className="mt-2 flex items-center justify-between border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs">
             {copy.tasks.worker} · {intents.length}
             {task.status === "open" && intents.some((i) => i.state === "blocked") && (
@@ -294,29 +352,46 @@ export function Sessions({
           )}
           {workers
             .filter((row) => row.title.toLowerCase().includes(workerFilter.toLowerCase()))
-            .map(({ key, title, state, model, owner }) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={key === session}
-                className={
-                  "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-accent" +
-                  (key === session ? "bg-accent font-medium" : "")
-                }
-                onClick={() => choose(key)}
-              >
-                <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0">
-                  <span className="wrap-anywhere line-clamp-2">{title}</span>
-                  <span className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
-                    {taskAgentLabel(locale, owner)} · <AgentStatus state={state} />
+            .map(({ key, title, state, model, owner }) => {
+              const todoList = sessionTodos[key];
+              const todoCounts = todoList && todoList.items.length > 0 ? summarizeTodoCounts(todoList.items) : null;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={key === session}
+                  className={cn(
+                    "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-accent",
+                    key === session && "bg-accent font-medium",
+                  )}
+                  onClick={() => choose(key)}
+                >
+                  <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="wrap-anywhere line-clamp-2">{title}</span>
+                    <span className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+                      {taskAgentLabel(locale, owner)} · <AgentStatus state={state} />
+                      {todoCounts && (
+                        <span
+                          className={cn(
+                            "ml-auto inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px]",
+                            todoCounts.completed === todoCounts.total
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          <ListTodo className="size-3" />
+                          {todoCounts.completed}/{todoCounts.total}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-1 block truncate text-muted-foreground text-xs" title={model}>
+                      {model}
+                    </span>
                   </span>
-                  <span className="mt-1 block truncate text-muted-foreground text-xs" title={model}>
-                    {model}
-                  </span>
-                </span>
-              </button>
-            ))}
+                </button>
+              );
+            })}
         </div>
       </aside>
       <div className="flex h-[68dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-lg border bg-card lg:h-full lg:min-h-0">
@@ -340,6 +415,12 @@ export function Sessions({
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
+          <SessionTodosControl
+            key={session}
+            title={title ?? session}
+            todos={activeTodos}
+            groups={session === "all" ? allTodoGroups : undefined}
+          />
           {session !== "all" && (
             <Button size="sm" variant="outline" onClick={() => setSide(true)}>
               <CircleHelp />

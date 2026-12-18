@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import type { Locale } from "@/lib/locale";
+import { graphStateTextClass } from "@/lib/task-status";
 import { cn } from "@/lib/utils";
 
 type Label = { zh: string; en: string; color: string };
@@ -62,13 +63,7 @@ export function GraphState({ state, locale }: { state: string; locale: Locale })
   return (
     <span
       title={state}
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground text-xs",
-        ["done", "confirmed", "met", "active"].includes(state) && "text-emerald-700 dark:text-emerald-400",
-        ["exhausted", "blocked", "stopped"].includes(state) && "text-rose-600 dark:text-rose-400",
-        state === "running" && "text-blue-600 dark:text-blue-400",
-        state === "paused" && "text-amber-700 dark:text-amber-400",
-      )}
+      className={cn("inline-flex shrink-0 items-center gap-1.5 font-medium text-xs", graphStateTextClass(state))}
     >
       <span
         className={cn(

@@ -1,3 +1,12 @@
+export const LOCALE_HEADER = "X-Aegiss-Locale";
+
+export function resolveRequestLocale(savedLocale?: string | null, documentLang?: string | null): "zh" | "en" {
+  if (savedLocale === "en") return "en";
+  if (savedLocale === "zh") return "zh";
+  if (documentLang?.toLowerCase().startsWith("en")) return "en";
+  return "zh";
+}
+
 export type LLMRetryPolicy = {
   connect: { attempts: number; delays_ms: number[] };
   empty: { attempts: number; delays_ms: number[] };

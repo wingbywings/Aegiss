@@ -33,6 +33,7 @@ type MainAgentConfig struct {
 	Sandbox        *sandbox.Manager
 	Provider       llm.Provider
 	Model          string
+	OutputLocale   string
 	DataDir        string
 	Transcripts    *transcript.Store
 	WindowTokens   int
@@ -96,7 +97,11 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 	}
 	defer assembled.Cleanup()
 
-	sysText := mainAgentDefaultPrompt + fmt.Sprintf("\n\nTask Goal: %s\nWorkspace: %s\nCurrent time: %s", exp.Goal, visibleDir, time.Now().Format(time.RFC3339))
+	locale := NormalizeLocale(m.cfg.OutputLocale)
+	if locale == "" {
+		locale = NormalizeLocale(exp.OutputLocale)
+	}
+	sysText := mainAgentDefaultPrompt + fmt.Sprintf("\n\nTask Goal: %s\nWorkspace: %s\nCurrent time: %s", exp.Goal, visibleDir, time.Now().Format(time.RFC3339)) + "\n\n" + OutputLanguageGuidance(locale, "mainagent")
 	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
 
 	sessionID := fmt.Sprintf("exp%d-main", exp.ID)
@@ -115,7 +120,7 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 		ToolOutputDir:          filepath.Join(workDir, ".tool-out"),
 		MaxTurns:               m.cfg.MaxTurns,
 		Compaction:             compactionConfig(m.cfg.WindowTokens),
-		Settlement:             wrapupSettlement("mainagent", nil),
+		Settlement:             wrapupSettlementWithLocale("mainagent", nil, locale),
 		NonStreaming:           m.cfg.NonStreaming != nil && m.cfg.NonStreaming(),
 		MaxTokens:              maxTokensOrZero(m.cfg.MaxTokens),
 	}

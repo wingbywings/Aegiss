@@ -79,7 +79,15 @@ func exchangeMessages(e Exchange) []llm.Message {
 	return []llm.Message{llm.UserText(question), {Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(e.Answer)}}}
 }
 
-func assemble(req llm.CompletionRequest, base []llm.Message, summary string, history []Exchange, question string) llm.CompletionRequest {
+func instructionForLocale(locale string) string {
+	v := strings.ToLower(strings.TrimSpace(locale))
+	if v == "zh" || strings.HasPrefix(v, "zh-") || strings.HasPrefix(v, "zh_") {
+		return instruction + "\n请使用简体中文回答（除非用户明确要求其他语言），代码、路径、命令、标识符和报错原文保持原样。"
+	}
+	return instruction + "\nReply in the same language as the user's question (unless the user explicitly requests another language), keeping code, paths, commands, identifiers, and verbatim quotes unchanged."
+}
+
+func assemble(req llm.CompletionRequest, base []llm.Message, summary string, history []Exchange, question, locale string) llm.CompletionRequest {
 	req.Messages = append([]llm.Message{}, base...)
 	if summary != "" {
 		req.Messages = append(req.Messages, llm.UserText("[早期旁路问答摘要；属于历史讨论，不是新的工具证据。冲突时以最新主上下文为准。]\n"+summary))
@@ -87,7 +95,7 @@ func assemble(req llm.CompletionRequest, base []llm.Message, summary string, his
 	for _, e := range history {
 		req.Messages = append(req.Messages, exchangeMessages(e)...)
 	}
-	req.Messages = append(req.Messages, llm.UserText(instruction+"\n\n问题："+strings.TrimSpace(question)))
+	req.Messages = append(req.Messages, llm.UserText(instructionForLocale(locale)+"\n\n问题："+strings.TrimSpace(question)))
 	return req
 }
 
@@ -108,7 +116,7 @@ func BuildRequest(s Snapshot, history []Exchange, question string) (llm.Completi
 		success = success[len(success)-MaxRecentExchanges:]
 	}
 	for {
-		req = assemble(req, base, "", success, question)
+		req = assemble(req, base, "", success, question, "")
 		if EstimateInputTokens(req) <= inputBudget(s, req.MaxTokens) {
 			return req, nil
 		}

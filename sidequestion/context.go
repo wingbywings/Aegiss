@@ -45,7 +45,10 @@ type Replay struct {
 	Save   func(context.Context, Memory) error
 }
 
-type ContextOptions struct{ OutputTokens int }
+type ContextOptions struct {
+	OutputTokens int
+	Locale       string
+}
 
 type contextBuilder struct {
 	service  SideQuestionService
@@ -321,7 +324,7 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 		return req, err
 	}
 	for {
-		candidate := assemble(req, base, b.memory.History, b.recent, question)
+		candidate := assemble(req, base, b.memory.History, b.recent, question, options.Locale)
 		if EstimateInputTokens(candidate) <= limit && !force {
 			b.info.RecentExchanges = len(b.recent)
 			b.info.HistorySummarized = b.memory.History != ""
@@ -335,7 +338,7 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 			return req, err
 		}
 	}
-	static := assemble(req, nil, b.memory.History, b.recent, question)
+	static := assemble(req, nil, b.memory.History, b.recent, question, options.Locale)
 	available := limit - EstimateInputTokens(static) - 2400
 	if available < 0 {
 		return req, ErrContextBudget
@@ -350,7 +353,7 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 	if err != nil {
 		return req, err
 	}
-	req = assemble(req, base, b.memory.History, b.recent, question)
+	req = assemble(req, base, b.memory.History, b.recent, question, options.Locale)
 	if EstimateInputTokens(req) > limit {
 		return req, ErrContextBudget
 	}

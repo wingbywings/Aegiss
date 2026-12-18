@@ -1,9 +1,12 @@
 import { newIdempotencyKey } from "@/lib/idempotency-key";
+import { getLocalStorageValue } from "@/lib/local-storage.client";
 import {
   buildLLMRecordsQuery,
   dedupeServerLogs,
   GLOBAL_SSE_EVENTS,
   type LLMRetryPolicy,
+  LOCALE_HEADER,
+  resolveRequestLocale,
   type ServerLog,
   type SystemMetrics,
   type SystemUpdateStatus,
@@ -18,6 +21,8 @@ export {
   dedupeServerLogs,
   GLOBAL_SSE_EVENTS,
   type LLMRetryPolicy,
+  LOCALE_HEADER,
+  resolveRequestLocale,
   type ServerLog,
   type SystemMetrics,
   type SystemUpdateStatus,
@@ -40,9 +45,16 @@ export class RuntimeAPIError extends Error {
 }
 
 export async function runtimeFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (typeof window !== "undefined" && !headers.has(LOCALE_HEADER)) {
+    const saved = getLocalStorageValue("aegiss.console.locale") ?? getLocalStorageValue("aegiss.workbench.locale");
+    const docLang = typeof document !== "undefined" ? document.documentElement.lang : null;
+    headers.set(LOCALE_HEADER, resolveRequestLocale(saved, docLang));
+  }
   const response = await fetch(path, {
     credentials: "same-origin",
     ...init,
+    headers,
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}));
@@ -107,6 +119,7 @@ export type Exploration = {
   summary?: string;
   max_workers: number;
   deadline_unix: number;
+  output_locale?: string;
   created_at: string;
   updated_at: string;
 };
@@ -607,6 +620,7 @@ export function createExploration(payload: {
   max_workers?: number;
   deadline_unix?: number;
   auto_start?: boolean;
+  output_locale?: string;
 }) {
   return runtimeMutate<Exploration>("/api/v1/explorations", payload, "POST");
 }
@@ -627,9 +641,23 @@ export function getExplorationGraph(id: number) {
   return runtimeFetch<ExplorationGraph>(`/api/v1/explorations/${id}/graph`);
 }
 
+export type TodoStatus = "pending" | "in_progress" | "completed" | (string & {});
+
+export type TodoItem = {
+  content: string;
+  status: TodoStatus;
+};
+
+export type SessionTodos = {
+  id: number;
+  items: TodoItem[];
+  updated_at?: string;
+};
+
 export type ActivityPage = {
   items: Activity[];
   has_more: boolean;
+  todos?: SessionTodos | null;
 };
 
 export type ActivitySummary = {
@@ -637,6 +665,7 @@ export type ActivitySummary = {
   tokens: number;
   models: Record<string, { id: number; model: string }>;
   approvals: Record<string, string>;
+  todos: Record<string, SessionTodos>;
 };
 
 export async function listExplorationActivities(id: number, after = 0): Promise<Activity[]> {
@@ -664,8 +693,15 @@ export async function getExplorationActivityPage(
   return { items: res.items ?? [], has_more: !!res.has_more };
 }
 
-export function getExplorationActivitySummary(id: number) {
-  return runtimeFetch<ActivitySummary>(`/api/v1/explorations/${id}/activity-summary`);
+export async function getExplorationActivitySummary(id: number): Promise<ActivitySummary> {
+  const res = await runtimeFetch<ActivitySummary>(`/api/v1/explorations/${id}/activity-summary`);
+  return {
+    last_id: res.last_id ?? 0,
+    tokens: res.tokens ?? 0,
+    models: res.models ?? {},
+    approvals: res.approvals ?? {},
+    todos: res.todos ?? {},
+  };
 }
 
 export function controlExploration(id: number, action: "pause" | "resume" | "cancel" | "restart") {
@@ -785,7 +821,7 @@ export async function getConversationActivityPage(
     limit: String(limit),
   });
   const res = await runtimeFetch<Partial<ActivityPage>>(`/api/v1/conversations/${id}/activities?${params.toString()}`);
-  return { items: res.items ?? [], has_more: !!res.has_more };
+  return { items: res.items ?? [], has_more: !!res.has_more, todos: res.todos ?? null };
 }
 
 export function sendConversationMessage(id: number, message: string) {

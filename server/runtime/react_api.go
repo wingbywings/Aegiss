@@ -78,6 +78,14 @@ type explorationRequest struct {
 	MaxWorkers   int    `json:"max_workers"`
 	DeadlineUnix int64  `json:"deadline_unix"`
 	AutoStart    *bool  `json:"auto_start"`
+	OutputLocale string `json:"output_locale,omitempty"`
+}
+
+func requestLocale(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return agentrt.NormalizeLocale(r.Header.Get("X-Aegiss-Locale"))
 }
 
 func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +100,11 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 		req.upload = batch
 	} else if !aegissDecode(w, r, &req) {
 		return
+	}
+	if req.OutputLocale == "" {
+		req.OutputLocale = requestLocale(r)
+	} else {
+		req.OutputLocale = agentrt.NormalizeLocale(req.OutputLocale)
 	}
 	if req.ProjectID == 0 {
 		req.ProjectID = queryProjectID(r)
@@ -120,7 +133,7 @@ func (a *aegissAPI) launchExploration(ctx context.Context, req explorationReques
 	if req.upload != nil {
 		batch = &req.upload.TaskFileBatch
 	}
-	exp, err := a.store.CreateExplorationWithFiles(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, batch)
+	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, batch, agentrt.NormalizeLocale(req.OutputLocale))
 	if req.upload != nil {
 		req.upload.finish(err == nil)
 	}
@@ -563,6 +576,10 @@ func (a *aegissAPI) chatExplorationMain(w http.ResponseWriter, r *http.Request) 
 		aegissError(w, http.StatusServiceUnavailable, "no_llm_configured")
 		return
 	}
+	outputLocale := requestLocale(r)
+	if outputLocale == "" {
+		outputLocale = exp.OutputLocale
+	}
 	ma := agentrt.NewMainAgent(agentrt.MainAgentConfig{
 		CurrentEngine:  a.live.engine.Load,
 		KnowledgeIndex: a.engine.KnowledgeIndex(exp.ProjectID),
@@ -570,6 +587,7 @@ func (a *aegissAPI) chatExplorationMain(w http.ResponseWriter, r *http.Request) 
 		Sandbox:        a.engine.Sandbox,
 		Provider:       res.Provider,
 		Model:          res.Model,
+		OutputLocale:   outputLocale,
 		DataDir:        a.dataDir,
 		Transcripts:    a.live.Transcripts(),
 		WindowTokens:   res.WindowTokens,
@@ -716,13 +734,19 @@ func (a *aegissAPI) askExplorationSideQuestion(w http.ResponseWriter, r *http.Re
 		aegissError(w, http.StatusServiceUnavailable, "no_llm_configured")
 		return
 	}
+	locale := requestLocale(r)
+	if locale == "" {
+		if exp, gerr := a.store.GetExploration(r.Context(), id); gerr == nil && exp != nil {
+			locale = exp.OutputLocale
+		}
+	}
 	p := a.explorationSideParent(id, req.IntentID, req.Role)
 	runner := agentrt.NewSideQuestionRunner(a.store, res.Provider, sidequestion.Model{
 		Name: res.Model, Model: res.Model, Streaming: res.Streaming, WindowTokens: res.WindowTokens,
 	})
 	ctx, finish := a.live.sideTurn(r.Context(), p)
 	defer finish()
-	ex, err := runner.Ask(ctx, p, req.ClientID, req.Question, func(update sidequestion.Exchange) {
+	ex, err := runner.AskWithLocale(ctx, p, req.ClientID, req.Question, locale, func(update sidequestion.Exchange) {
 		a.broadcaster.PublishSide(p.Key(), update)
 	})
 	if err != nil {

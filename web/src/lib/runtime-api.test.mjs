@@ -1,4 +1,10 @@
-import { buildLLMRecordsQuery, dedupeServerLogs, GLOBAL_SSE_EVENTS } from "./runtime-contracts.ts";
+import {
+  buildLLMRecordsQuery,
+  dedupeServerLogs,
+  GLOBAL_SSE_EVENTS,
+  LOCALE_HEADER,
+  resolveRequestLocale,
+} from "./runtime-contracts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -31,4 +37,13 @@ test("GLOBAL_SSE_EVENTS matches backend broadcaster event names", () => {
   assert.ok(GLOBAL_SSE_EVENTS.includes("approval.denied"));
   assert.ok(GLOBAL_SSE_EVENTS.includes("exploration_status"));
   assert.ok(GLOBAL_SSE_EVENTS.includes("conversation_status"));
+});
+
+test("resolveRequestLocale resolves zh/en preferences with documentLang fallback", () => {
+  assert.equal(LOCALE_HEADER, "X-Aegiss-Locale");
+  assert.equal(resolveRequestLocale("zh", "en"), "zh");
+  assert.equal(resolveRequestLocale("en", "zh-CN"), "en");
+  assert.equal(resolveRequestLocale(null, "en-US"), "en");
+  assert.equal(resolveRequestLocale(null, "zh-CN"), "zh");
+  assert.equal(resolveRequestLocale(null, null), "zh");
 });

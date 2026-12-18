@@ -1,11 +1,14 @@
 import {
+  applyConversationTodo,
   applySummaryActivity,
   emptySummary,
   groupAgentTools,
   matchesQuery,
   matchesSession,
   mergeActivities,
+  parseTodoWriteInput,
   pendingApprovalSessions,
+  summarizeTodoCounts,
 } from "./agent-activity.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -165,4 +168,94 @@ test("matchesSession and matchesQuery mirror server filtering", () => {
   assert.equal(matchesQuery(planner, "plan"), true);
   assert.equal(matchesQuery(worker, "BASH"), true);
   assert.equal(matchesQuery(worker, "missing"), false);
+});
+
+test("parseTodoWriteInput handles valid, empty, malformed, and normalized entries", () => {
+  assert.deepEqual(
+    parseTodoWriteInput(
+      JSON.stringify({
+        todos: [
+          { content: "  Analyze schema  ", status: "COMPLETED" },
+          { content: "Build API", status: "in_progress" },
+          { content: "Write docs", status: "" },
+          { content: "   ", status: "pending" },
+        ],
+      }),
+    ),
+    [
+      { content: "Analyze schema", status: "completed" },
+      { content: "Build API", status: "in_progress" },
+      { content: "Write docs", status: "pending" },
+    ],
+  );
+  assert.deepEqual(parseTodoWriteInput(`{"todos":[]}`), []);
+  assert.equal(parseTodoWriteInput(`{}`), null);
+  assert.equal(parseTodoWriteInput(`{"todos":[`), null);
+});
+
+test("applySummaryActivity tracks latest TodoWrite per session and protects monotonic replay", () => {
+  const todoAct = (id, worker, node_id, todos) => ({
+    id,
+    kind: "tool_use",
+    tool: "TodoWrite",
+    worker,
+    node_id,
+    detail: JSON.stringify({ todos }),
+    created_at: `2026-12-18T00:00:0${id}Z`,
+  });
+
+  const events = [
+    todoAct(1, "planner", null, [{ content: "Plan step", status: "in_progress" }]),
+    todoAct(2, "work#1", 10, [
+      { content: "Step 1", status: "completed" },
+      { content: "Step 2", status: "in_progress" },
+    ]),
+    todoAct(3, "planner", null, [{ content: "Plan step", status: "completed" }]),
+    // Older ID replay must not overwrite newer state
+    todoAct(1, "planner", null, [{ content: "Stale", status: "pending" }]),
+    // Malformed detail must be ignored
+    { id: 4, kind: "tool_use", tool: "TodoWrite", worker: "work#1", node_id: 10, detail: "{bad" },
+  ];
+
+  const summary = events.reduce(applySummaryActivity, emptySummary);
+  assert.deepEqual(summary.todos.planner.items, [{ content: "Plan step", status: "completed" }]);
+  assert.equal(summary.todos["10"].items.length, 2);
+  assert.deepEqual(summarizeTodoCounts(summary.todos["10"].items), {
+    total: 2,
+    completed: 1,
+    inProgress: 1,
+    pending: 0,
+    percent: 50,
+  });
+
+  // Explicit empty list clears the session's todo list
+  const cleared = applySummaryActivity(summary, todoAct(5, "work#1", 10, []));
+  assert.deepEqual(cleared.todos["10"].items, []);
+});
+
+test("applyConversationTodo ignores non-TodoWrite and stale events", () => {
+  const first = applyConversationTodo(null, {
+    id: 10,
+    kind: "tool_use",
+    tool: "TodoWrite",
+    detail: JSON.stringify({ todos: [{ content: "First", status: "in_progress" }] }),
+    created_at: "2026-12-18T00:01:00Z",
+  });
+  assert.equal(first?.items[0].content, "First");
+
+  const ignored = applyConversationTodo(first, {
+    id: 9,
+    kind: "tool_use",
+    tool: "TodoWrite",
+    detail: JSON.stringify({ todos: [{ content: "Older", status: "pending" }] }),
+  });
+  assert.equal(ignored, first);
+
+  const otherTool = applyConversationTodo(first, {
+    id: 11,
+    kind: "tool_use",
+    tool: "Bash",
+    detail: `{"todos":[]}`,
+  });
+  assert.equal(otherTool, first);
 });

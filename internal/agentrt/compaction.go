@@ -121,13 +121,17 @@ func (c *Compactor) finish(expID int64) {
 }
 
 func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore) {
+	c.OnPlannerRoundWithLocale(ctx, ts, "")
+}
+
+func (c *Compactor) OnPlannerRoundWithLocale(ctx context.Context, ts *db.ExplorationStore, locale string) {
 	if ts == nil {
 		return
 	}
-	c.onPlannerRound(ctx, ts)
+	c.onPlannerRound(ctx, ts, locale)
 }
 
-func (c *Compactor) onPlannerRound(ctx context.Context, ts compactionStore) {
+func (c *Compactor) onPlannerRound(ctx context.Context, ts compactionStore, locale string) {
 	prov, _ := c.provider()
 	if c == nil || prov == nil || ts == nil {
 		return
@@ -152,9 +156,9 @@ func (c *Compactor) onPlannerRound(ctx context.Context, ts compactionStore) {
 		defer cancel()
 		bg = transcript.WithSessionID(bg, fmt.Sprintf("exp%d-compactor", ts.ID()))
 		if needMajor {
-			c.major(bg, ts, round)
+			c.majorWithLocale(bg, ts, round, locale)
 		} else {
-			c.minor(bg, ts, round)
+			c.minorWithLocale(bg, ts, round, locale)
 		}
 	}()
 }
@@ -198,6 +202,10 @@ func (c *Compactor) maintain(ctx context.Context, ts compactionStore) (round int
 }
 
 func (c *Compactor) minor(ctx context.Context, ts compactionStore, round int64) {
+	c.minorWithLocale(ctx, ts, round, "")
+}
+
+func (c *Compactor) minorWithLocale(ctx context.Context, ts compactionStore, round int64, locale string) {
 	g, nodes, err := loadColdGraphFromStore(ctx, ts)
 	if err != nil {
 		return
@@ -265,7 +273,7 @@ func (c *Compactor) minor(ctx context.Context, ts compactionStore, round int64) 
 		if activeSigs[sig] {
 			continue
 		}
-		summary := c.summarizeBlock(ctx, live, byID)
+		summary := c.summarizeBlock(ctx, live, byID, locale)
 		if summary == "" {
 			continue
 		}
@@ -302,9 +310,13 @@ func (c *Compactor) minor(ctx context.Context, ts compactionStore, round int64) 
 // major consolidates active digests into a next-generation digest and only
 // supersedes the previous digests AFTER the new consolidated digest is stored.
 func (c *Compactor) major(ctx context.Context, ts compactionStore, round int64) {
+	c.majorWithLocale(ctx, ts, round, "")
+}
+
+func (c *Compactor) majorWithLocale(ctx context.Context, ts compactionStore, round int64, locale string) {
 	active, err := ts.ActiveDigests(ctx)
 	if err != nil || len(active) < 2 {
-		c.minor(ctx, ts, round)
+		c.minorWithLocale(ctx, ts, round, locale)
 		return
 	}
 	freshG, _, err := loadColdGraphFromStore(ctx, ts)
@@ -350,7 +362,7 @@ func (c *Compactor) major(ctx context.Context, ts compactionStore, round int64) 
 			members = append(members, id)
 		}
 		sort.Slice(members, func(i, j int) bool { return members[i] < members[j] })
-		summary := c.summarizeDigests(ctx, active)
+		summary := c.summarizeDigests(ctx, active, locale)
 		if summary != "" {
 			versions, _ := ts.ContentVersions(ctx)
 			sig := digestSignature(members, versions)
@@ -364,16 +376,23 @@ func (c *Compactor) major(ctx context.Context, ts compactionStore, round int64) 
 			}
 		}
 	}
-	c.minor(ctx, ts, round)
+	c.minorWithLocale(ctx, ts, round, locale)
 }
 
-func (c *Compactor) summarizeDigests(ctx context.Context, digests []*db.ExplorationNode) string {
+func compactionLanguageInstruction(locale string) string {
+	if NormalizeLocale(locale) == "zh" {
+		return " Write the summary in Simplified Chinese while keeping exact identifiers, paths, and verbatim evidence unchanged."
+	}
+	return " Write the summary in the language of the nodes while keeping exact identifiers, paths, and verbatim evidence unchanged."
+}
+
+func (c *Compactor) summarizeDigests(ctx context.Context, digests []*db.ExplorationNode, locale string) string {
 	prov, _ := c.provider()
 	if prov == nil {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Consolidate the following exploration digests into one concise, cohesive summary (3-5 sentences) preserving all verified key facts and outcomes:\n")
+	b.WriteString("Consolidate the following exploration digests into one concise, cohesive summary (3-5 sentences) preserving all verified key facts and outcomes." + compactionLanguageInstruction(locale) + "\n")
 	for _, d := range digests {
 		if d == nil {
 			continue
@@ -391,13 +410,13 @@ func (c *Compactor) summarizeDigests(ctx context.Context, digests []*db.Explorat
 	return strings.TrimSpace(msg.Text())
 }
 
-func (c *Compactor) summarizeBlock(ctx context.Context, ids []int64, byID map[int64]*db.ExplorationNode) string {
+func (c *Compactor) summarizeBlock(ctx context.Context, ids []int64, byID map[int64]*db.ExplorationNode, locale string) string {
 	prov, _ := c.provider()
 	if prov == nil {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Summarize the following completed exploration nodes concisely in 2-4 sentences, preserving key findings and outcomes:\n")
+	b.WriteString("Summarize the following completed exploration nodes concisely in 2-4 sentences, preserving key findings and outcomes." + compactionLanguageInstruction(locale) + "\n")
 	for _, id := range ids {
 		n := byID[id]
 		if n == nil {

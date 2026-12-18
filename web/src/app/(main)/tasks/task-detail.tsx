@@ -101,7 +101,7 @@ function useTask(id: number, project: string) {
       try {
         const snap = await getExplorationActivitySummary(id);
         if (closed) return;
-        setSummary(snap);
+        setSummary({ ...emptySummary, ...snap, todos: snap.todos ?? {} });
         source = new EventSource(`/api/v1/explorations/${id}/events?after=${snap.last_id}`, {
           withCredentials: true,
         });

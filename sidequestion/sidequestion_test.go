@@ -264,3 +264,23 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestRespondAppliesLocaleInstruction(t *testing.T) {
+	var seen []string
+	svc := SideQuestionService{
+		Provider: fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			seen = append(seen, req.Messages[len(req.Messages)-1].Text())
+			return assistant("ok"), "end_turn", llm.Usage{}, nil
+		}},
+	}
+	snap := Snapshot{Request: fixture(), Model: Model{Model: "stub", WindowTokens: 32000}}
+	if _, _, err := svc.Respond(t.Context(), snap, "What happened?", Replay{}, ContextOptions{OutputTokens: 256, Locale: "zh"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.Respond(t.Context(), snap, "What happened?", Replay{}, ContextOptions{OutputTokens: 256, Locale: "en"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || !strings.Contains(seen[0], "请使用简体中文回答") || !strings.Contains(seen[1], "same language as the user's question") {
+		t.Fatalf("unexpected locale instructions: %+v", seen)
+	}
+}

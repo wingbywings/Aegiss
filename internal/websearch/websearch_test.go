@@ -8,8 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
@@ -399,5 +402,307 @@ func TestGlobalProxyRoutingAndLoopbackBypass(t *testing.T) {
 	sRes, err := c.SearchWithProvider(context.Background(), "searxng", Query{Query: "hello"})
 	if err != nil || searxCalls != 1 || globalCalls != 1 || len(sRes) != 1 || sRes[0].Title != "Direct SearXNG" {
 		t.Fatalf("expected loopback searxng to bypass global proxy, got res=%+v err=%v searx=%d global=%d", sRes, err, searxCalls, globalCalls)
+	}
+}
+
+func TestAutoFallbackTavilyTimeoutToBrave(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "1")
+
+	var tavilyCalls, braveCalls, ddgCalls atomic.Int32
+	releaseTavily := make(chan struct{})
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tavilyCalls.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-releaseTavily:
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer tavilySrv.Close()
+	defer close(releaseTavily)
+
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		braveCalls.Add(1)
+		fmt.Fprint(w, `{"web":{"results":[{"title":"Brave Result","url":"https://brave.example/hit","description":"Fallback hit"}]}}`)
+	}))
+	defer braveSrv.Close()
+
+	ddgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ddgCalls.Add(1)
+		fmt.Fprint(w, `<html><body></body></html>`)
+	}))
+	defer ddgSrv.Close()
+
+	c, err := NewClient(Config{
+		Timeout:    150 * time.Millisecond,
+		Tavily:     ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:      ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+		DuckDuckGo: ProviderConfig{BaseURL: ddgSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.FallbackOrder(), []string{"tavily", "brave", "duckduckgo"}; !slices.Equal(got, want) {
+		t.Fatalf("FallbackOrder() = %v, want %v", got, want)
+	}
+
+	res, err := c.Search(context.Background(), Query{Query: "aegiss"})
+	if err != nil {
+		t.Fatalf("expected fallback to brave to succeed, got err=%v", err)
+	}
+	if len(res) != 1 || res[0].Title != "Brave Result" {
+		t.Fatalf("unexpected results: %+v", res)
+	}
+	if tavilyCalls.Load() != 1 || braveCalls.Load() != 1 || ddgCalls.Load() != 0 {
+		t.Fatalf("unexpected call counts: tavily=%d brave=%d ddg=%d", tavilyCalls.Load(), braveCalls.Load(), ddgCalls.Load())
+	}
+
+	tool := New(c)
+	out, err := tool.Call(context.Background(), []byte(`{"query":"aegiss"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.IsError || !strings.Contains(out.Flatten(), "Web search (brave)") {
+		t.Fatalf("expected tool output to report actual provider brave, got: %+v", out)
+	}
+}
+
+func TestAutoFallbackChainThroughToDuckDuckGo(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "1")
+
+	releaseTavily := make(chan struct{})
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-releaseTavily:
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer tavilySrv.Close()
+	defer close(releaseTavily)
+
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, "upstream error")
+	}))
+	defer braveSrv.Close()
+
+	ddgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<html><body><div class="result"><a class="result__a" href="https://ddg.example/doc">DDG Doc</a><span class="result__snippet">DDG fallback</span></div></body></html>`)
+	}))
+	defer ddgSrv.Close()
+
+	c, err := NewClient(Config{
+		Timeout:    120 * time.Millisecond,
+		Tavily:     ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:      ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+		DuckDuckGo: ProviderConfig{BaseURL: ddgSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tool := New(c)
+	out, err := tool.Call(context.Background(), []byte(`{"query":"fallback"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := out.Flatten()
+	if out.IsError || !strings.Contains(text, "Web search (duckduckgo)") || !strings.Contains(text, "https://ddg.example/doc") {
+		t.Fatalf("expected tool output from duckduckgo fallback, got: %+v", out)
+	}
+}
+
+func TestAutoFallbackParentDeadlineBudget(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "1")
+
+	releaseTavily := make(chan struct{})
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-releaseTavily:
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer tavilySrv.Close()
+	defer close(releaseTavily)
+
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"web":{"results":[{"title":"Budgeted Brave","url":"https://brave.example/budget","description":"Within parent deadline"}]}}`)
+	}))
+	defer braveSrv.Close()
+
+	ddgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<html><body></body></html>`)
+	}))
+	defer ddgSrv.Close()
+
+	c, err := NewClient(Config{
+		Tavily:     ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:      ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+		DuckDuckGo: ProviderConfig{BaseURL: ddgSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	res, err := c.Search(ctx, Query{Query: "budget"})
+	if err != nil {
+		t.Fatalf("expected search to budget parent deadline and fall back to brave, got err=%v", err)
+	}
+	if len(res) != 1 || res[0].Title != "Budgeted Brave" {
+		t.Fatalf("unexpected results: %+v", res)
+	}
+}
+
+func TestAutoFallbackAllFailReturnsAggregatedError(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "1")
+
+	releaseTavily := make(chan struct{})
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-releaseTavily:
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer tavilySrv.Close()
+	defer close(releaseTavily)
+
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer braveSrv.Close()
+
+	ddgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer ddgSrv.Close()
+
+	c, err := NewClient(Config{
+		Timeout:    100 * time.Millisecond,
+		Tavily:     ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:      ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+		DuckDuckGo: ProviderConfig{BaseURL: ddgSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = c.Search(context.Background(), Query{Query: "all-fail"})
+	var fe *FallbackError
+	if !errors.As(err, &fe) {
+		t.Fatalf("expected *FallbackError, got %T (%v)", err, err)
+	}
+	if !errors.Is(err, ErrTimeout) || !errors.Is(err, ErrAuth) || !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected FallbackError to unwrap all constituent errors, got %v", err)
+	}
+
+	tool := New(c)
+	out, callErr := tool.Call(context.Background(), []byte(`{"query":"all-fail"}`), nil)
+	if callErr != nil {
+		t.Fatal(callErr)
+	}
+	text := out.Flatten()
+	if !out.IsError || !strings.Contains(text, "Error searching web (tavily -> brave -> duckduckgo):") ||
+		!strings.Contains(text, "tavily:") || !strings.Contains(text, "brave:") || !strings.Contains(text, "duckduckgo:") {
+		t.Fatalf("unexpected aggregated tool error: %+v", out)
+	}
+}
+
+func TestExplicitProviderAndSearchWithProviderDoNotFallback(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "1")
+
+	var braveCalls atomic.Int32
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer tavilySrv.Close()
+
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		braveCalls.Add(1)
+		fmt.Fprint(w, `{"web":{"results":[{"title":"Brave","url":"https://brave.example","description":"ok"}]}}`)
+	}))
+	defer braveSrv.Close()
+
+	pinned, err := NewClient(Config{
+		Provider: "tavily",
+		Tavily:   ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:    ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pinned.Search(context.Background(), Query{Query: "pinned"}); !errors.Is(err, ErrAuth) {
+		t.Fatalf("expected pinned tavily search to fail with ErrAuth, got %v", err)
+	}
+	if braveCalls.Load() != 0 {
+		t.Fatalf("pinned provider must not fall back to brave, braveCalls=%d", braveCalls.Load())
+	}
+
+	autoClient, err := NewClient(Config{
+		Tavily: ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:  ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := autoClient.SearchWithProvider(context.Background(), "tavily", Query{Query: "explicit-check"}); !errors.Is(err, ErrAuth) {
+		t.Fatalf("expected SearchWithProvider(tavily) to fail with ErrAuth, got %v", err)
+	}
+	if braveCalls.Load() != 0 {
+		t.Fatalf("SearchWithProvider must not fall back to brave, braveCalls=%d", braveCalls.Load())
+	}
+}
+
+func TestAutoFallbackStopsOnParentCancel(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "1")
+
+	started := make(chan struct{}, 1)
+	releaseTavily := make(chan struct{})
+	var braveCalls atomic.Int32
+
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-releaseTavily:
+		}
+	}))
+	defer tavilySrv.Close()
+	defer close(releaseTavily)
+
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		braveCalls.Add(1)
+		fmt.Fprint(w, `{"web":{"results":[]}}`)
+	}))
+	defer braveSrv.Close()
+
+	c, err := NewClient(Config{
+		Timeout: 5 * time.Second,
+		Tavily:  ProviderConfig{APIKey: "tvly-key", BaseURL: tavilySrv.URL, AllowHTTP: true},
+		Brave:   ProviderConfig{APIKey: "brave-key", BaseURL: braveSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	_, err = c.Search(ctx, Query{Query: "cancel"})
+	if err == nil {
+		t.Fatal("expected error when parent context is canceled")
+	}
+	if braveCalls.Load() != 0 {
+		t.Fatalf("expected fallback to stop after parent context cancellation, braveCalls=%d", braveCalls.Load())
 	}
 }

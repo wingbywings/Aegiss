@@ -23,14 +23,27 @@ var taskTimeoutWrapupDefaults = map[string]string{
 }
 
 func wrapupSettlement(agentKey string, disabledTools []string) *harness.Settlement {
-	return wrapupSettlementForTask(agentKey, disabledTools, false)
+	return wrapupSettlementForTaskWithLocale(agentKey, disabledTools, false, "")
+}
+
+func wrapupSettlementWithLocale(agentKey string, disabledTools []string, locale string) *harness.Settlement {
+	return wrapupSettlementForTaskWithLocale(agentKey, disabledTools, false, locale)
 }
 
 func wrapupSettlementForTask(agentKey string, disabledTools []string, clamped bool) *harness.Settlement {
+	return wrapupSettlementForTaskWithLocale(agentKey, disabledTools, clamped, "")
+}
+
+func wrapupSettlementForTaskWithLocale(agentKey string, disabledTools []string, clamped bool, locale string) *harness.Settlement {
+	suffix := " Write the summary in the language of the task or user input."
+	if NormalizeLocale(locale) == "zh" {
+		suffix = " Write the summary in Simplified Chinese."
+	}
 	perRun := wrapupDefaults[agentKey]
 	if perRun == "" {
 		perRun = wrapupDefaults["chat"]
 	}
+	perRun += suffix
 	st := &harness.Settlement{
 		Prompt:        perRun,
 		DisabledTools: disabledTools,
@@ -42,7 +55,7 @@ func wrapupSettlementForTask(agentKey string, disabledTools []string, clamped bo
 	if clamped {
 		if tt := taskTimeoutWrapupDefaults[agentKey]; tt != "" {
 			st.PromptByReason = map[harness.TerminalReason]string{
-				harness.ReasonTimeout:  tt,
+				harness.ReasonTimeout:  tt + suffix,
 				harness.ReasonMaxTurns: perRun,
 			}
 		}

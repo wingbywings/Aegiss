@@ -110,11 +110,11 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		if proved, err := allGoalsProved(ctx, ts); err != nil {
 			return false, "", "", err
 		} else if proved {
-			return true, "All goals verified.", "", nil
+			return true, AllGoalsVerifiedMessage(exp.OutputLocale), "", nil
 		}
 	}
 	if p.cfg.Compactor != nil {
-		p.cfg.Compactor.OnPlannerRound(ctx, ts)
+		p.cfg.Compactor.OnPlannerRoundWithLocale(ctx, ts, exp.OutputLocale)
 	}
 
 	toolSet := NewToolSet(ts, "planner")
@@ -168,6 +168,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		}
 		sysText += cb.String()
 	}
+	sysText += "\n\n" + OutputLanguageGuidance(exp.OutputLocale, "planner")
 	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
 
 	tc := TaskClockFrom(ctx)
@@ -193,7 +194,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		MaxTurns:               p.cfg.MaxTurns,
 		MaxDuration:            maxDur,
 		Compaction:             compactionConfig(p.cfg.WindowTokens),
-		Settlement:             wrapupSettlementForTask("planner", nil, clamped),
+		Settlement:             wrapupSettlementForTaskWithLocale("planner", nil, clamped, exp.OutputLocale),
 		NonStreaming:           p.cfg.NonStreaming != nil && p.cfg.NonStreaming(),
 		MaxTokens:              maxTokensOrZero(p.cfg.MaxTokens),
 	}
