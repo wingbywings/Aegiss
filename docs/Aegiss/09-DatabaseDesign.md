@@ -1,0 +1,77 @@
+## 基线与边界
+
+首次安装使用独立的 PostgreSQL 空库和新数据目录。[迁移器](../../db/runstore/aegiss.go)在专用连接上取得迁移锁，校验产品标识、迁移序号及 SHA-256 校验和，依序执行内嵌的 [SQL 脚本](../../db/runstore/migrations)。未知非空库、比程序更新的数据库和已应用脚本的校验和不一致都会阻止启动。
+
+### 核心数据与加密存储
+
+- **领域与隔离**：`projects`、`tasks`、`task_revisions`、`explorations`、`conversations`、`project_uploads`、`artifacts` 等核心表以 `project_id` 与组合外键强制域边界。
+- **全局工具审批与调用统计**：`approval_rules` 与 `approval_requests` 统一维护全局拦截规则与裁决审计，`approval_judge_attempts` 记录模型复核逐次调用状态与用量。
+- **全局技能与 MCP 授权**：`skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings` 与 `domain_mcp_calls` 管理全局技能、MCP 服务及其按角色/领域 Agent 的授权和调用审计。
+- **长期记忆与知识图**：`knowledge_*` 表家族维护领域实体、关系、记忆版本、适用条件、质量巡检任务及可选 `pgvector` 语义索引。
+- **静态加密与脱敏**：`project_credentials` 密文、`llm_profiles.api_key` 及 `mcp_servers.env` 均通过应用层 `Vault`（AES-256-GCM + AAD）静态加密存储，`credential_redaction_marks` 记录域内脱敏指纹；Jev 实例密钥独立加密保存于数据目录 `.approval-jev.enc`。
+
+## 核心逻辑模型
+
+下表展示设计阶段的关键字段。实际表名和字段以迁移脚本为准。内部主键沿用 bigint identity，JSON 与路径对外使用十进制字符串，避免前端精度损失。时间戳用 timestamptz，计划另存时区。金额用 numeric 加币种，文件摘要用 SHA-256。高频筛选、外键和状态字段显式建列，扩展属性与不可变快照使用带版本的 JSONB。
+
+```mermaid
+erDiagram
+  PROJECT ||--o{ OBJECTIVE : tracks
+  PROJECT ||--o{ TASK : owns
+  TASK ||--|{ TASK_REVISION : defines
+  TASK_REVISION ||--o{ RUN : starts
+  RUN ||--o{ PLAN_STEP : plans
+  RUN ||--o{ NODE : records
+  PLAN_STEP ||--o{ INTENT : dispatches
+  NODE ||--o| INTENT : specializes
+  INTENT ||--o{ ATTEMPT : leases
+  ATTEMPT ||--o{ OPERATION : requests
+  NODE ||--o{ ANCHOR : references
+  ENTITY ||--o{ ANCHOR : identifies
+  RUN ||--o{ ARTIFACT_VERSION : produces
+  RUN ||--o{ EVALUATION : verifies
+```
+
+## 表族和约束
+
+项目下表默认含 `project_id`。归属表提供 `UNIQUE(project_id,id)`，多级子表用组合外键确保同项目、同 Run。图边的两个端点各自引用 `(project_id,run_id,node_id)`。从令牌或运行上下文取得作用域，持久查询禁止以空项目代表全部。领域表的 `mcp_visible` 字段控制对外 MCP 访问，新领域默认为关闭。
+
+| 域分组 | 核心表族 | 关键字段与不变量 |
+|---|---|---|
+| 系统与认证 | `system_meta`、`schema_migrations`、`settings`、`accounts`、`auth_sessions` | 产品 ID、唯一迁移序号、校验和、应用时间、管理员账户与会话摘要 |
+| 领域与任务 | `projects`、`project_settings`、`tasks`、`task_revisions` | 领域状态、类型、任务当前修订；任务内 revision 唯一，修订内容不可变 |
+| 运行与队列 | `uploads`、`runs`、`run_inputs`、`run_events`、`outbox`、`request_keys` | 任务修订、父运行、generation、state、desired_state、revision、last_seq、快照；幂等键绑定主体及请求摘要 |
+| 模型与会话 | `llm_profiles`、`chat_agents`、`conversations`、`api_tokens`、`session_scopes` | 模型配置与静态加密密钥、用户和会话可见范围、令牌哈希及作用域 |
+| 计划与待办 | `plans`、`todos`、`todo_dependencies`、`todo_requirements` | plan_rev、step_key、input_hash、required_ref；计划内步骤键唯一，拒绝环和跨运行依赖 |
+| 探索图与意图 | `explorations`、`exploration_nodes`、`exploration_edges`、`intents`、`attempts`、`activity` | 节点类型、来源、载荷；意图与节点一对一，租约序号、owner、lease_epoch、lease_until |
+| 操作与成果 | `operations`、`operation_receipts`、`artifacts`、`artifact_versions`、`evaluations` | 逻辑动作键、不可变版本、内容摘要、验收口径、判定与证据 |
+| 审批与凭据 | `project_credentials`、`credential_redaction_marks`、`approval_rules`、`approval_requests`、`approval_judge_attempts` | 加密凭据引用与版本、全局规则、裁决审计、逐次模型审查统计 |
+| 能力与 MCP | `skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings`、`domain_mcp_calls` | 全局技能包、审核版本、MCP 服务、加密环境变量、Agent 授权与调用日志 |
+| 知识与记忆 | `knowledge_entities`、`knowledge_relations`、`knowledge_memories`、`knowledge_embeddings`、`knowledge_audit_*` | 实体、关系、记忆版本、适用条件、质量巡检与可重建向量索引 |
+| 目标与调度 | `objectives`、`triggers`、`trigger_fires`、`subscriptions`、`consumer_offsets` | 时区、next_due、pause_origin、source_key、event_id、消费游标；触发键唯一 |
+| 备份与保护 | `backup_manifests`、`archive_jobs`、`retention_holds` | 数据水位、文件清单、加密版本、引用保护与恢复校验 |
+
+全局能力另设受限命名空间。`scope=global` 要求所有者项目为空且通过发布审核，`scope=project` 必须有项目。跨域引用只允许项目通过绑定指向已发布的特定全局版本。私有来源单独授权。备份和恢复保留这一约束。
+
+## 热路径与事务
+
+| 操作 | 事务边界和索引 |
+|---|---|
+| 创建 Run | 锁任务修订与幂等记录，写输入、运行、初始事件和 outbox。唯一键为项目、主体、用例、幂等键，摘要不同返回冲突 |
+| 规划提交 | 比较 plan_rev 与图水位，按稳定步骤键写依赖、意图与唤醒事件。同一步骤修订只存在一个有效派发 |
+| 领取 | 以项目、Run、状态、优先级、就绪时间、ID 建就绪部分索引。短事务用 `FOR UPDATE SKIP LOCKED` 或条件更新，校验运行代次，递增租约代次，写 attempt |
+| 续租与提交 | 以 owner、epoch、Run 代次和未过期为条件更新。结果引用、图、待办、事件一次提交。超时租约按到期时间索引，先查操作账本再决定重排 |
+| 外部写入 | 先提交授权消费和逻辑操作记录，再向执行端发请求；回执事务与远端调用分离。结果未知不重发 |
+| 终态 | 锁 Run，校验修订、候选清单、有效必需项和未决操作，条件更新一次。`completed` 与 `run.completed` 同时提交 |
+| 消息和事件 | 锁定 Run 行后分配连续 seq，回放按 `(project_id,run_id,seq)`。outbox 按可见时间索引，消费按订阅者和事件 ID 去重 |
+| 记忆与清理 | 先按项目和可见状态筛选，再检索。清理锁定对象、复查引用并标待删，删除后写墓碑。恢复时只吸收清单引用的内容 |
+
+## 迁移过程
+
+1. `db/runstore/migrations/000001_initial_schema.sql` 建立产品标识和核心表。后续迁移按序追加，已应用的脚本保持只读。
+2. 每个迁移脚本与对应的版本登记在同一事务中提交。发生死锁时有限重试，最终失败则回滚该步并停止启动。
+3. 启动时[初始化内置审批规则](../../internal/intercept/builtin.go)，按批次记录完成状态。已完成的批次不会覆盖用户修改或重新添加已删除的规则。
+4. 可选的 pgvector 扩展由部署端准备。基础关系表迁移不依赖该扩展。
+5. 迁移前备份数据库、输入、成果和版本包。允许向前兼容时先扩展、验证回填、切读再移除。发生破坏性不兼容时使用同一水位的版本与备份恢复。见 [部署与恢复](15-Deployment.md)。
+
+[返回总览](00-Overview.md) · [文档索引](../README.md)

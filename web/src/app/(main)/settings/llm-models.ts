@@ -1,0 +1,107 @@
+import type { LLMProfile } from "@/lib/runtime-api";
+
+// Only connection fields go through encrypted settings. Never post saved
+// credentials, an unchanged provider default, or a masked URL back to the server.
+const connectionKeys = {
+  format: "PROVIDER",
+  model: "MODEL",
+  base_url: "BASE_URL",
+  proxy: "PROXY",
+  api_key: "API_KEY",
+  thinking_type: "THINKING_TYPE",
+  reasoning_effort: "REASONING_EFFORT",
+  max_tokens_field: "MAX_TOKENS_FIELD",
+  input_micros: "INPUT_MICROS",
+  output_micros: "OUTPUT_MICROS",
+} as const;
+
+export function modelSettingKey(id: string | undefined, field: string) {
+  const suffix = connectionKeys[field as keyof typeof connectionKeys];
+  return id && suffix ? `AEGISS_${id}_${suffix}` : undefined;
+}
+
+export function linkedModelRequest(saved: LLMProfile, draft: LLMProfile, key: string, revision: number) {
+  const changes: Record<string, string> = {};
+  for (const field of Object.keys(connectionKeys) as (keyof typeof connectionKeys)[]) {
+    const setting = modelSettingKey(saved.instance_model_id, field);
+    if (!setting) continue;
+    if (field === "api_key") {
+      if (key.trim()) changes[setting] = key.trim();
+    } else {
+      const value = String(draft[field] ?? "").trim();
+      if (value !== String(saved[field] ?? "")) changes[setting] = value;
+    }
+  }
+  const {
+    id,
+    instance_model_id,
+    name,
+    pool_exclude,
+    streaming,
+    rate_per_second,
+    rate_per_minute,
+    context_window_k,
+    max_tokens,
+  } = draft;
+  return {
+    revision,
+    changes,
+    linked_model: {
+      id,
+      instance_model_id,
+      name,
+      pool_exclude,
+      streaming,
+      rate_per_second,
+      rate_per_minute,
+      context_window_k,
+      max_tokens,
+    },
+  };
+}
+
+// A saved key belongs only to its original connection. Instance links
+// must resolve the whole connection server-side, even for a test.
+export function canReuseKey(saved: LLMProfile | undefined, draft: LLMProfile | undefined) {
+  return (
+    !!saved &&
+    !!draft &&
+    !saved.instance_model_id &&
+    saved.id === draft.id &&
+    saved.format === draft.format &&
+    (saved.base_url ?? "") === (draft.base_url ?? "").trim() &&
+    (saved.proxy ?? "") === (draft.proxy ?? "").trim()
+  );
+}
+
+export function draftRequest(draft: LLMProfile, key: string) {
+  const {
+    id,
+    format,
+    base_url,
+    proxy,
+    model,
+    thinking_type,
+    reasoning_effort,
+    streaming,
+    max_tokens,
+    max_tokens_field,
+    context_window_k,
+    session_header_key,
+  } = draft;
+  return {
+    id,
+    format,
+    base_url: base_url?.trim() ?? "",
+    proxy: proxy?.trim(),
+    api_key: key.trim(),
+    model,
+    thinking_type,
+    reasoning_effort,
+    streaming,
+    max_tokens,
+    max_tokens_field,
+    context_window_k,
+    session_header_key,
+  };
+}

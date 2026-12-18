@@ -1,0 +1,290 @@
+package agentrt
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
+	acperm "github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
+	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/intercept"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
+	"github.com/wingbywings/Aegiss/internal/toolguard"
+	"github.com/wingbywings/Aegiss/sidequestion"
+)
+
+// TriggerEvent describes why a Planner round woke up.
+type TriggerEvent struct {
+	Kind     string
+	IntentID int64
+	Detail   string
+	Summary  string
+	Goals    []string
+	Hints    []string
+}
+
+const plannerDefaultPrompt = `You are the strategic Planner coordinating an autonomous exploration task.
+
+Core operating discipline:
+1. Use the supplied graph overview first. Inspect missing details with node_detail and inspect worker execution via get_worker_output / get_worker_trace / list_worker_traces when diagnosing progress or failures.
+2. Decompose remaining open goals into clear, concrete, non-overlapping intents via create_intent (higher priority runs first).
+3. Use steer_worker to course-correct active workers or kill_worker to stop stalled/misaligned workers.
+4. Compare each deliverable and quantitative threshold to confirmed observations. Call prove_goal(goal_id, fact_ids, summary) for each verified goal. The last proof closes the task automatically. Never use the original request or an inference as evidence.
+5. Dispatch independent intents in parallel. Track dependent steps in your todos and dispatch the next step only after its prerequisite is verified. Do not repeat finished work without new evidence.
+6. If a goal remains unmet and no open or running intent can advance it, dispatch a concrete next action. For exhausted or blocked work, inspect its trace and change the approach. In the final round only review existing evidence.
+7. When the request references an earlier report, have the worker read it via domain_library(source_task=ID). An access denial is not evidence of absence. Never substitute a newly invented comparison set. On missing access request the original from the operator and leave the goal open. For incremental reports require record_fact with delivery and cite that fact in prove_goal.
+8. If queued or running intents cover the remaining work, end this round with a brief text summary of what you are waiting for. Do not poll tools, sleep, or dispatch duplicates. Worker completion, explicit updates, or the idle heartbeat will wake you.
+
+Use evidence from completed intents. For code changes, important deliveries or requested independent checks, dispatch a separate create_intent with parent_id set to the goal and review_of set to the original fact ID. Give the reviewer the artifact or patch location and acceptance criteria. Wait for completion, then cite both facts in prove_goal. After failure or blockage, address the cause and request another review. Never claim external approval or a program check without its receipt.
+
+For Git work, give each relevant intent the authorized repository location (without credentials) and the same base commit when known. All Workers can use their own clones. Coordinate changes by commit or patch and review conflicting edits before integration. Avoid concurrent pushes to the same branch.`
+
+type PlannerConfig struct {
+	CurrentEngine  func() *execution.Engine
+	Todos          *actool.TodoStore
+	Store          *db.AegissStore
+	KnowledgeIndex *db.KnowledgeIndex
+	Sandbox        *sandbox.Manager
+	Provider       llm.Provider
+	Model          string
+	DataDir        string
+	Transcripts    *transcript.Store
+	WindowTokens   int
+	MaxTurns       int
+	MaxDuration    time.Duration
+	NonStreaming   func() bool
+	NoaEnabled     func() bool
+	MaxTokens      func() int
+	Hooks          harness.HookRunner
+	Compactor      *Compactor
+	KillWork       func(intentID int64) error
+	SteerWork      func(intentID int64, msg string) error
+}
+
+// Planner drives strategic multi-turn planning rounds over an exploration graph.
+type Planner struct {
+	cfg    PlannerConfig
+	todoMu sync.Mutex
+	todos  map[int64]*actool.TodoStore
+}
+
+func NewPlanner(cfg PlannerConfig) *Planner {
+	return &Planner{
+		cfg:   cfg,
+		todos: map[int64]*actool.TodoStore{},
+	}
+}
+
+func (p *Planner) todoFor(expID int64) *actool.TodoStore {
+	if p.cfg.Todos != nil {
+		return p.cfg.Todos
+	}
+	p.todoMu.Lock()
+	defer p.todoMu.Unlock()
+	s, ok := p.todos[expID]
+	if !ok {
+		s = actool.NewTodoStore()
+		p.todos[expID] = s
+	}
+	return s
+}
+
+func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []TriggerEvent, emit func(db.Activity)) (goalMet bool, summary string, reason harness.TerminalReason, err error) {
+	if p.cfg.Provider == nil || exp == nil || p.cfg.Store == nil {
+		return false, "", "", fmt.Errorf("planner missing required dependencies")
+	}
+	ctx = execution.WithTaskReports(ctx, p.cfg.DataDir, p.cfg.Sandbox)
+	ts := p.cfg.Store.ExplorationGraph(exp.ID)
+	if proved, err := allGoalsProved(ctx, ts); err != nil {
+		return false, "", "", err
+	} else if proved {
+		return true, "All goals verified.", "", nil
+	}
+	if p.cfg.Compactor != nil {
+		p.cfg.Compactor.OnPlannerRound(ctx, ts)
+	}
+
+	toolSet := NewToolSet(ts, "planner")
+	toolSet.SetKillWork(p.cfg.KillWork)
+	toolSet.SetSteerWork(p.cfg.SteerWork)
+	if rootID, rerr := ts.OriginFactID(ctx); rerr == nil && rootID > 0 {
+		toolSet.SetOwnerNode(rootID)
+	}
+
+	workDir := filepath.Join(p.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
+	if sb := p.cfg.Sandbox; sb != nil && sb.Enabled() {
+		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID)}
+		sb.Acquire(target)
+		defer sb.Release(target)
+		ctx = sandbox.WithTarget(ctx, target)
+		workDir = sb.Config().LocalRootFor(target)
+	}
+	_ = os.MkdirAll(workDir, 0o755)
+	assembled, err := execution.AssembleSessionTools(ctx, execution.AssemblyConfig{
+		CurrentEngine:  p.cfg.CurrentEngine,
+		KnowledgeIndex: p.cfg.KnowledgeIndex,
+		KnowledgeScope: exp.Description,
+		TaskID:         exp.ID,
+		Store:          p.cfg.Store,
+		Sandbox:        p.cfg.Sandbox,
+		DataDir:        p.cfg.DataDir,
+		ProjectID:      exp.ProjectID,
+		AgentRole:      "planner",
+		WorkDir:        workDir,
+		ExtraTools:     toolSet.PlannerTools(),
+		OnSkillLoad: func(skillID int64, name string) {
+			go func() {
+				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_ = p.cfg.Store.RecordReactSkillUse(rCtx, exp.ProjectID, skillID, name, "planner", fmt.Sprintf("exp-%d-r%d", exp.ID, exp.RoundNo))
+			}()
+		},
+	})
+	if err != nil {
+		return false, "", "", err
+	}
+	defer assembled.Cleanup()
+
+	sysText := plannerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nCurrent time: %s\nTask Goal: %s\nDescription: %s", workDir, time.Now().Format(time.RFC3339), exp.Goal, exp.Description)
+	if cons, _ := ts.ListConstraints(ctx); len(cons) > 0 {
+		var cb strings.Builder
+		cb.WriteString("\n\nOperational Constraints:")
+		for _, c := range cons {
+			fmt.Fprintf(&cb, "\n- [%s] %s", strings.ToUpper(c.Mode), c.Rule)
+		}
+		sysText += cb.String()
+	}
+	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
+
+	tc := TaskClockFrom(ctx)
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.cfg.MaxDuration)
+	if tc.Final {
+		maxDur, clamped = p.cfg.MaxDuration, false
+	}
+	sessionID := fmt.Sprintf("exp%d-planner", exp.ID)
+	ctx = intercept.WithReviewContext(ctx, workDir, intercept.ReviewBackground{})
+	opts := agentcore.Options{
+		Provider:        assembled.GuardProvider(p.cfg.Provider),
+		SystemPrompt:    system,
+		DynamicBoundary: boundary,
+		Tools:           assembled.Tools,
+		// Assembly already hides deferred tools and supplies their bound registry.
+		// The SDK's Monitor would otherwise start commands outside our workspace guard.
+		DisableBackgroundTasks: true,
+		PermissionMode:         acperm.ModeBypass,
+		Hooks:                  p.cfg.Hooks,
+		BashEnv:                toolguard.EnsureTempEnv(workDir, nil),
+		WorkingDir:             workDir,
+		ToolOutputDir:          filepath.Join(workDir, ".tool-out"),
+		MaxTurns:               p.cfg.MaxTurns,
+		MaxDuration:            maxDur,
+		Compaction:             compactionConfig(p.cfg.WindowTokens),
+		Settlement:             wrapupSettlementForTask("planner", nil, clamped),
+		NonStreaming:           p.cfg.NonStreaming != nil && p.cfg.NonStreaming(),
+		MaxTokens:              maxTokensOrZero(p.cfg.MaxTokens),
+	}
+	if p.cfg.Transcripts != nil {
+		opts.Transcript = p.cfg.Transcripts
+		opts.SessionID = sessionID
+	}
+	configureSessionExtras(&opts, assembled.Selection, p.todoFor(exp.ID), p.cfg.NoaEnabled, p.cfg.DataDir, sessionID)
+	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, Role: "planner"}, p.cfg.Model, p.cfg.WindowTokens)
+
+	s := agentcore.NewSession(opts)
+	defer s.Close()
+	if p.cfg.Transcripts != nil {
+		_ = s.Resume(sessionID)
+		assembled.RefreshHistory(s.Messages())
+	}
+	execution.SeedUnlockFromHistory(s.Messages(), assembled.UnlockSkill)
+
+	prompt := buildPlannerWakePrompt(ctx, ts, events, tc.Final, p.todoFor(exp.ID).List())
+	text, reason, runErr := CaptureRunSession(ctx, s, prompt, func(a db.Activity) {
+		if emit != nil {
+			a.Worker = "planner"
+			emit(a)
+		}
+	})
+	if toolSet.GoalMet {
+		return true, toolSet.Reason, reason, runErr
+	}
+	return false, firstLine(text, 240), reason, runErr
+}
+
+func buildPlannerWakePrompt(ctx context.Context, ts graphStore, evs []TriggerEvent, final bool, todos []actool.Todo) string {
+	var b strings.Builder
+	if final {
+		b.WriteString("FINAL PLANNER ROUND (task deadline reached): Review all gathered facts and close met goals via prove_goal. Do NOT create new intents.")
+	} else {
+		b.WriteString("Evaluate the current exploration graph and decide next actions.")
+	}
+	if len(evs) > 0 {
+		b.WriteString("\n\nTriggers since last round:")
+		for _, ev := range evs {
+			switch ev.Kind {
+			case "done":
+				fmt.Fprintf(&b, "\n- Intent #%d completed: %s", ev.IntentID, ev.Detail)
+				if snippet := workerOutputSnippet(ctx, ts, ev.IntentID, 400); snippet != "" {
+					fmt.Fprintf(&b, "\n  Output snippet: %s", snippet)
+				}
+			case "goal":
+				fmt.Fprintf(&b, "\n- New goal(s): %s", strings.Join(ev.Goals, "; "))
+			case "hint":
+				if ev.IntentID > 0 {
+					fmt.Fprintf(&b, "\n- Intent #%d: %s", ev.IntentID, ev.Detail)
+				} else if len(ev.Hints) > 0 {
+					fmt.Fprintf(&b, "\n- New hint(s): %s", strings.Join(ev.Hints, "; "))
+				} else {
+					fmt.Fprintf(&b, "\n- Update: %s", ev.Detail)
+				}
+			case "blocked", "exhausted":
+				fmt.Fprintf(&b, "\n- Intent #%d %s: %s", ev.IntentID, ev.Kind, ev.Detail)
+			case "cancelled":
+				fmt.Fprintf(&b, "\n- Intent #%d cancelled: %s", ev.IntentID, ev.Detail)
+			default:
+				fmt.Fprintf(&b, "\n- Event (%s): %s", ev.Kind, ev.Detail)
+			}
+		}
+	}
+	if len(todos) > 0 {
+		b.WriteString("\n\nPlanner Todos:")
+		for _, td := range todos {
+			fmt.Fprintf(&b, "\n- [%s] %s", td.Status, td.Content)
+		}
+	}
+	if ts != nil {
+		if ov, err := BuildGraphOverview(ctx, ts, defaultWakeOverviewChars); err == nil && strings.TrimSpace(ov) != "" {
+			b.WriteString("\n\nCurrent Graph Overview:\n")
+			b.WriteString(ov)
+		}
+	}
+	return b.String()
+}
+
+func workerOutputSnippet(ctx context.Context, ts graphStore, intentID int64, maxLen int) string {
+	if ts == nil || intentID <= 0 {
+		return ""
+	}
+	status, err := ts.IntentSummary(ctx, intentID)
+	if err != nil {
+		return ""
+	}
+	return firstLine(strings.TrimSpace(status.Output), maxLen)
+}
+
+func maxTokensOrZero(fn func() int) int {
+	if fn == nil {
+		return 0
+	}
+	return fn()
+}

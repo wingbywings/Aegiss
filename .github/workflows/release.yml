@@ -1,0 +1,484 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (semver, e.g. v0.1.0 or v1.0.0-rc.1)"
+        required: true
+        type: string
+      target_ref:
+        description: "Optional branch, commit SHA, or existing tag to release (defaults to existing tag or selected branch)"
+        required: false
+        default: ""
+        type: string
+      draft:
+        description: "Create as a draft GitHub Release (does not move :latest)"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Prerelease mode (auto detects '-' suffix in tag)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+      publish_docker:
+        description: "Build and push multi-arch Docker images to GHCR"
+        required: false
+        default: true
+        type: boolean
+      overwrite_release:
+        description: "Allow updating an existing GitHub Release for the same tag"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+      tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      draft: ${{ steps.plan.outputs.draft }}
+      publish_docker: ${{ steps.plan.outputs.publish_docker }}
+      overwrite_release: ${{ steps.plan.outputs.overwrite_release }}
+      image_owner: ${{ steps.plan.outputs.image_owner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Plan release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          INPUT_TARGET_REF: ${{ inputs.target_ref }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
+          INPUT_OVERWRITE: ${{ inputs.overwrite_release }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag must follow semver, e.g. v0.1.0 or v1.0.0-rc.1 (got: $RELEASE_TAG)" >&2
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            draft="false"
+            prerelease_mode="auto"
+            publish_docker="true"
+            overwrite_release="false"
+          else
+            draft="${INPUT_DRAFT:-false}"
+            prerelease_mode="${INPUT_PRERELEASE:-auto}"
+            publish_docker="${INPUT_PUBLISH_DOCKER:-true}"
+            overwrite_release="${INPUT_OVERWRITE:-false}"
+          fi
+
+          case "$prerelease_mode" in
+            true|false) prerelease="$prerelease_mode" ;;
+            auto|"")
+              if [[ "$RELEASE_TAG" == *-* ]]; then
+                prerelease="true"
+              else
+                prerelease="false"
+              fi
+              ;;
+            *)
+              echo "Invalid prerelease option: $prerelease_mode" >&2
+              exit 1
+              ;;
+          esac
+
+          image_owner="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}" 2>/dev/null || true)"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            release_commit="$GITHUB_SHA_VAL"
+          elif [ -n "$INPUT_TARGET_REF" ]; then
+            release_commit=""
+            for candidate in \
+              "${INPUT_TARGET_REF}^{commit}" \
+              "refs/remotes/origin/${INPUT_TARGET_REF}^{commit}" \
+              "refs/tags/${INPUT_TARGET_REF}^{commit}"
+            do
+              if resolved="$(git rev-parse --verify "$candidate" 2>/dev/null)"; then
+                release_commit="$resolved"
+                break
+              fi
+            done
+            if [ -z "$release_commit" ]; then
+              if git fetch origin "$INPUT_TARGET_REF" >/dev/null 2>&1; then
+                release_commit="$(git rev-parse --verify "FETCH_HEAD^{commit}" 2>/dev/null || true)"
+              fi
+            fi
+            if [ -z "$release_commit" ]; then
+              echo "Unable to resolve target_ref '${INPUT_TARGET_REF}' to a commit" >&2
+              exit 1
+            fi
+            if [ -n "$tag_commit" ] && [ "$tag_commit" != "$release_commit" ]; then
+              echo "Tag ${RELEASE_TAG} already points to ${tag_commit}, which differs from target_ref (${release_commit})" >&2
+              exit 1
+            fi
+          else
+            if [ -n "$tag_commit" ]; then
+              release_commit="$tag_commit"
+            else
+              release_commit="$GITHUB_SHA_VAL"
+            fi
+          fi
+
+          should_run="true"
+          if gh release view "$RELEASE_TAG" --json isDraft > /tmp/release-state.json 2> /tmp/release-state.err; then
+            is_draft="$(jq -r '.isDraft' /tmp/release-state.json)"
+            if [ "$is_draft" != "true" ]; then
+              if [ "$EVENT_NAME" = "push" ]; then
+                echo "Release ${RELEASE_TAG} is already published; skipping duplicate push workflow run."
+                should_run="false"
+              elif [ "$overwrite_release" != "true" ]; then
+                echo "Release ${RELEASE_TAG} is already published. Re-run with overwrite_release=true to update it." >&2
+                exit 1
+              fi
+            fi
+          elif ! grep -qiE 'release not found|HTTP 404' /tmp/release-state.err; then
+            cat /tmp/release-state.err >&2
+            exit 1
+          fi
+
+          {
+            echo "should_run=$should_run"
+            echo "tag=$RELEASE_TAG"
+            echo "commit=$release_commit"
+            echo "prerelease=$prerelease"
+            echo "draft=$draft"
+            echo "publish_docker=$publish_docker"
+            echo "overwrite_release=$overwrite_release"
+            echo "image_owner=$image_owner"
+          } >> "$GITHUB_OUTPUT"
+
+  backend_check:
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run go vet
+        run: go vet ./...
+      - name: Run Go unit tests
+        run: go test -count=1 ./...
+
+  frontend:
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npx tsc --noEmit
+      - run: npm run test:i18n && npm run test:utils
+      - run: npm run build:static
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/out
+
+  binaries:
+    needs: [prepare, backend_check, frontend]
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: server/runtime/webui/dist
+      - name: Build and package with build.sh
+        env:
+          AEGISS_TARGET_OS: ${{ matrix.goos }}
+          AEGISS_TARGET_ARCH: ${{ matrix.goarch }}
+          AEGISS_BUILD_VERSION: ${{ needs.prepare.outputs.tag }}
+          AEGISS_SKIP_FRONTEND: "1"
+          AEGISS_SKIP_NPM_CI: "1"
+          AEGISS_COMPRESS: "off"
+          AEGISS_PACKAGE: "1"
+          AEGISS_PACKAGE_DIR: dist
+        run: ./build.sh --target "${AEGISS_TARGET_OS}/${AEGISS_TARGET_ARCH}"
+      - name: Smoke test Linux amd64 binary
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          ver_out="$(dist/aegiss-linux-amd64/aegiss -version)"
+          echo "$ver_out"
+          [ "$ver_out" = "Aegiss ${RELEASE_TAG#v}" ]
+          schema_out="$(dist/aegiss-linux-amd64/aegiss -schema-version)"
+          echo "schema-version=$schema_out"
+          printf '%s\n' "$schema_out" | grep -Eq '^[1-9][0-9]*$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.zip
+      - if: matrix.goos == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.goarch }}
+          path: |
+            dist/aegiss-linux-${{ matrix.goarch }}/aegiss
+            dist/aegiss-linux-${{ matrix.goarch }}/aegiss-recovery
+
+  docker:
+    needs: [prepare, binaries]
+    if: needs.prepare.outputs.should_run == 'true' && needs.prepare.outputs.publish_docker == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-amd64
+          path: dist/aegiss-linux-amd64
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: dist/aegiss-linux-arm64
+      - name: Mark Linux binaries executable
+        run: chmod +x dist/aegiss-linux-amd64/aegiss dist/aegiss-linux-amd64/aegiss-recovery dist/aegiss-linux-arm64/aegiss dist/aegiss-linux-arm64/aegiss-recovery
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags
+        id: tags
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          OWNER: ${{ needs.prepare.outputs.image_owner }}
+        run: |
+          ver="${TAG#v}"
+          aegiss_tags="ghcr.io/${OWNER}/aegiss:${TAG},ghcr.io/${OWNER}/aegiss:${ver}"
+          sandbox_tags="ghcr.io/${OWNER}/aegiss-sandbox:${TAG},ghcr.io/${OWNER}/aegiss-sandbox:${ver}"
+          if [ "$PRERELEASE" != "true" ] && [ "$DRAFT" != "true" ]; then
+            aegiss_tags="${aegiss_tags},ghcr.io/${OWNER}/aegiss:latest"
+            sandbox_tags="${sandbox_tags},ghcr.io/${OWNER}/aegiss-sandbox:latest"
+          fi
+          {
+            echo "aegiss=$aegiss_tags"
+            echo "sandbox=$sandbox_tags"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.aegiss }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.licenses=AGPL-3.0
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.sandbox
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.sandbox }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.licenses=AGPL-3.0
+
+  publish:
+    needs: [prepare, binaries, docker]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_run == 'true' &&
+      needs.binaries.result == 'success' &&
+      (needs.docker.result == 'success' || needs.docker.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      DRAFT: ${{ needs.prepare.outputs.draft }}
+      PUBLISH_DOCKER: ${{ needs.prepare.outputs.publish_docker }}
+      IMAGE_OWNER: ${{ needs.prepare.outputs.image_owner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: dist
+      - name: Verify archives and generate SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ver="${RELEASE_TAG#v}"
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
+            test -s "aegiss-${ver}-${target}.zip"
+          done
+          LC_ALL=C sha256sum "aegiss-${ver}-"*.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cat SHA256SUMS
+      - name: Build release notes
+        run: |
+          set -euo pipefail
+          args=(--tag "$RELEASE_TAG" --image-owner "$IMAGE_OWNER" --output /tmp/release-body.md)
+          if [ "$PUBLISH_DOCKER" != "true" ]; then
+            args+=(--no-docker)
+          fi
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            args+=(--draft)
+          fi
+          ./scripts/release-notes.sh "${args[@]}"
+
+          if auto_notes="$(gh api "repos/${GH_REPO}/releases/generate-notes" -f "tag_name=${RELEASE_TAG}" -f "target_commitish=${RELEASE_COMMIT}" --jq '.body' 2>/dev/null)" && [ -n "$auto_notes" ]; then
+            {
+              echo ""
+              echo "---"
+              echo ""
+              printf '%s\n' "$auto_notes"
+            } >> /tmp/release-body.md
+          fi
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          ver="${RELEASE_TAG#v}"
+          assets=(dist/aegiss-${ver}-*.zip dist/SHA256SUMS)
+
+          release_exists="false"
+          existing_draft="false"
+          if gh release view "$RELEASE_TAG" --json isDraft > /tmp/existing-release.json 2> /tmp/existing-release.err; then
+            release_exists="true"
+            existing_draft="$(jq -r '.isDraft' /tmp/existing-release.json)"
+          elif ! grep -qiE 'release not found|HTTP 404' /tmp/existing-release.err; then
+            cat /tmp/existing-release.err >&2
+            exit 1
+          fi
+
+          if [ "$release_exists" = "false" ]; then
+            create_args=(
+              "$RELEASE_TAG"
+              --draft
+              --target "$RELEASE_COMMIT"
+              --title "Aegiss $RELEASE_TAG"
+              --notes-file /tmp/release-body.md
+            )
+            if [ "$PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}" "${assets[@]}"
+          else
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            edit_args=(
+              "$RELEASE_TAG"
+              --title "Aegiss $RELEASE_TAG"
+              --notes-file /tmp/release-body.md
+              "--prerelease=${PRERELEASE}"
+            )
+            if [ "$existing_draft" = "true" ]; then
+              edit_args+=(--target "$RELEASE_COMMIT")
+            fi
+            gh release edit "${edit_args[@]}"
+          fi
+
+          if [ "$DRAFT" != "true" ]; then
+            latest_flag="true"
+            if [ "$PRERELEASE" = "true" ]; then
+              latest_flag="false"
+            fi
+            gh release edit "$RELEASE_TAG" \
+              --draft=false \
+              "--prerelease=${PRERELEASE}" \
+              "--latest=${latest_flag}"
+          fi
+
+          release_url="$(gh release view "$RELEASE_TAG" --json url --jq '.url')"
+          {
+            echo "## GitHub Release Published"
+            echo ""
+            echo "- Tag: \`$RELEASE_TAG\`"
+            echo "- Commit: \`$RELEASE_COMMIT\`"
+            echo "- Draft: \`$DRAFT\`"
+            echo "- Prerelease: \`$PRERELEASE\`"
+            echo "- URL: $release_url"
+            echo ""
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

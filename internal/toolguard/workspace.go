@@ -1,0 +1,97 @@
+package toolguard
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+)
+
+type workspaceKey struct{}
+
+// WithWorkspace scopes local processes started by a ReAct session. File tools
+// operate on the same root, including a worker's task-wide collaboration area.
+func WithWorkspace(ctx context.Context, root string) context.Context {
+	return context.WithValue(ctx, workspaceKey{}, root)
+}
+
+func hasWorkspace(ctx context.Context) bool { return ctx.Value(workspaceKey{}) != nil }
+
+// ConfineLocal drops the server environment and runs only with an OS workspace
+// boundary. The caller must supply explicit per-command variables separately.
+func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
+	root, scoped := ctx.Value(workspaceKey{}).(string)
+	if !scoped {
+		return nil
+	}
+	if root == "" || cmd.Dir == "" {
+		return errors.New("workspace required")
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	cmd.Dir, err = filepath.Abs(cmd.Dir)
+	if err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.EvalSymlinks(cmd.Dir)
+	if err != nil {
+		return err
+	}
+	if rel, e := filepath.Rel(real, dir); e != nil || !filepath.IsLocal(rel) {
+		return errors.New("invalid command working directory")
+	}
+	cmd.Dir = dir
+	cmd.Env = MergeEnv([]string{"PATH=" + os.Getenv("PATH"), "LANG=en_US.UTF-8", "HOME=" + real}, extra)
+	exe, err := filepath.EvalSymlinks(cmd.Path)
+	if err != nil {
+		return err
+	}
+	var args []string
+	switch runtime.GOOS {
+	case "darwin":
+		// Named parameters avoid interpolating a user-controlled path in the profile.
+		parent := filepath.Dir(real)
+		switch filepath.Base(parent) {
+		case "explorations", "sessions", "conversations":
+			parent = filepath.Dir(parent)
+		}
+		args = []string{"/usr/bin/sandbox-exec", "-D", "ROOT=" + real, "-D", "PARENT=" + parent, "-D", "PROGRAM=" + exe, "-p", `(version 1)
+ (allow default)
+ (deny file-write*)
+ (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders") (subpath "/private/tmp") (subpath "/private/var/tmp"))
+ (allow file-read-metadata)
+ (allow file-read* (subpath "/System") (subpath "/private/preboot") (subpath "/private/var/db/dyld") (subpath "/Library") (subpath "/bin") (subpath "/usr") (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/private/etc") (literal (param "PROGRAM")))
+ (deny file-read* (subpath (param "PARENT")))
+ (allow file-read-metadata)
+ (allow file-read* file-write* (subpath (param "ROOT")) (subpath "/dev"))
+ (deny process-info* (target others))
+ (deny signal (target others))`}
+	case "linux":
+		bwrap, e := exec.LookPath("bwrap")
+		if e != nil {
+			return errors.New("local commands require bubblewrap or the Docker sandbox")
+		}
+		args = []string{bwrap, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
+		for _, p := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts", "/etc/passwd"} {
+			args = append(args, "--ro-bind-try", p, p)
+		}
+		// A configured standalone executable may live outside the system mounts.
+		if rel, err := filepath.Rel(real, exe); err == nil && !filepath.IsLocal(rel) {
+			args = append(args, "--ro-bind", exe, exe)
+		}
+		args = append(args, "--bind", real, real, "--chdir", dir, "--")
+	default:
+		return errors.New("local commands require a supported OS sandbox or Docker")
+	}
+	cmd.Path = args[0]
+	cmd.Args = append(append(args, exe), cmd.Args[1:]...)
+	return nil
+}

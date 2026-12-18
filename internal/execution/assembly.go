@@ -1,0 +1,500 @@
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/skill"
+	actool "github.com/Autumn-27/norma/tool"
+	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/resource"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
+	"github.com/wingbywings/Aegiss/internal/toolguard"
+	"github.com/wingbywings/Aegiss/internal/webfetch"
+	"github.com/wingbywings/Aegiss/internal/websearch"
+	"gopkg.in/yaml.v3"
+)
+
+// DeferredInfo describes tools whose schemas are withheld from the initial model
+// tool list and advertised in the cached system prompt block.
+type DeferredInfo struct {
+	GlobalNames []string
+}
+
+// DeferredSystem builds an agent's system-prompt segments and cache boundary from
+// its DeferredInfo.
+func DeferredSystem(sysText string, def DeferredInfo) (system []string, boundary int) {
+	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
+	if block == "" {
+		return []string{sysText}, 0
+	}
+	system = []string{sysText, block}
+	boundary = len(system)
+	return system, boundary
+}
+
+// Only edit the model's view, leaving transcripts and usage receipts intact.
+// With recall off, remove both halves of each lookup, including its arguments.
+func refreshKnowledgeHistory(msgs []llm.Message, enabled bool) {
+	calls := map[string]bool{}
+	for n, msg := range msgs {
+		var kept []llm.ContentBlock
+		for i, block := range msg.Content {
+			lookup := block.Type == llm.BlockToolUse && block.Name == knowledgeToolName
+			result := block.Type == llm.BlockToolResult && calls[block.ToolUseID]
+			if lookup {
+				calls[block.ID] = true
+			}
+			if result {
+				delete(calls, block.ToolUseID)
+			}
+			if !enabled && (lookup || result) {
+				if kept == nil {
+					kept = append(make([]llm.ContentBlock, 0, len(msg.Content)-1), msg.Content[:i]...)
+				}
+				continue
+			}
+			if kept != nil {
+				kept = append(kept, block)
+			} else if result {
+				msg.Content[i] = llm.ToolResultText(block.ToolUseID, "Historical result omitted. Query domain_knowledge again for current verified references.", false)
+			}
+		}
+		if kept != nil {
+			msgs[n].Content = kept
+		}
+	}
+}
+
+// SeedUnlockFromHistory replays prior Skill() invocations in the conversation so
+// their skill-gated MCP tools are re-unlocked on resumed sessions.
+func SeedUnlockFromHistory(msgs []llm.Message, unlockSkill func(string)) {
+	if unlockSkill == nil {
+		return
+	}
+	for _, m := range msgs {
+		for _, b := range m.ToolUses() {
+			if b.Name != "Skill" {
+				continue
+			}
+			var in struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(b.Input, &in) == nil && in.Name != "" {
+				unlockSkill(in.Name)
+			}
+		}
+	}
+}
+
+// AssemblyConfig configures how tools, MCP clients, and granted skills
+// are assembled for one agent session.
+type AssemblyConfig struct {
+	CurrentEngine          func() *Engine
+	KnowledgeScope         string
+	KnowledgeIndex         *db.KnowledgeIndex
+	Store                  *db.AegissStore
+	Sandbox                *sandbox.Manager
+	DataDir                string
+	ProjectID              int64
+	TaskID, ConversationID int64
+	IntentID               int64
+	AgentRole              string
+	WorkDir                string
+	DefaultSubdir          string
+	WebFetch               actool.WebFetchConfig
+	WebSearch              *websearch.Client
+	ExtraTools             []actool.CoreTool
+	OnSkillLoad            func(skillID int64, name string)
+}
+
+// SessionToolset holds the assembled CoreTools, deferred tool registry metadata,
+// Skill unlock callback, and cleanup closer for connected MCP clients.
+type SessionToolset struct {
+	Selection     db.SessionTools
+	knowledge     *sessionKnowledge
+	taskFiles     *db.ExplorationStore
+	filePrefix    string
+	DomainContext string
+	Tools         []actool.CoreTool
+	DeferredNames []string
+	Deferred      DeferredInfo
+	UnlockSet     *actool.UnlockSet
+	UnlockSkill   func(string)
+	Cleanup       func()
+}
+
+// AssembleSessionTools builds a complete norma toolset for an agent session:
+// confined built-in file tools + guarded Bash + WebFetch
+// + live MCP clients + Skill meta-tool + SearchExtraTools/ExecuteExtraTool.
+func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionToolset, error) {
+	if strings.TrimSpace(cfg.WorkDir) == "" || (cfg.DataDir != "" && filepath.Clean(cfg.WorkDir) == filepath.Clean(cfg.DataDir)) {
+		return nil, errors.New("dedicated session workspace required")
+	}
+	var selection db.SessionTools
+	if cfg.Store != nil {
+		var err error
+		selection, err = cfg.Store.EffectiveSessionTools(ctx, cfg.ProjectID, cfg.AgentRole)
+		if err != nil {
+			return nil, err
+		}
+	}
+	domain, err := cfg.domainContext(ctx, selection)
+	if err != nil {
+		return nil, err
+	}
+	sb := cfg.Sandbox
+	if sb == nil {
+		sb = sandbox.Default()
+	}
+	goals := cfg.AgentRole == "goals"
+	base := make([]actool.CoreTool, 0, len(cfg.ExtraTools)+8)
+	if !goals {
+		for _, t := range actool.DefaultTools() {
+			if t.Name() == "Bash" {
+				base = append(base, workspaceCommand{toolguard.NewBash(), cfg.WorkDir})
+				continue
+			}
+			base = append(base, t)
+		}
+		base = append(base, webfetch.New(cfg.WebFetch))
+		if ws := cfg.webSearchTool(); ws != nil {
+			base = append(base, ws)
+		}
+		if strings.TrimSpace(cfg.WorkDir) != "" {
+			if sb != nil && sb.Enabled() {
+				base = WrapSandboxFileTools(base, cfg.WorkDir, cfg.DefaultSubdir)
+			} else {
+				base = WrapLocalFileTools(base, cfg.WorkDir, cfg.DefaultSubdir)
+			}
+		}
+	}
+	base = append(base, cfg.ExtraTools...)
+	// An MCP tool must not hide or replace a host operation.
+	hostNames := hostToolNames(base)
+	// Keep a non-nil empty slice: Norma treats nil as a request for default tools.
+	base = slices.DeleteFunc(base, func(t actool.CoreTool) bool { return !selection.Allows(t.Name()) })
+	if selection != nil {
+		domain += "\nUse only tools provided in this session. If a required tool is unavailable, explain the limitation."
+	}
+
+	var deferredNames []string
+	var globalNames []string
+	globalSet := map[string]bool{}
+
+	var knowledge *sessionKnowledge
+	if !goals && cfg.Store != nil && cfg.ProjectID > 0 {
+		if selection.Allows("domain_library") {
+			base = append(base, cfg.libraryTool())
+		}
+		if selection.Allows(knowledgeToolName) {
+			knowledge, err = cfg.assembleKnowledge(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if knowledge != nil {
+			domain += knowledge.prompt
+			base = append(base, cfg.knowledgeTool())
+		}
+	}
+
+	reg, granted, err := cfg.skillRegistry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gatedMCP := map[string]bool{}
+	if reg != nil {
+		for _, s := range reg.List() {
+			for _, srv := range s.MCPs {
+				gatedMCP[srv] = true
+			}
+		}
+	}
+
+	var closers []io.Closer
+	if browser := cfg.workerBrowser(ctx, selection, granted["playwright-cli"]); browser != nil {
+		base = append(base, browser.tool())
+		closers = append(closers, browser)
+	}
+	serverTools := map[string][]string{}
+	if cfg.Store != nil {
+		servers, err := cfg.Store.AgentMCPServers(ctx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID)
+		if err != nil {
+			log.Printf("[mcp] list failed: %v", err)
+		} else {
+			workDir := cfg.WorkDir
+			for _, srv := range servers {
+				if srv == nil || !srv.Enabled {
+					continue
+				}
+				if srv.BearerID != 0 {
+					if cfg.CurrentEngine == nil || len(srv.ProjectIDs) != 1 || srv.ProjectIDs[0] != cfg.ProjectID {
+						continue
+					}
+					srv, err = cfg.CurrentEngine().MCPConnection(ctx, srv)
+					if err != nil {
+						continue
+					}
+				}
+				skillGated := gatedMCP[srv.Name]
+				cl, err := ConnectMCPServer(toolguard.WithWorkspace(ctx, workDir), srv, sb, workDir)
+				if err != nil {
+					log.Printf("[mcp] connection failed for service %d", srv.ID)
+					continue
+				}
+				closers = append(closers, cl)
+				ts, err := cl.Tools(ctx)
+				if err != nil {
+					log.Printf("[mcp] tool discovery failed for service %d", srv.ID)
+					continue
+				}
+				for _, t := range ts {
+					if hostNames[t.Name()] || (srv.AllowedTools != nil && !slices.Contains(srv.AllowedTools, t.Name())) {
+						continue
+					}
+					base = append(base, &boundMCPTool{CoreTool: t, cfg: cfg, server: srv.ID, stamp: srv.Stamp, saveSnapshots: srv.SaveSnapshots})
+					deferredNames = append(deferredNames, t.Name())
+					serverTools[srv.Name] = append(serverTools[srv.Name], t.Name())
+					if !skillGated {
+						globalNames = append(globalNames, t.Name())
+						globalSet[t.Name()] = true
+					}
+				}
+			}
+		}
+	}
+
+	unlock := actool.NewUnlockSet(globalNames...)
+	unlockSkill := func(skillName string) {
+		if reg == nil {
+			return
+		}
+		if s, ok := reg.Get(skillName); ok {
+			for _, srv := range s.MCPs {
+				unlock.Add(serverTools[srv]...)
+			}
+		}
+	}
+
+	if reg != nil {
+		reg.OnInvoke = func(s skill.Skill) string {
+			unlockSkill(s.Name)
+			if cfg.OnSkillLoad != nil && granted[s.Name].ID > 0 {
+				cfg.OnSkillLoad(granted[s.Name].ID, s.Name)
+			}
+			var reveal []string
+			for _, srv := range s.MCPs {
+				for _, n := range serverTools[srv] {
+					if !globalSet[n] {
+						reveal = append(reveal, n)
+					}
+				}
+			}
+			return actool.RenderDeferredToolsBlock(reveal)
+		}
+		base = append(base, &boundSkillTool{CoreTool: reg.Tool(), cfg: cfg, granted: granted})
+	}
+
+	var finalTools []actool.CoreTool
+	if len(deferredNames) > 0 {
+		toolReg := actool.NewRegistry(base...)
+		deferredSet := make(map[string]bool, len(deferredNames))
+		for _, n := range deferredNames {
+			deferredSet[n] = true
+		}
+		for _, t := range base {
+			if !deferredSet[t.Name()] {
+				finalTools = append(finalTools, t)
+			}
+		}
+		finalTools = append(finalTools,
+			actool.NewSearchExtraTools(toolReg, deferredNames),
+			actool.NewExecuteExtraTool(toolReg, unlock),
+		)
+	} else {
+		finalTools = base
+	}
+
+	var files *db.ExplorationStore
+	prefix := ""
+	if cfg.TaskID > 0 && cfg.Store != nil {
+		files = cfg.Store.ExplorationGraph(cfg.TaskID)
+		if cfg.DefaultSubdir != "" {
+			prefix = strings.Repeat("../", len(strings.Split(filepath.ToSlash(filepath.Clean(cfg.DefaultSubdir)), "/")))
+		}
+	}
+	return &SessionToolset{
+		taskFiles: files, filePrefix: prefix,
+		Selection:     selection,
+		knowledge:     knowledge,
+		DomainContext: domain,
+		Tools:         finalTools,
+		DeferredNames: deferredNames,
+		Deferred:      DeferredInfo{GlobalNames: globalNames},
+		UnlockSet:     unlock,
+		UnlockSkill:   unlockSkill,
+		Cleanup: func() {
+			for _, c := range closers {
+				_ = c.Close()
+			}
+		},
+	}, nil
+}
+
+type boundSkillTool struct {
+	actool.CoreTool
+	cfg     AssemblyConfig
+	granted map[string]db.SkillCandidate
+}
+
+// A resumed or long-running session must never return stale instructions.
+func (t *boundSkillTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(in, &req); err != nil {
+		return actool.Errorf("Invalid skill request."), nil
+	}
+	item, ok := t.granted[req.Name]
+	if !ok {
+		return actool.Errorf("Skill unavailable."), nil
+	}
+	c := t.cfg
+	live, err := c.Store.AgentSkill(ctx, c.ProjectID, c.AgentRole, c.ConversationID, item.ID)
+	if err != nil || live.ReviewRevision != item.ReviewRevision || live.SHA256 != item.SHA256 {
+		return actool.Errorf("Skill or agent access changed. Refresh the session."), nil
+	}
+	return t.CoreTool.Call(ctx, in, tc)
+}
+
+func (cfg AssemblyConfig) skillRegistry(ctx context.Context) (*skill.Registry, map[string]db.SkillCandidate, error) {
+	if cfg.Store == nil || cfg.AgentRole == "" {
+		return nil, nil, nil
+	}
+	items, err := cfg.Store.AgentSkills(ctx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID)
+	if errors.Is(err, db.ErrInvalidChatAgent) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil, nil
+	}
+	reg := skill.NewRegistry()
+	granted := map[string]db.SkillCandidate{}
+	for _, item := range items {
+		guidance, err := ReadSkillGuidance(ctx, cfg.Store, cfg.DataDir, item)
+		if err != nil {
+			return nil, nil, errSkillUnavailable
+		}
+		s := parseSkillFromGuidance(item.Manifest, guidance)
+		if s.Name == "" {
+			return nil, nil, errSkillUnavailable
+		}
+		reg.Add(s)
+		granted[s.Name] = item
+	}
+	return reg, granted, nil
+}
+
+func parseSkillFromGuidance(manifest resource.SkillManifest, guidance string) skill.Skill {
+	s := skill.Skill{
+		Name:         manifest.Name,
+		Description:  manifest.Description,
+		Instructions: guidance,
+	}
+	var fm struct {
+		Name          string   `yaml:"name"`
+		Description   string   `yaml:"description"`
+		License       string   `yaml:"license"`
+		Compatibility string   `yaml:"compatibility"`
+		WhenToUse     string   `yaml:"when_to_use"`
+		MCPs          []string `yaml:"mcps"`
+	}
+	trimmed := strings.TrimSpace(guidance)
+	if strings.HasPrefix(trimmed, "---") {
+		rest := strings.TrimPrefix(trimmed, "---")
+		rest = strings.TrimLeft(rest, "\r\n")
+		if idx := strings.Index(rest, "\n---"); idx >= 0 {
+			fmText := rest[:idx]
+			body := strings.TrimSpace(rest[idx+4:])
+			if yaml.Unmarshal([]byte(fmText), &fm) == nil {
+				// The reviewed manifest owns the registry key. A front matter
+				// alias cannot unlock another skill.
+				if fm.Name != "" && fm.Name != manifest.Name {
+					return skill.Skill{}
+				}
+				if fm.Description != "" {
+					s.Description = fm.Description
+				}
+				s.License = fm.License
+				s.Compatibility = fm.Compatibility
+				s.WhenToUse = fm.WhenToUse
+				s.MCPs = append(s.MCPs, fm.MCPs...)
+			}
+			if body != "" {
+				s.Instructions = body
+			}
+		}
+	}
+	for _, req := range manifest.Requires {
+		if req.Kind == "mcp" && req.Name != "" && !slices.Contains(s.MCPs, req.Name) {
+			s.MCPs = append(s.MCPs, req.Name)
+		}
+	}
+	if s.Name == "" {
+		s.Name = filepath.Base(manifest.Name)
+	}
+	return s
+}
+
+func jsonUnmarshalSliceOrMap(raw json.RawMessage) []string {
+	var out []string
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+type workspaceCommand struct {
+	actool.CoreTool
+	root string
+}
+
+func (t workspaceCommand) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	return t.CoreTool.Call(toolguard.WithWorkspace(ctx, t.root), in, tc)
+}
+
+func (cfg AssemblyConfig) webSearchTool() actool.CoreTool {
+	if cfg.WebSearch != nil {
+		if !cfg.WebSearch.Enabled() {
+			return nil
+		}
+		return websearch.New(cfg.WebSearch)
+	}
+	if cfg.CurrentEngine != nil {
+		if e := cfg.CurrentEngine(); e != nil && e.WebSearch != nil && !e.WebSearch.Enabled() {
+			return nil
+		}
+		return websearch.NewDynamic(func() *websearch.Client {
+			if e := cfg.CurrentEngine(); e != nil && e.WebSearch != nil {
+				return e.WebSearch
+			}
+			c, _ := websearch.NewClient(websearch.ConfigFromEnv())
+			return c
+		})
+	}
+	if c, err := websearch.NewClient(websearch.ConfigFromEnv()); err == nil && c.Enabled() {
+		return websearch.New(c)
+	}
+	return nil
+}

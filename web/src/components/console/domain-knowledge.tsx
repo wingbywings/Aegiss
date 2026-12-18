@@ -1,0 +1,1170 @@
+"use client";
+
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import dynamic from "next/dynamic";
+import Link from "next/link";
+
+import {
+  ArrowRight,
+  BookOpen,
+  BookOpenText,
+  ExternalLink,
+  FileText,
+  Filter,
+  List,
+  LoaderCircle,
+  Network,
+  Plus,
+  Quote,
+  RefreshCw,
+  Search,
+  Settings,
+  X,
+} from "lucide-react";
+
+import { KnowledgeAudit, useKnowledgeAudit } from "@/components/console/knowledge-audit";
+import type { KnowledgeGraphProps } from "@/components/console/knowledge-graph";
+import {
+  type Alignment,
+  AlignmentDialog,
+  needsReview,
+  readScope,
+  ScopeFields,
+  ScopeSummary,
+} from "@/components/console/knowledge-scope";
+import { categories, MemoryAgent, type MemoryDraft, requestMemoryDraft } from "@/components/console/memory-agent";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { consoleCopy } from "@/lib/console-i18n";
+import { recallReasons } from "@/lib/knowledge-copy";
+import { useLocale } from "@/lib/locale";
+import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+
+type Props = { project: string; task?: number; finished?: boolean };
+type RecallReason = {
+  hints?: string[];
+  role_match?: boolean;
+  predicate_match?: boolean;
+  kind: string;
+  label?: string;
+  semantic?: number;
+  character?: number;
+};
+type RecallStatus = {
+  audit_enabled?: boolean;
+  degraded?: boolean;
+  mode: "basic" | "hybrid";
+  model?: string;
+  indexed?: number;
+  total?: number;
+  enabled: boolean;
+};
+type Entry = MemoryDraft & {
+  reason?: RecallReason;
+  id: number;
+  version: number;
+  prior?: number;
+  truncated?: boolean;
+  subject_id?: number;
+  object_id?: number;
+  state: string;
+  status: string;
+  source_task?: number;
+  source_node?: number;
+  artifact_id?: number;
+  created_at: string;
+};
+const KnowledgeGraph = dynamic<KnowledgeGraphProps<Entry>>(() => import("./knowledge-graph"), {
+  ssr: false,
+  loading: () => <div className="min-h-[460px] animate-pulse rounded-xl border bg-muted/30" />,
+});
+
+type Receipt = {
+  reason?: RecallReason;
+  id: number;
+  exploration_id?: number;
+  conversation_id?: number;
+  role: string;
+  channel: string;
+  created_at: string;
+};
+type Choice = Record<string, [string, string]>;
+const states: Choice = {
+  active: ["有效", "Active"],
+  pending: ["待审阅", "Pending"],
+  conflict: ["冲突", "Conflicts"],
+  scheduled: ["尚未生效", "Scheduled"],
+  expired: ["已过期", "Expired"],
+  private: ["一次性例外", "Exceptions"],
+  invalid: ["来源失效", "Invalid source"],
+  withdrawn: ["已撤回", "Withdrawn"],
+  rejected: ["已拒绝", "Rejected"],
+  superseded: ["旧版本", "Superseded"],
+  all: ["全部记录", "All records"],
+};
+const modes: Choice = {
+  hybrid: ["综合搜索", "Hybrid"],
+  text: ["全文搜索", "Full text"],
+  vector: ["本地向量", "Local vector"],
+  graph: ["知识图", "Knowledge graph"],
+  summary: ["记忆摘要", "Summary"],
+};
+const selectClass = "h-9 max-w-full rounded-lg border bg-background px-2 text-sm";
+
+function canManageVerifiedEntry(item: Entry) {
+  return item.state === "verified" && item.status !== "expired";
+}
+
+function localTime(value?: string | null) {
+  if (!value) return "";
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+export function DomainKnowledge(props: Props) {
+  return <KnowledgePanel key={[props.project, props.task].join("/")} {...props} />;
+}
+
+export function MemoryGuideLink({ project, editing }: { project: string; editing?: boolean }) {
+  const { locale } = useLocale();
+  return (
+    <Button asChild size="sm" variant="outline">
+      <Link
+        href={project ? `/knowledge/guide/?project=${project}` : "/knowledge/guide/"}
+        target={editing ? "_blank" : undefined}
+      >
+        <BookOpenText />
+        {locale === "zh" ? "记忆功能介绍" : "Memory guide"}
+        {editing && <ExternalLink aria-label={locale === "zh" ? "在新标签页打开" : "Opens in a new tab"} />}
+      </Link>
+    </Button>
+  );
+}
+
+function KnowledgePanel(props: Props) {
+  const { locale } = useLocale();
+  const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  const { project } = props;
+  const root = `/api/v1/projects/${project}/knowledge`;
+  const settingsURL = `/settings/?tab=memory&project=${project}`;
+  const [recall, setRecall] = useState<RecallStatus | null>();
+  const recallRequest = useRef<AbortController | null>(null);
+  const refreshRecall = useCallback(() => {
+    recallRequest.current?.abort();
+    const controller = new AbortController();
+    recallRequest.current = controller;
+    runtimeFetch<RecallStatus>(`${root}/recall`, { signal: controller.signal, cache: "no-store" })
+      .then((value) => {
+        if (!controller.signal.aborted) setRecall(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRecall((current) => current ?? null);
+      });
+  }, [root]);
+  useEffect(() => {
+    refreshRecall();
+    const interval = setInterval(refreshRecall, 15000);
+    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`${root}/recall`) : null;
+    channel?.addEventListener("message", refreshRecall);
+    window.addEventListener("focus", refreshRecall);
+    return () => {
+      channel?.close();
+      recallRequest.current?.abort();
+      clearInterval(interval);
+      window.removeEventListener("focus", refreshRecall);
+    };
+  }, [refreshRecall, root]);
+
+  return (
+    <section id="knowledge-panel" className="min-w-0 space-y-4 text-sm">
+      {recall === undefined && <p role="status">{t("正在读取记忆设置…", "Loading memory settings…")}</p>}
+      {recall === null && (
+        <div role="alert" className="flex flex-wrap items-center gap-2">
+          {t("无法读取记忆设置。", "Could not load memory settings.")}
+          <Button size="sm" variant="outline" onClick={refreshRecall}>
+            {t("重试", "Retry")}
+          </Button>
+        </div>
+      )}
+      {recall && !recall.enabled && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3">
+          <div role="status" className="space-y-1">
+            <p className="font-semibold">{t("当前领域的记忆功能已关闭", "Memory is off for this domain")}</p>
+            <p className="text-muted-foreground">
+              {t(
+                "任务和对话不会召回已有记忆。请在「记忆设置」中开启记忆召回。",
+                "Tasks and chats won’t recall saved memories. Select “Enable recall” in Memory settings.",
+              )}
+            </p>
+          </div>
+          <Button asChild size="sm" variant="outline">
+            <Link href={settingsURL}>
+              {t("前往记忆设置", "Open memory settings")}
+              <ArrowRight />
+            </Link>
+          </Button>
+        </div>
+      )}
+      {recall?.enabled && (
+        <KnowledgeContent
+          {...props}
+          root={root}
+          settingsURL={settingsURL}
+          recall={recall}
+          refreshRecall={refreshRecall}
+        />
+      )}
+    </section>
+  );
+}
+
+type ContentProps = Props & {
+  root: string;
+  settingsURL: string;
+  recall: RecallStatus;
+  refreshRecall: () => void;
+};
+
+function KnowledgeContent({ project, task, finished, root, settingsURL, recall, refreshRecall }: ContentProps) {
+  const { locale } = useLocale();
+  const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  function why(reason?: RecallReason) {
+    if (!reason || !recallReasons[reason.kind]) return null;
+    const parts = [t(...recallReasons[reason.kind])];
+    if (reason.label) parts.push(reason.label);
+    if (reason.hints?.length) parts.push(`${t("场景匹配", "Scope match")} · ${reason.hints.join(" / ")}`);
+    if (reason.role_match) parts.push(t("角色偏好", "Role preference"));
+    if (reason.predicate_match) parts.push(t("关系匹配", "Relation match"));
+    if (reason.character != null) {
+      if (reason.kind !== "character") parts.push(t(...recallReasons.character));
+      parts.push(reason.character.toFixed(3));
+    }
+    if (reason.semantic != null) {
+      if (reason.kind !== "semantic") parts.push(t(...recallReasons.semantic));
+      parts.push(reason.semantic.toFixed(3));
+    }
+    return (
+      <p className="text-muted-foreground text-xs">
+        {t("召回原因", "Recall reason")} · {parts.join(" · ")}
+      </p>
+    );
+  }
+  const options = (data: Choice) =>
+    Object.entries(data).map(([key, names]) => (
+      <option key={key} value={key}>
+        {t(...names)}
+      </option>
+    ));
+  const [result, show] = useState<{ key: string; rows: Entry[] }>();
+  const [status, state] = useState("active");
+  const [mode, view] = useState("hybrid");
+  const [expanded, expand] = useState(false);
+  const [entity, focus] = useState<{ id: number; label: string }>();
+  const [q, search] = useState("");
+  const [pages, page] = useState<number[]>([]);
+  const [busy, wait] = useState(false);
+  const [note, notice] = useState("");
+  const [error, fail] = useState("");
+  const [alignment, setAlignment] = useState<Alignment>();
+  const [review, edit] = useState<Entry | null>();
+  const [details, setDetails] = useState<Partial<MemoryDraft>>();
+  const candidate = review?.state === "pending" ? review : undefined;
+  const draft = candidate ? details : (review ?? details);
+  const prefill = useRef<AbortController | null>(null);
+  const [prefillError, setPrefillError] = useState("");
+  useEffect(() => () => prefill.current?.abort(), []);
+  const [uses, trace] = useState<{ id: number; rows: Receipt[]; more: boolean; evidence?: string }>();
+  const [exact, pick] = useState<number>();
+  const graph = mode === "graph";
+  const params = useMemo(
+    () =>
+      new URLSearchParams({
+        q,
+        status,
+        mode,
+        before: String(pages.at(-1) ?? 0),
+        task: String(task ?? 0),
+        entity: String(entity?.id ?? 0),
+        id: String(exact ?? 0),
+      }),
+    [q, status, mode, pages, task, entity, exact],
+  );
+  const query = params.toString();
+  const items = result?.key === query ? result.rows : [];
+  const auditEnabled = !task && recall.audit_enabled;
+  const audit = useKnowledgeAudit(auditEnabled ? root : undefined);
+  const refresh = (cursors: number[] = []) => {
+    page([...cursors]);
+    audit.refresh();
+  };
+  function refreshPending(item: Entry) {
+    const emptiedPage = items.length === 1 && items[0].id === item.id;
+    refresh(emptiedPage ? pages.slice(0, -1) : pages);
+  }
+  const isLiveView = mode !== "hybrid";
+  useEffect(() => {
+    const query = params.toString();
+    const controller = new AbortController();
+    const init = { signal: controller.signal, cache: "no-store" as const };
+    const load = () =>
+      runtimeFetch<Entry[]>(`${root}?${query}`, init)
+        .then((rows) => {
+          if (controller.signal.aborted) return;
+          if (!rows.length) expand(false);
+          show({ key: query, rows });
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            expand(false);
+            fail(locale === "zh" ? "无法读取领域记忆" : "Could not load memory");
+          }
+        });
+    // Repeating a live hybrid query would bill an embedding on each refresh.
+    const hybridQuery = mode === "hybrid" && status === "active" && !!q.trim();
+    const timer = setTimeout(load, hybridQuery ? 350 : 120);
+    const interval = hybridQuery ? undefined : setInterval(load, 30000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
+  }, [root, q, status, mode, params, locale]);
+  function reset(m = "hybrid", s = "active") {
+    search("");
+    state(s);
+    view(m);
+    if (m !== "graph") expand(false);
+    focus(undefined);
+    pick(undefined);
+    trace(undefined);
+    refresh();
+  }
+  async function run(action: () => Promise<void>) {
+    wait(true);
+    fail("");
+    notice("");
+    try {
+      await action();
+    } catch (err) {
+      fail(
+        err instanceof RuntimeAPIError && err.status === 409
+          ? t("记录已变更，请刷新后复核。", "Changed elsewhere. Refresh and review.")
+          : t("操作失败，请检查来源、字段长度与当前状态。", "Check the source, field lengths and current state."),
+      );
+    } finally {
+      wait(false);
+    }
+  }
+  function cancelReview() {
+    prefill.current?.abort();
+    setDetails(undefined);
+    edit(undefined);
+  }
+  async function startReview(item: Entry) {
+    notice("");
+    fail("");
+    edit(item);
+    if (item.state !== "pending") return;
+    const controller = new AbortController();
+    prefill.current?.abort();
+    prefill.current = controller;
+    setPrefillError("");
+    try {
+      const result = await requestMemoryDraft(`${root}/${item.id}/draft`, locale, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!result.draft) throw new Error("Missing candidate draft");
+      setDetails(result.draft);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (err instanceof RuntimeAPIError && err.status === 409) {
+        edit(undefined);
+        refresh();
+        fail(t("候选已变更，请重新选择。", "This candidate changed. Select another entry."));
+        return;
+      }
+      setPrefillError(
+        err instanceof RuntimeAPIError && err.code === "no_llm_configured"
+          ? t("记忆管理助手暂无可用模型。", "No model is available for the memory agent.")
+          : t("记忆管理助手未能填好这条候选。", "The memory agent could not prepare this candidate."),
+      );
+    }
+  }
+  function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const aliases = (key: string) =>
+      String(form.get(key) || "")
+        .split(/[,，、\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const expiry = String(form.get("expires_at") || "");
+    const start = String(form.get("starts_at") || "");
+    const scope = readScope(form);
+    saveMemory({
+      ...Object.fromEntries(form),
+      scope,
+      starts_at: start ? new Date(start).toISOString() : null,
+      aliases: aliases("aliases"),
+      object_aliases: aliases("object_aliases"),
+      expires_at: expiry ? new Date(expiry).toISOString() : null,
+      artifact_id: Number(form.get("artifact_id") || review?.artifact_id || 0),
+    });
+  }
+  function saveMemory(fields: Partial<MemoryDraft> & { artifact_id?: number }, confirmed = false) {
+    const data = { ...fields, source_task: review?.source_task ?? task ?? 0 };
+    void run(async () => {
+      if (!confirmed) {
+        const check = await runtimeMutate<Alignment>(`${root}/align?id=${review?.id ?? 0}`, data);
+        if (needsReview(fields, check)) {
+          setAlignment(check);
+          return;
+        }
+      }
+      const result = await runtimeMutate<{ id: number }>(root + (review ? `/${review.id}/review` : ""), data);
+      setDetails(undefined);
+      edit(undefined);
+      if (candidate && status === "pending") {
+        refreshPending(candidate);
+      } else {
+        reset("hybrid", "all");
+        // A revision keeps its original source, but does not inherit the previous version's uses.
+        if (!task || !review || review.source_task === task) pick(result.id);
+      }
+      notice(`${t("已保存版本", "Saved version")} #${result.id}`);
+    });
+  }
+  function decision(item: Entry, action: "reject" | "withdraw") {
+    if (
+      !confirm(
+        action === "reject"
+          ? t("拒绝此候选？", "Reject this candidate?")
+          : t(
+              "撤回后停止后续召回。保留历史记录和已读取的副本。",
+              "Stop future recall? History and existing copies remain.",
+            ),
+      )
+    )
+      return;
+    void run(async () => {
+      await runtimeMutate(`${root}/${item.id}/${action}`, {});
+      if (review?.id === item.id) cancelReview();
+      if (action === "reject" && status === "pending") {
+        refreshPending(item);
+      } else {
+        reset();
+      }
+      notice(action === "reject" ? t("已拒绝", "Rejected") : t("已撤回", "Withdrawn"));
+    });
+  }
+  function receipts(item: Entry, more = false) {
+    void run(async () => {
+      const rows = await runtimeFetch<Receipt[]>(`${root}/${item.id}/uses?before=${more ? uses?.rows.at(-1)?.id : 0}`);
+      let evidence = more ? uses?.evidence : item.evidence;
+      if (!evidence && rows.length) {
+        const [version] = await runtimeFetch<Entry[]>(`${root}?status=all&id=${item.id}&task=${task ?? 0}`);
+        evidence = version?.evidence;
+      }
+      trace({ id: item.id, evidence, rows: more ? [...(uses?.rows ?? []), ...rows] : rows, more: rows.length === 50 });
+    });
+  }
+  function recallLabel(value: RecallStatus) {
+    if (value.degraded) return t("基础模式 · 语义服务暂不可用", "Basic mode · Semantic service unavailable");
+    return value.mode === "hybrid" ? t("混合模式", "Hybrid mode") : t("基础模式", "Basic mode");
+  }
+  function switchMode(next: string) {
+    state("active");
+    view(next);
+    expand(false);
+    focus(undefined);
+    pick(undefined);
+    trace(undefined);
+    refresh();
+  }
+  function renderEntry(item: Entry) {
+    return (
+      <article
+        key={item.id}
+        className={graph ? "wrap-anywhere min-w-0 space-y-4" : "wrap-anywhere min-w-0 space-y-2 rounded-xl border p-3"}
+      >
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Badge
+            className={
+              graph ? "border-0 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : undefined
+            }
+            variant={item.status === "conflict" ? "destructive" : "outline"}
+          >
+            {t(...states[item.status])}
+          </Badge>
+          {t(...categories[item.category])} · #{item.id} v{item.version}
+          {item.prior && (
+            <Button
+              size="sm"
+              variant="link"
+              onClick={() => {
+                reset("hybrid", "all");
+                pick(item.prior);
+              }}
+            >
+              {t("查看前版", "Previous")} #{item.prior}
+            </Button>
+          )}
+          <time className="ml-auto text-muted-foreground">{new Date(item.created_at).toLocaleString()}</time>
+        </div>
+        {graph ? (
+          <>
+            <dl className="relative ml-1 space-y-3 border-l pl-5">
+              {[
+                [t("主体实体", "Subject"), item.subject, "bg-blue-600"],
+                [t("关系", "Relation"), item.predicate, "bg-violet-500"],
+                [t("关联实体", "Related entity"), item.object, "bg-sky-400"],
+              ].map(
+                ([name, value, color]) =>
+                  value && (
+                    <div key={name} className="relative">
+                      <dt className="text-muted-foreground text-xs">
+                        <span
+                          className={`absolute top-1 -left-[25px] size-2.5 rounded-full ring-4 ring-card ${color}`}
+                        />
+                        {name}
+                      </dt>
+                      <dd className="mt-0.5 font-semibold">{value}</dd>
+                    </div>
+                  ),
+              )}
+            </dl>
+            <div className="space-y-1 rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950">
+              <h3 className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
+                <Quote className="size-4 rotate-180 fill-current" />
+                {t("结论", "Statement")}
+              </h3>
+              <p className="whitespace-pre-wrap">{item.body}</p>
+            </div>
+            <div className="space-y-2 border-t pt-3">
+              <h3 className="flex items-center gap-2 font-medium">
+                <Filter className="size-4" />
+                {t("适用条件", "Conditions")}
+              </h3>
+              <ScopeSummary item={item} full />
+            </div>
+            <div className="space-y-2 border-t pt-3">
+              <h3 className="flex items-center gap-2 font-medium">
+                <FileText className="size-4" />
+                {t("依据", "Evidence")}
+              </h3>
+              <p className="whitespace-pre-wrap">{item.evidence}</p>
+            </div>
+          </>
+        ) : (
+          <strong>{[item.subject, item.predicate, item.object].filter(Boolean).join(" · ")}</strong>
+        )}
+        {!!item.aliases?.length && (
+          <p className="text-muted-foreground text-xs">
+            {t("主体别名", "Subject aliases")} · {item.aliases.join(" / ")}
+          </p>
+        )}
+        {!!item.object_aliases?.length && (
+          <p className="text-muted-foreground text-xs">
+            {t("关联实体别名", "Related entity aliases")} · {item.object_aliases.join(" / ")}
+          </p>
+        )}
+        {!graph && <ScopeSummary item={item} />}
+        {q.trim() && why(item.reason)}
+        {!graph && (
+          <p className="whitespace-pre-wrap">
+            {item.body}
+            {item.truncated ? "…" : ""}
+          </p>
+        )}
+        {mode === "summary" && (
+          <Button
+            variant="link"
+            size="sm"
+            onClick={() => {
+              reset();
+              pick(item.id);
+            }}
+          >
+            {t("查看依据", "Show evidence")}
+          </Button>
+        )}
+        <div
+          className={
+            graph
+              ? "flex flex-wrap gap-3 text-blue-600 text-sm empty:hidden dark:text-blue-400"
+              : "flex flex-wrap gap-3 text-muted-foreground text-xs"
+          }
+        >
+          {!graph && item.applies && (
+            <span>
+              {t("适用", "Requires")} · {item.applies}
+            </span>
+          )}
+          {!graph && item.expires_at && (
+            <span>
+              {t("过期", "Expires")} · {new Date(item.expires_at).toLocaleString()}
+            </span>
+          )}
+          {item.source_task && (
+            <Link className="underline" href={`/tasks/?project=${project}&id=${item.source_task}&tab=graph`}>
+              {t("来源任务", "Source task")} #{item.source_task}
+              {item.source_node ? ` · ${t("证据节点", "Fact")} #${item.source_node}` : ""}
+            </Link>
+          )}
+          {item.artifact_id && (
+            <a className="underline" href={`/api/v1/projects/${project}/artifacts/${item.artifact_id}`}>
+              {t("成果版本", "Artifact")} #{item.artifact_id}
+            </a>
+          )}
+        </div>
+        {!graph && mode !== "summary" && (
+          <p className="text-muted-foreground text-xs">
+            {t("依据", "Evidence")} · {item.evidence}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2 empty:hidden">
+          {(item.state === "pending" || canManageVerifiedEntry(item)) && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || review !== undefined}
+              onClick={() => void startReview(item)}
+            >
+              {item.state === "pending" ? t("审阅候选", "Review") : t("修订", "Revise")}
+            </Button>
+          )}
+          {(item.status === "active" || item.status === "conflict") && audit.canRunManually && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={audit.busy}
+              onClick={() => {
+                if (graph) reset();
+                void audit.act(item.id);
+                document.getElementById("knowledge-panel")?.scrollIntoView();
+              }}
+            >
+              {t("巡检此条", "Check entry")}
+            </Button>
+          )}
+          {item.state === "pending" && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => decision(item, "reject")}>
+              {t("拒绝", "Reject")}
+            </Button>
+          )}
+          {canManageVerifiedEntry(item) && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => decision(item, "withdraw")}>
+              {t("撤回记忆", "Withdraw")}
+            </Button>
+          )}
+          {item.state !== "pending" && item.state !== "rejected" && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => (uses?.id === item.id ? trace(undefined) : receipts(item))}
+            >
+              {t("使用记录", "Usage")}
+            </Button>
+          )}
+        </div>
+        {uses?.id === item.id && (
+          <div className="space-y-2 border-t pt-2 text-xs">
+            {!uses.rows.length && t("尚无使用记录", "No usage yet")}
+            {!!uses.rows.length && (
+              <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+                <strong>{t("该版本的适用范围", "Scope of this version")}</strong>
+                <ScopeSummary item={item} full />
+                {uses.evidence && (
+                  <p className="whitespace-pre-wrap">
+                    {t("原有证据", "Original evidence")} · {uses.evidence}
+                  </p>
+                )}
+                <p className="text-muted-foreground">
+                  {t(
+                    "记录表示该版本已提供给模型参考，无法据此判断是否采纳。",
+                    "These records show delivery to the model. Adoption is unknown.",
+                  )}
+                </p>
+              </div>
+            )}
+            {uses.rows.map((u) => (
+              <div key={u.id}>
+                {u.exploration_id ? (
+                  <Link className="underline" href={`/tasks/?project=${project}&id=${u.exploration_id}&tab=memory`}>
+                    {t("任务", "Task")} #{u.exploration_id}
+                  </Link>
+                ) : (
+                  `${t("独立对话", "Chat")} #${u.conversation_id}`
+                )}
+                {" · " +
+                  u.role +
+                  " · " +
+                  (u.channel === "context" ? t("自动召回", "Automatic") : t("主动查询", "Search")) +
+                  " · " +
+                  new Date(u.created_at).toLocaleString()}
+                {why(u.reason) ?? t("该记录未保存召回依据", "Recall reason unavailable for this record")}
+              </div>
+            ))}
+            {uses.more && (
+              <Button size="sm" variant="outline" onClick={() => receipts(item, true)}>
+                {t("更多记录", "More uses")}
+              </Button>
+            )}
+          </div>
+        )}
+      </article>
+    );
+  }
+  function editorTitle() {
+    if (review === null) {
+      return details ? t("编辑记忆详情", "Edit memory details") : t("记录记忆", "New memory");
+    }
+    return candidate ? t("审阅候选记忆", "Review candidate") : t("修订记忆", "Revise memory");
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {task ? (
+          <h2 className="mr-auto flex items-center gap-2 font-semibold">
+            <BookOpen className="size-4" />
+            {t("本任务相关记忆", "Memories for this task")}
+          </h2>
+        ) : (
+          <h1 className="mr-auto flex items-center gap-2 font-semibold text-xl">
+            <Network className="size-5 shrink-0" />
+            {consoleCopy[locale].navKnowledge}
+          </h1>
+        )}
+        {graph && (
+          <Button asChild variant="outline" size="sm">
+            <Link href={settingsURL}>
+              <Settings />
+              {t("记忆设置", "Memory settings")}
+            </Link>
+          </Button>
+        )}
+        {!task && <MemoryGuideLink project={project} editing={review !== undefined} />}
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            fail("");
+            refreshRecall();
+            refresh();
+          }}
+        >
+          <RefreshCw />
+          {t("刷新", "Refresh")}
+        </Button>
+        {task && finished && (
+          <Button
+            disabled={busy}
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void run(async () => {
+                const result = await runtimeMutate<{ added: number }>(`${root}/extract`, { task });
+                reset("hybrid", "pending");
+                notice(`${t("新增候选", "New candidates")} · ${result.added}`);
+              })
+            }
+          >
+            {t("从本任务提炼", "Extract from task")}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          disabled={busy || review !== undefined}
+          onClick={() => {
+            notice("");
+            fail("");
+            edit(null);
+          }}
+        >
+          <Plus />
+          {t("记录记忆", "New memory")}
+        </Button>
+      </div>
+      {!graph && (
+        <>
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            {t(
+              "只有已核实且适用的记忆会进入新上下文。冲突项暂停召回，失败反例只作提醒。任务仍需自行取证。",
+              "Only verified, applicable entries reach new contexts. Conflicts pause recall. Counterexamples are cautions. Verify evidence in each task.",
+            )}
+          </p>
+          <div className="flex flex-wrap gap-4">
+            <Link className="underline" href={settingsURL}>
+              {t("记忆设置", "Memory settings")}
+            </Link>
+            <span className="wrap-anywhere self-center text-muted-foreground text-xs">
+              {recallLabel(recall)}
+              {recall.model &&
+                ` · ${recall.model} · ${t("语义索引", "Semantic index")} ${recall.indexed}/${recall.total}`}
+            </span>
+          </div>
+          {auditEnabled && (
+            <KnowledgeAudit
+              audit={audit}
+              inspect={(id) => {
+                reset("hybrid", "all");
+                pick(id);
+              }}
+            />
+          )}
+        </>
+      )}
+      {alignment && (
+        <AlignmentDialog
+          result={alignment}
+          back={() => setAlignment(undefined)}
+          save={() => {
+            setAlignment(undefined);
+            saveMemory(alignment.form, true);
+          }}
+        />
+      )}
+      {review === undefined && error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+      {note && <p role="status">{note}</p>}
+      <Dialog
+        open={review !== undefined}
+        onOpenChange={(open) => {
+          if (!open && !busy) cancelReview();
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl" aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>{editorTitle()}</DialogTitle>
+          </DialogHeader>
+          {error && (
+            <p role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+          {review === null && (
+            <div hidden={!!details}>
+              <MemoryAgent
+                root={root}
+                busy={busy}
+                onCancel={() => edit(undefined)}
+                onEdit={setDetails}
+                onSave={saveMemory}
+              />
+            </div>
+          )}
+          {candidate && !draft && (
+            <div className="space-y-3 rounded-xl border bg-muted/20 p-4">
+              {prefillError ? (
+                <p role="alert" className="text-destructive">
+                  {prefillError}
+                </p>
+              ) : (
+                <p role="status" className="flex items-center gap-2">
+                  <LoaderCircle className="size-4 animate-spin" />
+                  {t(
+                    "记忆管理助手正在根据候选和证据填写表单…",
+                    "The memory agent is preparing the form from the candidate and evidence…",
+                  )}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {prefillError && (
+                  <Button size="sm" onClick={() => void startReview(candidate)}>
+                    {t("重试", "Retry")}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    prefill.current?.abort();
+                    setDetails(candidate);
+                  }}
+                >
+                  {t("手动填写", "Enter manually")}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={cancelReview}>
+                  {t("取消", "Cancel")}
+                </Button>
+              </div>
+            </div>
+          )}
+          {draft && (
+            <form key={review?.id ?? 0} className="grid min-w-0 gap-3 sm:grid-cols-2" onSubmit={save}>
+              {candidate && (
+                <div className="space-y-1 sm:col-span-2">
+                  <strong>
+                    {draft === candidate
+                      ? t("手动审阅候选", "Manual review")
+                      : t("记忆管理助手已预填，请核对后保存", "Prefilled by the memory agent. Review before saving.")}
+                  </strong>
+                  <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground text-xs">
+                    {t("原始候选", "Original candidate")} #{candidate.id} · {candidate.body}
+                  </p>
+                </div>
+              )}
+              <p className="text-muted-foreground text-xs sm:col-span-2">
+                {t(
+                  "请先脱敏。保存即确认内容可供本领域使用。相同实体、关系和条件有不同结论时，先撤回错误项或修订。",
+                  "Remove sensitive details. Saving verifies this entry for domain use. Resolve competing claims by correction or withdrawal.",
+                )}
+              </p>
+              <label>
+                {t("类别", "Category")}
+                <select
+                  className={`${selectClass} block w-full`}
+                  name="category"
+                  defaultValue={draft.category ?? "fact"}
+                >
+                  {options(categories)}
+                </select>
+              </label>
+              <label htmlFor="knowledge-kind">
+                {t("实体类型", "Entity type")}
+                <Input id="knowledge-kind" name="kind" maxLength={32} defaultValue={draft.kind ?? "concept"} />
+              </label>
+              <label htmlFor="knowledge-subject">
+                {t("主体实体", "Subject")}
+                <Input
+                  required
+                  id="knowledge-subject"
+                  name="subject"
+                  maxLength={96}
+                  defaultValue={draft.subject ?? ""}
+                  placeholder={t("例如 报表服务", "e.g. Reports API")}
+                />
+              </label>
+              <label htmlFor="knowledge-predicate">
+                {t("属性或关系", "Property or relation")}
+                <Input
+                  required
+                  id="knowledge-predicate"
+                  name="predicate"
+                  maxLength={96}
+                  defaultValue={draft.predicate ?? ""}
+                  placeholder={t("例如 默认格式、依赖", "e.g. format, depends on")}
+                />
+              </label>
+              <label htmlFor="knowledge-object">
+                {t("关联实体（可选）", "Related entity (optional)")}
+                <Input id="knowledge-object" name="object" maxLength={96} defaultValue={draft.object ?? ""} />
+              </label>
+              <label htmlFor="knowledge-object_kind">
+                {t("关联类型", "Related entity type")}
+                <Input
+                  id="knowledge-object_kind"
+                  name="object_kind"
+                  maxLength={32}
+                  defaultValue={draft.object_kind ?? "concept"}
+                />
+              </label>
+              <label htmlFor="knowledge-aliases">
+                {t("主体别名", "Subject aliases")}
+                <Input
+                  id="knowledge-aliases"
+                  name="aliases"
+                  defaultValue={draft.aliases?.join(", ")}
+                  placeholder={t("例如 营收统计、Sales Report", "e.g. Sales Report, Sales Summary")}
+                />
+              </label>
+              <label htmlFor="knowledge-object-aliases">
+                {t("关联实体别名", "Related entity aliases")}
+                <Input
+                  id="knowledge-object-aliases"
+                  name="object_aliases"
+                  defaultValue={draft.object_aliases?.join(", ")}
+                />
+              </label>
+              <p className="text-muted-foreground text-xs sm:col-span-2">
+                {t(
+                  "用逗号分隔，每个实体最多 12 个别名。请核对含义，别名会用于本领域同一实体的其他适用记忆。",
+                  "Separate up to 12 aliases per entity with commas. Check their meaning. Aliases apply to other eligible memories of the same entity in this domain.",
+                )}
+              </p>
+              <label htmlFor="knowledge-body" className="sm:col-span-2">
+                {t("结论", "Statement")}
+                <Textarea required id="knowledge-body" name="body" maxLength={1600} defaultValue={draft.body} />
+              </label>
+              <label htmlFor="knowledge-evidence" className="sm:col-span-2">
+                {t("证据或确认依据", "Evidence or confirmation")}
+                <Textarea
+                  required
+                  id="knowledge-evidence"
+                  name="evidence"
+                  maxLength={800}
+                  defaultValue={draft.evidence}
+                />
+              </label>
+              <ScopeFields scope={draft.scope} />
+              <label htmlFor="knowledge-applies">
+                {t("适用关键词（留空不限）", "Required keyword (optional)")}
+                <Input id="knowledge-applies" name="applies" maxLength={96} defaultValue={draft.applies} />
+              </label>
+              <label htmlFor="knowledge-starts_at">
+                {t("生效时间（本地）", "Starts (local)")}
+                <Input
+                  type="datetime-local"
+                  id="knowledge-starts_at"
+                  name="starts_at"
+                  defaultValue={localTime(draft.starts_at)}
+                />
+              </label>
+              <label htmlFor="knowledge-expires_at">
+                {t("过期时间（本地）", "Expires (local)")}
+                <Input
+                  type="datetime-local"
+                  id="knowledge-expires_at"
+                  name="expires_at"
+                  defaultValue={localTime(draft.expires_at)}
+                />
+              </label>
+              {!review && (
+                <label htmlFor="knowledge-artifact_id">
+                  {t("成果版本 ID（可选）", "Artifact ID (optional)")}
+                  <Input id="knowledge-artifact_id" name="artifact_id" type="number" min="1" />
+                </label>
+              )}
+              <div className="flex flex-wrap justify-end gap-2 sm:col-span-2">
+                <Button
+                  type="button"
+                  disabled={busy}
+                  variant="outline"
+                  onClick={() => (review ? cancelReview() : setDetails(undefined))}
+                >
+                  {review ? t("取消", "Cancel") : t("返回对话", "Back to chat")}
+                </Button>
+                <Button disabled={busy} type="submit">
+                  {t("确认并保存", "Verify and save")}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-44 flex-1">
+          <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+          <Input
+            className="h-9 pl-9"
+            type="search"
+            aria-label={t("搜索记忆", "Search memory")}
+            placeholder={t("搜索实体、关系或结论", "Find entity, relation or statement")}
+            value={q}
+            onChange={(e) => {
+              search(e.target.value);
+              pick(undefined);
+              refresh();
+            }}
+          />
+        </div>
+        {!graph && (
+          <select
+            aria-label={t("检索方式", "Search mode")}
+            className={selectClass}
+            value={mode}
+            onChange={(e) => switchMode(e.target.value)}
+          >
+            {options(modes)}
+          </select>
+        )}
+        <select
+          aria-label={t("记忆状态", "Memory status")}
+          className={selectClass}
+          value={status}
+          title={
+            graph
+              ? t(
+                  "知识图仅展示有效记忆，选择其他状态将切换到列表",
+                  "The graph shows active memories. Other statuses open the list.",
+                )
+              : undefined
+          }
+          onChange={(e) => reset("hybrid", e.target.value)}
+        >
+          {options(states)}
+        </select>
+        <div className="flex rounded-lg border p-0.5">
+          <Button
+            size="sm"
+            variant={graph ? "ghost" : "default"}
+            aria-pressed={!graph}
+            aria-label={graph ? t("返回列表", "Back to list") : t("列表", "List")}
+            onClick={() => switchMode("hybrid")}
+          >
+            <List />
+            {t("列表", "List")}
+          </Button>
+          <Button
+            size="sm"
+            variant={graph ? "default" : "ghost"}
+            aria-pressed={graph}
+            onClick={() => switchMode("graph")}
+          >
+            <Network />
+            {t("知识图", "Graph")}
+          </Button>
+        </div>
+      </div>
+      {graph && entity && (
+        <Button size="sm" variant="secondary" className="max-w-full" onClick={() => switchMode("graph")}>
+          <span className="truncate">{entity.label}</span>
+          <X />
+          {t("清除聚焦", "Clear focus")}
+        </Button>
+      )}
+      {!graph && (exact || isLiveView) && (
+        <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
+          {exact ? `#${exact}` : t(...modes[mode])}
+          <Button size="sm" variant="ghost" onClick={() => reset()}>
+            {t("返回列表", "Back to list")}
+          </Button>
+        </div>
+      )}
+      {result?.key !== query && !error && <p role="status">{t("加载中…", "Loading…")}</p>}
+      {result?.key === query && items.length === 0 && (
+        <p className="text-muted-foreground">
+          {mode === "vector" && !q.trim()
+            ? t("输入关键词，按本地字符向量相似度检索。", "Type a query to search by local character similarity.")
+            : t("暂无匹配的记忆", "No matching memories")}
+        </p>
+      )}
+      {graph && items.length > 0 ? (
+        <KnowledgeGraph
+          key={query}
+          items={items}
+          expanded={expanded}
+          expand={expand}
+          onExplore={(next) => {
+            reset("graph");
+            focus(next);
+          }}
+        >
+          {renderEntry}
+        </KnowledgeGraph>
+      ) : (
+        items.map(renderEntry)
+      )}
+      <div className="flex gap-2">
+        {pages.length > 0 && (
+          <Button variant="outline" onClick={() => page(pages.slice(0, -1))}>
+            {t("上一页", "Previous page")}
+          </Button>
+        )}
+        {items.length === (mode === "summary" ? 10 : 40) && (
+          <Button variant="outline" onClick={() => page([...pages, items[items.length - 1].id])}>
+            {t("下一页", "Next page")}
+          </Button>
+        )}
+      </div>
+    </>
+  );
+}

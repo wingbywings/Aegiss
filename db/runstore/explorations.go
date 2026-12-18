@@ -1,0 +1,924 @@
+package runstore
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	MaxExplorationWorkers = 16
+	NodeKindBegin         = "begin"
+	NodeKindGoal          = "goal"
+	NodeKindIntent        = "intent"
+	NodeKindFact          = "fact"
+	NodeKindHint          = "hint"
+	NodeKindDigest        = "digest"
+
+	StateIntentOpen      = "open"
+	StateIntentRunning   = "running"
+	StateIntentPaused    = "paused"
+	StateIntentDone      = "done"
+	StateIntentBlocked   = "blocked"
+	StateIntentExhausted = "exhausted"
+	StateIntentStopped   = "stopped"
+	StateIntentDeleted   = "deleted"
+
+	StateGoalOpen      = "open"
+	StateGoalMet       = "met"
+	StateGoalAbandoned = "abandoned"
+
+	StateFactConfirmed = "confirmed"
+	StateFactDismissed = "dismissed"
+	StateFactOrigin    = "origin"
+
+	StateDigestActive     = "active"
+	StateDigestSuperseded = "superseded"
+
+	RelSpawns      = "spawns"
+	RelDerivedFrom = "derived_from"
+	RelYields      = "yields"
+	RelProves      = "proves"
+	RelCovers      = "covers"
+)
+
+var (
+	ErrExplorationNotFound = errors.New("exploration not found")
+	ErrIntentStateConflict = errors.New("intent state changed concurrently")
+)
+
+func utf8Clean(s string) string {
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
+}
+
+func jsonbClean(b []byte) []byte {
+	if len(b) == 0 {
+		return []byte("{}")
+	}
+	if !bytes.Contains(b, []byte(`\u0000`)) {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	bs := 0
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\\' && bs%2 == 0 && i+5 < len(b) &&
+			b[i+1] == 'u' && b[i+2] == '0' && b[i+3] == '0' && b[i+4] == '0' && b[i+5] == '0' {
+			i += 5
+			bs = 0
+			continue
+		}
+		if b[i] == '\\' {
+			bs++
+		} else {
+			bs = 0
+		}
+		out = append(out, b[i])
+	}
+	return out
+}
+
+func randomHexID(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+type Exploration struct {
+	Goals            int `json:"goals"`
+	Met              int `json:"met"`
+	Running          int `json:"running"`
+	BlockedIntents   int `json:"blocked_intents"`
+	ExhaustedIntents int `json:"exhausted_intents"`
+	Blocked          int `json:"blocked"` // Combined count for older clients.
+
+	ID           int64     `json:"id"`
+	ProjectID    int64     `json:"project_id"`
+	TaskID       *int64    `json:"task_id,omitempty"`
+	Description  string    `json:"description"`
+	Goal         string    `json:"goal"`
+	Status       string    `json:"status"`
+	RoundNo      int64     `json:"round_no"`
+	Summary      string    `json:"summary,omitempty"`
+	MaxWorkers   int       `json:"max_workers"`
+	DeadlineUnix int64     `json:"deadline_unix"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type ExplorationNode struct {
+	ID             int64           `json:"id"`
+	ExplorationID  int64           `json:"exploration_id"`
+	Kind           string          `json:"kind"`
+	Payload        json.RawMessage `json:"payload"`
+	Priority       int             `json:"priority"`
+	State          string          `json:"state"`
+	Origin         string          `json:"origin,omitempty"`
+	Owner          string          `json:"owner,omitempty"`
+	BlockedReason  string          `json:"blocked_reason,omitempty"`
+	DeleteReason   string          `json:"delete_reason,omitempty"`
+	ColdSinceRound *int64          `json:"cold_since_round,omitempty"`
+	ContentVersion int             `json:"content_version"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+	CompletedAt    *time.Time      `json:"completed_at,omitempty"`
+}
+
+type ExplorationEdge struct {
+	ExplorationID int64     `json:"exploration_id"`
+	SrcID         int64     `json:"src_id"`
+	DstID         int64     `json:"dst_id"`
+	Rel           string    `json:"rel"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type TaskConstraint struct {
+	ID            int64     `json:"id"`
+	ExplorationID int64     `json:"exploration_id"`
+	Mode          string    `json:"mode"` // allow | deny
+	Rule          string    `json:"rule"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type Activity struct {
+	ID               int64     `json:"id"`
+	ExplorationID    int64     `json:"exploration_id,omitempty"`
+	ConversationID   int64     `json:"conversation_id,omitempty"`
+	NodeID           *int64    `json:"node_id,omitempty"`
+	Worker           string    `json:"worker,omitempty"`
+	Kind             string    `json:"kind,omitempty"`
+	Tool             string    `json:"tool,omitempty"`
+	ToolUseID        string    `json:"tool_use_id,omitempty"`
+	IsError          bool      `json:"is_error"`
+	Summary          string    `json:"summary,omitempty"`
+	Detail           string    `json:"detail,omitempty"`
+	InputTokens      *int      `json:"input_tokens,omitempty"`
+	OutputTokens     *int      `json:"output_tokens,omitempty"`
+	CacheReadTokens  *int      `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens *int      `json:"cache_write_tokens,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+type StampOp struct {
+	ID    int64
+	Set   bool
+	Round int64
+}
+
+const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, created_at, updated_at`
+const progressCols = `, (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='goal'),
+    (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='goal' AND state='met'),
+    (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='intent' AND state='running'),
+    (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='intent' AND state='blocked'),
+    (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND kind='intent' AND state='exhausted')`
+const nodeCols = `id, exploration_id, kind, payload, priority, state, origin, owner, blocked_reason, delete_reason, cold_since_round, content_version, created_at, updated_at, completed_at`
+
+func scanExploration(sc aegissScanner) (*Exploration, error) {
+	var e Exploration
+	if err := sc.Scan(&e.ID, &e.ProjectID, &e.TaskID, &e.Description, &e.Goal, &e.Status, &e.RoundNo,
+		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.CreatedAt, &e.UpdatedAt,
+		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents); err != nil {
+		return nil, err
+	}
+	e.Blocked = e.BlockedIntents + e.ExhaustedIntents
+	return &e, nil
+}
+
+func scanExpNode(sc aegissScanner) (*ExplorationNode, error) {
+	var n ExplorationNode
+	if err := sc.Scan(&n.ID, &n.ExplorationID, &n.Kind, &n.Payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.ColdSinceRound, &n.ContentVersion, &n.CreatedAt, &n.UpdatedAt, &n.CompletedAt); err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+func (s *AegissStore) CreateExploration(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64) (*Exploration, error) {
+	return s.CreateExplorationWithFiles(ctx, projectID, taskID, description, goal, maxWorkers, deadlineUnix, false, nil)
+}
+
+// CreateExplorationWithFiles keeps the new task invisible to schedulers until
+// its files and the corresponding activity are ready.
+func (s *AegissStore) CreateExplorationWithFiles(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch) (*Exploration, error) {
+	if maxWorkers <= 0 {
+		maxWorkers = 3
+	}
+	if maxWorkers > MaxExplorationWorkers {
+		maxWorkers = MaxExplorationWorkers
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	status := "open"
+	if paused {
+		status = "paused"
+	}
+	exp, err := scanExploration(tx.QueryRowContext(ctx, `
+		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING `+expCols+`,0,0,0,0,0`,
+		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, status))
+	if err != nil {
+		return nil, err
+	}
+	rootPayload, _ := json.Marshal(map[string]any{"summary": utf8Clean(goal)})
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO public.exploration_nodes(exploration_id, kind, payload, state, origin)
+		VALUES ($1, 'fact', $2::jsonb, 'origin', 'system')
+	`, exp.ID, string(jsonbClean(rootPayload))); err != nil {
+		return nil, err
+	}
+	if batch != nil {
+		if err := batch.install(ctx, tx, exp.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return exp, nil
+}
+
+func (s *AegissStore) GetExploration(ctx context.Context, id int64) (*Exploration, error) {
+	e, err := scanExploration(s.pool.QueryRowContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE id=$1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return e, err
+}
+
+func (s *AegissStore) ListExplorations(ctx context.Context, projectID int64) ([]*Exploration, error) {
+	rows, err := s.pool.QueryContext(ctx, `
+		SELECT `+expCols+progressCols+` FROM public.explorations
+		WHERE ($1::bigint = 0 OR project_id = $1)
+		ORDER BY id DESC LIMIT 200
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Exploration{}
+	for rows.Next() {
+		e, err := scanExploration(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status, summary string) error {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Serialize completion with new goals. The proof query must see any goal
+	// committed while this transaction was waiting for the parent row.
+	var previous string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM public.explorations WHERE id=$1 FOR UPDATE`, id).Scan(&previous); err != nil {
+		return err
+	}
+	if previous != "open" && !(previous == "paused" && (status == "open" || status == "cancelled")) || previous == status {
+		return ErrAegissStale
+	}
+	if status == "achieved" {
+		graph, err := evidenceTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !graph.Complete() {
+			return errors.New("not all goals have verified evidence")
+		}
+		delivery, err := graph.checkReports(ctx, tx, id, 0, nil)
+		if err != nil {
+			return err
+		}
+		if delivery != nil {
+			err = logReport(ctx, tx, id, 0, "report_index", *delivery)
+		} else {
+			err = indexDelivery(ctx, tx, id, summary)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE public.explorations
+        SET status=$2, summary=CASE WHEN $3='' THEN summary ELSE $3 END, updated_at=now()
+        WHERE id=$1`, id, status, utf8Clean(summary)); err != nil {
+		return err
+	}
+	if status == "achieved" || status == "failed" || status == "cancelled" {
+		if _, err = extractKnowledge(ctx, tx, 0, id, true); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *AegissStore) ResizeExploration(ctx context.Context, id int64, workers int) error {
+	if workers < 1 || workers > MaxExplorationWorkers {
+		return errors.New("invalid worker limit")
+	}
+	result, err := s.pool.ExecContext(ctx, `UPDATE public.explorations SET max_workers=$2,updated_at=now()
+        WHERE id=$1 AND status IN ('open','paused')`, id, workers)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return ErrAegissStale
+	}
+	return nil
+}
+
+// ExplorationGraph returns a store handle scoped to one exploration.
+func (s *AegissStore) ExplorationGraph(expID int64) *ExplorationStore {
+	return &ExplorationStore{store: s, expID: expID}
+}
+
+type ExplorationStore struct {
+	store *AegissStore
+	expID int64
+}
+
+func (es *ExplorationStore) ID() int64 { return es.expID }
+
+func (es *ExplorationStore) Root(ctx context.Context) (description, goal string, err error) {
+	err = es.store.pool.QueryRowContext(ctx, `SELECT description, goal FROM public.explorations WHERE id=$1`, es.expID).Scan(&description, &goal)
+	return description, goal, err
+}
+
+func (es *ExplorationStore) OriginFactID(ctx context.Context) (int64, error) {
+	var id int64
+	err := es.store.pool.QueryRowContext(ctx, `SELECT id FROM public.exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, es.expID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+func (es *ExplorationStore) AddNode(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string) (int64, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	if kind == NodeKindIntent && (payload["review_of"] != nil || payload["review_goal_id"] != nil) {
+		return es.addReview(ctx, raw, priority, origin)
+	}
+	var id int64
+	err = es.store.pool.QueryRowContext(ctx, `
+		INSERT INTO public.exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+		SELECT id, $2, $3::jsonb, $4, $5, $6 FROM
+        (SELECT id FROM public.explorations WHERE id=$1 AND ($2 NOT IN ('goal','intent') OR
+           (status='open' AND (deadline_unix=0 OR deadline_unix>extract(epoch FROM now())))) FOR UPDATE) AS active
+        RETURNING id
+	`, es.expID, kind, string(jsonbClean(raw)), priority, state, utf8Clean(origin)).Scan(&id)
+	return id, err
+}
+
+func (es *ExplorationStore) Link(ctx context.Context, srcID, dstID int64, rel string) error {
+	if srcID <= 0 || dstID <= 0 || srcID == dstID {
+		return nil
+	}
+	_, err := es.store.pool.ExecContext(ctx, `
+		INSERT INTO public.exploration_edges(exploration_id, src_id, rel, dst_id)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING
+	`, es.expID, srcID, rel, dstID)
+	return err
+}
+
+func (es *ExplorationStore) ListNodes(ctx context.Context) ([]*ExplorationNode, error) {
+	return explorationNodes(ctx, es.store.pool, es.expID)
+}
+
+func explorationNodes(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]*ExplorationNode, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT `+nodeCols+` FROM public.exploration_nodes
+		WHERE exploration_id=$1 ORDER BY id ASC
+	`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*ExplorationNode{}
+	for rows.Next() {
+		n, err := scanExpNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) GetNode(ctx context.Context, id int64) (*ExplorationNode, error) {
+	n, err := scanExpNode(es.store.pool.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM public.exploration_nodes WHERE exploration_id=$1 AND id=$2`, es.expID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return n, err
+}
+
+func (es *ExplorationStore) ListEdges(ctx context.Context) ([]ExplorationEdge, error) {
+	return explorationEdges(ctx, es.store.pool, es.expID)
+}
+
+func explorationEdges(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]ExplorationEdge, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT exploration_id, src_id, dst_id, rel, created_at FROM public.exploration_edges
+		WHERE exploration_id=$1 ORDER BY src_id, rel, dst_id
+	`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ExplorationEdge{}
+	for rows.Next() {
+		var e ExplorationEdge
+		if err := rows.Scan(&e.ExplorationID, &e.SrcID, &e.DstID, &e.Rel, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) UpdateGoalState(ctx context.Context, goalID int64, state, summary string) error {
+	var curRaw []byte
+	if err := es.store.pool.QueryRowContext(ctx, `SELECT payload FROM public.exploration_nodes WHERE exploration_id=$1 AND id=$2 AND kind='goal'`, es.expID, goalID).Scan(&curRaw); err != nil {
+		return err
+	}
+	m := map[string]any{}
+	_ = json.Unmarshal(curRaw, &m)
+	if summary != "" {
+		m["resolution"] = utf8Clean(summary)
+	}
+	nextRaw, _ := json.Marshal(m)
+	_, err := es.store.pool.ExecContext(ctx, `
+		UPDATE public.exploration_nodes
+		SET state=$3, payload=$4::jsonb, content_version=content_version+1, updated_at=now(),
+			completed_at=CASE WHEN $3 IN ('met','abandoned') THEN now() ELSE NULL END
+		WHERE exploration_id=$1 AND id=$2 AND kind='goal'
+	`, es.expID, goalID, state, string(jsonbClean(nextRaw)))
+	return err
+}
+
+// ClaimNextIntent atomically claims the highest-priority open intent.
+func (es *ExplorationStore) ClaimNextIntent(ctx context.Context, owner string) (*ExplorationNode, error) {
+	tx, err := es.store.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var n ExplorationNode
+	err = tx.QueryRowContext(ctx, `
+		UPDATE public.exploration_nodes
+		SET state='running', owner=$2, updated_at=now()
+		WHERE id = (
+			SELECT id FROM public.exploration_nodes
+			WHERE exploration_id=$1 AND kind='intent' AND state='open'
+            AND EXISTS (SELECT 1 FROM public.explorations WHERE id=$1 AND status='open'
+              AND (deadline_unix=0 OR deadline_unix>extract(epoch FROM now())) FOR SHARE)
+			ORDER BY priority DESC, id ASC
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		RETURNING `+nodeCols, es.expID, owner).Scan(
+		&n.ID, &n.ExplorationID, &n.Kind, &n.Payload, &n.Priority, &n.State,
+		&n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason,
+		&n.ColdSinceRound, &n.ContentVersion, &n.CreatedAt, &n.UpdatedAt, &n.CompletedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &n, tx.Commit()
+}
+
+func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, fromStates []string, toState, reason string) error {
+	var res sql.Result
+	var err error
+	if len(fromStates) > 0 {
+		res, err = es.store.pool.ExecContext(ctx, `
+			UPDATE public.exploration_nodes
+			SET state=$3,
+				blocked_reason=CASE WHEN $3 IN ('blocked','exhausted','stopped','deleted','paused') THEN $4 ELSE '' END,
+				delete_reason=CASE WHEN $3='deleted' THEN $4 ELSE delete_reason END,
+				content_version=content_version+1,
+				updated_at=now(),
+				completed_at=CASE WHEN $3 IN ('done','blocked','exhausted','stopped','deleted') THEN now() ELSE NULL END
+			WHERE exploration_id=$1 AND id=$2 AND kind='intent' AND state = ANY($5)
+            AND ($3<>'open' OR state='running' OR EXISTS(SELECT 1 FROM public.explorations WHERE id=$1 AND status='open'))
+		`, es.expID, intentID, toState, utf8Clean(reason), fromStates)
+	} else {
+		res, err = es.store.pool.ExecContext(ctx, `
+			UPDATE public.exploration_nodes
+			SET state=$3,
+				blocked_reason=CASE WHEN $3 IN ('blocked','exhausted','stopped','deleted','paused') THEN $4 ELSE '' END,
+				delete_reason=CASE WHEN $3='deleted' THEN $4 ELSE delete_reason END,
+				content_version=content_version+1,
+				updated_at=now(),
+				completed_at=CASE WHEN $3 IN ('done','blocked','exhausted','stopped','deleted') THEN now() ELSE NULL END
+			WHERE exploration_id=$1 AND id=$2 AND kind='intent'
+		`, es.expID, intentID, toState, utf8Clean(reason))
+	}
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 && len(fromStates) > 0 {
+		return ErrIntentStateConflict
+	}
+	return nil
+}
+
+func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, error) {
+	res, err := es.store.pool.ExecContext(ctx, `
+		UPDATE public.exploration_nodes SET state='open', owner='', completed_at=NULL, blocked_reason='', updated_at=now()
+		WHERE exploration_id=$1 AND kind='intent' AND state='running'
+	`, es.expID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func (es *ExplorationStore) BumpRound(ctx context.Context) (int64, error) {
+	var r int64
+	err := es.store.pool.QueryRowContext(ctx, `UPDATE public.explorations SET round_no = round_no + 1, updated_at=now() WHERE id=$1 RETURNING round_no`, es.expID).Scan(&r)
+	return r, err
+}
+
+func (es *ExplorationStore) ColdStamps(ctx context.Context) (map[int64]*int64, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT id, cold_since_round FROM public.exploration_nodes WHERE exploration_id=$1 AND kind IN ('intent','fact')`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]*int64{}
+	for rows.Next() {
+		var id int64
+		var cs *int64
+		if err := rows.Scan(&id, &cs); err != nil {
+			return nil, err
+		}
+		out[id] = cs
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) ApplyStampOps(ctx context.Context, ops []StampOp) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	tx, err := es.store.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, o := range ops {
+		if o.Set {
+			if _, err := tx.ExecContext(ctx, `UPDATE public.exploration_nodes SET cold_since_round=$1 WHERE id=$2 AND exploration_id=$3`, o.Round, o.ID, es.expID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE public.exploration_nodes SET cold_since_round=NULL WHERE id=$1 AND exploration_id=$2`, o.ID, es.expID); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (es *ExplorationStore) ContentVersions(ctx context.Context) (map[int64]int, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT id, content_version FROM public.exploration_nodes WHERE exploration_id=$1`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		var v int
+		if err := rows.Scan(&id, &v); err != nil {
+			return nil, err
+		}
+		out[id] = v
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) ActiveDigests(ctx context.Context) ([]*ExplorationNode, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT `+nodeCols+` FROM public.exploration_nodes WHERE exploration_id=$1 AND kind='digest' AND state='active' ORDER BY id`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*ExplorationNode{}
+	for rows.Next() {
+		n, err := scanExpNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) CoveredMembers(ctx context.Context) (map[int64]int64, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `
+		SELECT e.dst_id, e.src_id FROM public.exploration_edges e
+		JOIN public.exploration_nodes d ON d.id=e.src_id AND d.exploration_id=e.exploration_id
+		WHERE e.exploration_id=$1 AND e.rel='covers' AND d.kind='digest' AND d.state='active'
+		ORDER BY e.src_id
+	`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var m, d int64
+		if err := rows.Scan(&m, &d); err != nil {
+			return nil, err
+		}
+		if _, seen := out[m]; !seen {
+			out[m] = d
+		}
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) AddDigest(ctx context.Context, payload map[string]any, memberIDs []int64) (int64, error) {
+	raw, _ := json.Marshal(payload)
+	tx, err := es.store.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO public.exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+		VALUES ($1, 'digest', $2::jsonb, 0, 'active', 'compactor') RETURNING id
+	`, es.expID, string(jsonbClean(raw))).Scan(&id); err != nil {
+		return 0, err
+	}
+	for _, m := range memberIDs {
+		if m == id {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO public.exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,'covers',$3)
+			ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING
+		`, es.expID, id, m); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
+}
+
+func (es *ExplorationStore) SupersedeDigests(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := es.store.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM public.exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel='covers'`, es.expID, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE public.exploration_nodes SET state='superseded', updated_at=now() WHERE exploration_id=$1 AND id=$2 AND kind='digest'`, es.expID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (es *ExplorationStore) DigestMembers(ctx context.Context, digestID int64) ([]int64, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT dst_id FROM public.exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel='covers'`, es.expID, digestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids, rows.Err()
+}
+
+func (es *ExplorationStore) ListConstraints(ctx context.Context) ([]TaskConstraint, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT id, exploration_id, mode, rule, created_at FROM public.task_constraints WHERE exploration_id=$1 ORDER BY id ASC`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TaskConstraint{}
+	for rows.Next() {
+		var c TaskConstraint
+		if err := rows.Scan(&c.ID, &c.ExplorationID, &c.Mode, &c.Rule, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) AddConstraint(ctx context.Context, mode, rule string) (int64, error) {
+	var id int64
+	err := es.store.pool.QueryRowContext(ctx, `
+		INSERT INTO public.task_constraints(exploration_id, mode, rule)
+		VALUES ($1, $2, $3) RETURNING id
+	`, es.expID, mode, utf8Clean(rule)).Scan(&id)
+	return id, err
+}
+
+func (es *ExplorationStore) AppendActivity(ctx context.Context, a *Activity) error {
+	return es.store.pool.QueryRowContext(ctx, `
+		INSERT INTO public.task_activities(
+			exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
+			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		RETURNING id, created_at
+	`, es.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID),
+		a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
+		a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens).Scan(&a.ID, &a.CreatedAt)
+}
+
+func (es *ExplorationStore) ListActivities(ctx context.Context, afterID int64, limit int) ([]Activity, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := es.store.pool.QueryContext(ctx, `
+		SELECT id, exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
+			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+		FROM public.task_activities
+		WHERE exploration_id=$1 AND id > $2
+		ORDER BY id ASC LIMIT $3
+	`, es.expID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(
+			&a.ID, &a.ExplorationID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) ListIntentActivities(ctx context.Context, intentID int64, limit int) ([]Activity, error) {
+	return es.IntentActivityPage(ctx, intentID, 0, limit)
+}
+
+// Select the tail first, then replay in chronological order. The exclusive
+// cursor stays stable even as the worker appends more activities.
+func (es *ExplorationStore) IntentActivityPage(ctx context.Context, intentID, before int64, limit int) ([]Activity, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	rows, err := es.store.pool.QueryContext(ctx, `
+		SELECT * FROM (
+			SELECT id, exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
+				summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+			FROM public.task_activities
+			WHERE exploration_id=$1 AND intent_id=$2 AND kind NOT IN ('model','usage')
+			  AND ($4::bigint=0 OR id<$4)
+			ORDER BY id DESC LIMIT $3
+		) recent ORDER BY id
+	`, es.expID, intentID, limit, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(
+			&a.ID, &a.ExplorationID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Keep output and counts independent of which trace page was fetched.
+type IntentSummary struct {
+	Count                     int
+	Latest, Output, LastError string
+}
+
+func (es *ExplorationStore) IntentSummary(ctx context.Context, intent int64) (IntentSummary, error) {
+	var a IntentSummary
+	err := es.store.pool.QueryRowContext(ctx, `WITH steps AS (
+ SELECT id,kind,summary,detail,is_error FROM public.task_activities
+ WHERE exploration_id=$1 AND intent_id=$2 AND kind NOT IN ('usage','model'))
+ SELECT count(*),
+ coalesce((SELECT summary FROM steps ORDER BY id DESC LIMIT 1),''),
+ coalesce((SELECT coalesce(nullif(detail,''),summary) FROM steps WHERE kind IN ('result','text') ORDER BY id DESC LIMIT 1),''),
+ coalesce((SELECT summary FROM steps WHERE is_error ORDER BY id DESC LIMIT 1),'')
+ FROM steps`, es.expID, intent).Scan(&a.Count, &a.Latest, &a.Output, &a.LastError)
+	return a, err
+}
+
+func (es *ExplorationStore) SearchActivities(ctx context.Context, query string, excludeNodeID int64, limit int) ([]Activity, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	q := "%" + strings.TrimSpace(query) + "%"
+	rows, err := es.store.pool.QueryContext(ctx, `
+		SELECT id, exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
+			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+		FROM public.task_activities
+		WHERE exploration_id=$1 AND kind <> 'model'
+		  AND intent_id IS NOT NULL AND intent_id <> $2
+		  AND (summary ILIKE $3 OR detail ILIKE $3 OR tool ILIKE $3)
+		ORDER BY id DESC LIMIT $4
+	`, es.expID, excludeNodeID, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(
+			&a.ID, &a.ExplorationID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) RequeueBlockedIntents(ctx context.Context) (int64, error) {
+	res, err := es.store.pool.ExecContext(ctx, `
+		UPDATE public.exploration_nodes
+		SET state='open', owner='', blocked_reason='', completed_at=NULL, content_version=content_version+1, updated_at=now()
+		WHERE exploration_id=$1 AND kind='intent' AND state='blocked'
+        AND EXISTS (SELECT 1 FROM public.explorations WHERE id=$1 AND status='open')
+	`, es.expID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// ApprovalStates resolves historical activity cards against current decisions.
+func (es *ExplorationStore) ApprovalStates(ctx context.Context) (map[int64]string, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT id,status FROM public.approval_requests WHERE exploration_id=$1`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	states := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var status string
+		if err := rows.Scan(&id, &status); err != nil {
+			return nil, err
+		}
+		states[id] = status
+	}
+	return states, rows.Err()
+}

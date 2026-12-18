@@ -1,0 +1,161 @@
+# Aegiss
+
+[English](README_EN.md) · [版本说明](CHANGELOG.md) · [文档索引](docs/README.md) · [部署手册](docs/Aegiss/15-Deployment.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
+
+Aegiss 是个人自托管的 ReAct 任务工作台。按领域管理任务，在会话中跟踪 Planner 和 Worker 的工作，核对目标、证据和交付文件。前端静态导出并内嵌于单个可执行文件，默认以最小权限与加密存储设计运行。
+
+## 核心能力
+
+- **ReAct 任务与多轮协作**：在任务会话中跟踪 Planner 与并发 Worker 的工作进度、DAG 拓扑、旁路问答（`/btw`）以及证据核验；在「独立对话」使用内置 `@auto` 或在「系统 → 领域管理 → [领域 Agent](docs/Aegiss/11-WebUI.md#独立对话与技术专家)」创建的自定义 Agent 协作。
+- **领域资料、成果库与知识图谱**：按领域隔离资料、任务附件与交付成果（支持发布到成果库按版本引用）；从「功能 → 长期记忆与知识图」记录约定与事实，经人工核实后按领域与适用条件召回。
+- **全局技能与 MCP 服务**：在「技能与 MCP → [技能管理](docs/Aegiss/15-Deployment.md#mcp-服务)」编辑 `SKILL.md` 并查看调用记录；统一维护 `stdio` / `http` / `sse` MCP 服务并在「模型与角色 → [角色模型](docs/Aegiss/11-WebUI.md#agent-工具)」或领域 Agent 中分别授权。
+- **安全隔离与审批审计**：工具审批规则全局统一，支持可选 Jev 模型复核；Docker 沙箱通过最小权限 `docker-proxy` 运行并默认关闭 `CAP_NET_RAW`；领域凭据、模型密钥、MCP 环境变量及实例配置均支持 Vault AES-256-GCM 静态加密与脱敏。
+
+## 快速安装与运行
+
+以下命令适用于 macOS 和 Linux。运行 ReAct 任务需要配置可用模型。请选择一种启动方式，启动后打开 [本机工作台](http://127.0.0.1:8585/)。
+
+| 已有环境 | 选择 |
+| --- | --- |
+| 本机已有 PostgreSQL | [原生运行](#原生运行)，可用预编译 ZIP 或源码 |
+| 希望一起启动数据库和工作台 | [Docker Compose](#docker-compose)，使用仓库中的编排文件 |
+
+从源码构建时，请准备 Bash、Go 1.26.10 或更高版本、Node.js（推荐 24）、npm 和 rsync，在含有 `cmd/aegiss` 的源码根目录执行命令。`./build.sh` 会构建并静态导出 ReAct 工作台，并将其嵌入单二进制主程序，同时编译恢复工具；部署、升级与回滚可使用 `./install.sh` 和 `./update.sh`。
+
+### 原生运行
+
+先准备正在运行的 PostgreSQL（已验证 16）。示例假设当前用户能直接连接本机 PostgreSQL 并创建数据库。
+
+1. 已有匹配平台的 **ZIP** 时，核对随附的 SHA-256，解压后进入包含 `aegiss` 和 `aegiss-recovery` 的目录，直接执行第 2 步。使用**源码**时运行以下命令。
+
+   ```bash
+   ./build.sh
+   cd "dist/aegiss-$(go env GOOS)-$(go env GOARCH)"
+   ```
+
+2. **仅首次安装时执行 `createdb`**，使用独立空库和新的数据目录。Aegiss 会自动建表和迁移，并将数据库与数据目录绑定。
+
+   ```bash
+   createdb aegiss
+   export AEGISS_PG_DSN='dbname=aegiss'
+   export AEGISS_DATA_DIR="$HOME/.aegiss/data"
+   ./aegiss
+   ```
+
+   如果已分配专用空库，跳过建库，把 `AEGISS_PG_DSN` 改为实际连接串，例如 `postgresql://aegiss:YOUR_PASSWORD@127.0.0.1:5432/aegiss?sslmode=disable`。也可参照 `config.example.json` 填写程序旁的 `config.json`，环境变量优先。
+
+按 `Ctrl+C` 停止服务。再次启动时沿用同一数据库和数据目录，在新终端中重新设置上述两个环境变量，再运行 `./aegiss`。如需更换端口，可运行 `./aegiss -addr 127.0.0.1:8686`。
+
+需要同时通过本机、隧道入口和局域网访问时，可运行 `./aegiss -addr "127.0.0.1:8585,192.0.2.10:8585"`，把第二个 IP 换成本机局域网地址。也可将相同列表写入 `AEGISS_LISTEN`。域名由 DNS 或转发入口映射到任一监听地址。仅在可信网络中使用明文 HTTP；若在受信任的 HTTPS 反向代理后运行，请设置 `AEGISS_TRUST_PROXY=1`。
+
+### Docker Compose
+
+准备 Docker、Compose 和 OpenSSL。编排文件会默认启动 PostgreSQL 16、最小权限 `docker-proxy` 与 Aegiss 主服务，并为独立对话及任务 Worker 默认启用 Docker 沙箱（`AEGISS_SANDBOX_MODE=docker`、`AEGISS_SANDBOX_TRANSPARENT=false`）以提供开箱可用的 Bash 与联网能力。推荐直接运行 `./install.sh --docker`，或按以下步骤手工生成配置（会填入随机数据库密码、`AEGISS_DOCKER_PROXY_TOKEN` 以及宿主机绝对路径 `AEGISS_HOST_DATA_DIR`），同时防止覆盖已有的 `.env`。
+
+```bash
+(
+  umask 077
+  set -C
+  mkdir -p ./data
+  password=$(openssl rand -hex 24) &&
+    proxy_token=$(openssl rand -hex 32) &&
+    host_data=$(pwd)/data &&
+    sed \
+      -e "s/replace_with_a_unique_password/$password/g" \
+      -e "s/^AEGISS_DOCKER_PROXY_TOKEN=$/AEGISS_DOCKER_PROXY_TOKEN=$proxy_token/" \
+      -e "s|^AEGISS_HOST_DATA_DIR=.*|AEGISS_HOST_DATA_DIR=$host_data|" \
+      .env.example > .env
+)
+```
+
+已有匹配架构的镜像归档时，用 `docker load -i 文件名.tar.gz` 载入，将 `.env` 中的 `AEGISS_IMAGE` 设为载入的镜像名和版本标签，跳过下面的构建步骤。
+
+从源码构建时，先编译与 Docker 引擎架构对应的 Linux 程序，再构建本地主镜像与标准化沙箱镜像（`aegiss-sandbox:local`）：
+
+```bash
+./build.sh --target "linux/$(docker version --format '{{.Server.Arch}}')"
+docker build -t aegiss:local .
+docker build -f Dockerfile.sandbox -t aegiss-sandbox:local .
+```
+
+首次使用若尚未创建沙箱网桥，可执行一次（`./install.sh` / `./update.sh` 会自动创建）：
+
+```bash
+docker network create --driver bridge --opt com.docker.network.bridge.enable_icc=false --label aegiss.managed=true aegiss-sandbox
+```
+
+启动并查看状态，首次启动需等待数据库健康检查通过。
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+用 `docker compose logs -f aegiss` 查看日志，`docker compose stop` 停止服务，`docker compose up -d` 再次启动。保留 `.env`、`postgres_data` 卷以及 `AEGISS_HOST_DATA_DIR` 宿主机数据目录（`docker compose down -v` 会删除数据库卷）。若从早期命名卷 `aegiss_data` 升级迁移，可先停机并将旧卷内容复制到 `AEGISS_HOST_DATA_DIR`：
+
+```bash
+docker run --rm -v aegiss_aegiss_data:/from -v "$(pwd)/data:/to" alpine sh -c 'cp -a /from/. /to/'
+```
+
+若 8585 已占用，在 `.env` 中修改 `AEGISS_PORT` 后重新启动。如在无特权或禁用沙箱的极简环境中运行，可传 `./install.sh --no-sandbox` 或在 `.env` 中设 `AEGISS_SANDBOX_MODE=local`。
+
+## 运行第一个任务
+
+打开 [工作台](http://127.0.0.1:8585/)。也可在另一终端运行 `curl -fsS http://127.0.0.1:8585/api/health`。正常时返回 `"status":"ready"`，首次初始化前 `setup_required` 为 `true`。若换过端口，请同步修改访问地址。
+
+1. 设置管理员密码（至少 10 个字符，最多 72 个 UTF-8 字节），点击「设置并进入」。在侧栏新建领域。
+2. 打开「系统 → 模型与角色 → 模型管理」，添加并测试模型。通过环境变量配置的模型自动显示为「环境配置导入」，与「Web 配置」的模型一起管理。在「回退排序」中拖动调整顺序，或用行内开关禁用模型。首个可用模型为主模型，环境密钥保留在部署端。
+3. 回到「ReAct 任务」，点击「新建任务」。可以用“在任务工作区创建 hello.txt，写入 hello world，并读回验证”作为目标，按需填写描述、并发数和时限，再点击「创建并启动」。
+4. 在「会话」查看规划和执行过程，在「概览」核查目标和证据，在「文件」查看交付。详见[工作台指南](docs/Aegiss/11-WebUI.md)。
+
+## 进一步配置
+
+登录后打开 [系统配置](http://127.0.0.1:8585/settings/)，按功能或环境变量名搜索。点「保存并应用」后，新请求和新领取的工作使用新配置。非空环境变量优先，对应字段在页面中锁定。详见 [配置与备份](docs/Aegiss/15-Deployment.md#web-系统设置)。
+
+| 需要的能力 | 配置入口 |
+| --- | --- |
+| 自由对话和模型规划 | 在 `/api/v1/llm/profiles` 或「模型管理」新增模型，选择协议（默认开启流式 SSE 与 SDK 重试），支持通过 `/api/v1/llm/models/fetch` 动态拉取上游模型列表与 `/api/v1/llm/test-draft` 未保存草稿连通性测试，支持 PostgreSQL 持久化模型池、熔断健康检查（`/api/v1/llm/health`）、只读的调用与规划策略（`GET /api/v1/llm/retry-policy`）和可选调用录制（可能含敏感正文）（`/api/v1/llm/records`）。可将任一模型设为主模型，调整回退顺序或排除自动回退。输入和输出单价可选，仅用于估算费用。 |
+| 浏览器自动化 | 在原生服务主机运行 `./scripts/ensure-browser-worker.sh` 后重启服务，默认授权 Worker 使用内置 `playwright-cli`。v3 镜像支持截图、PDF、多标签页、视口切换、控制台、录像和追踪。Agent 可按任务打开公开 HTTPS 网页，无须预先绑定站点。若本机代理开启 Fake-IP（`198.18.0.0/15`），原生启动需设置 `AEGISS_PUBLIC_DNS_FALLBACK=google`（`./update-restart.sh` 已默认设置）；公开浏览器中继默认发送浏览器 `User-Agent`，并在遇到 Fake-IP 拦截或连续操作失败时透传原因并中止重复重试。参见 [Playwright CLI](docs/Aegiss/15-Deployment.md#playwright-cli)。 |
+| 文件与任务沙箱 | 受控文件步骤统一在主程序内执行，无需选择执行器。ReAct 与独立对话命令使用「系统配置 → 执行与资源 → 任务沙箱」。Docker Compose 默认启用 `docker-proxy` 与 `Dockerfile.sandbox` 隔离沙箱（`AEGISS_SANDBOX_MODE=docker`、`AEGISS_SANDBOX_TRANSPARENT=false`），并通过 `AEGISS_HOST_DATA_DIR` 共享工作区文件；沙箱默认保留标准 DNS 与外网出站能力，按需可配置 `AEGISS_SANDBOX_PROXY_URL` / `AEGISS_SANDBOX_DNS`。需要 Git 的 Worker 在自己的工作目录独立克隆仓库。 |
+| 联网搜索与网页读取 | 内置 `web_search` 与 `WebFetch` 工具：可在「系统配置 → 执行与资源 → 联网搜索」或通过 `AEGISS_WEBSEARCH_TAVILY_*`、`AEGISS_WEBSEARCH_BRAVE_*`、`AEGISS_WEBSEARCH_SERPER_*`、`AEGISS_WEBSEARCH_SEARXNG_*` 为每个引擎独立配置（SearXNG 仅需服务地址、无需 API 密钥，Compose 提供可选 `docker compose --profile searxng up -d` 本地实例：`http://searxng:8080` + 开启局域网 HTTP；DuckDuckGo 免密钥无需配置），默认 `auto` 按 `Tavily → Brave → Serper → SearXNG → DuckDuckGo` 自动选择（各引擎均支持点击「测试已保存连接」免弹窗直接检测并支持审批拦截；接口地址留空时卡片与输入框会反显各官方默认端点便于排查，修改全局代理无需重输已保存的搜索 API 密钥，输入框下方会提示代理安全风险）；设置页代理地址默认明文显示（仅在包含 `user:pass@` 凭据时自动掩码），Docker 部署访问宿主机代理请填写 `http://host.docker.internal:<端口>`（Compose 已映射 `host.docker.internal:host-gateway`，并在宿主机代理开启「允许局域网连接」），纯 TUN Fake-IP（`198.18.0.0/15`）模式请清空代理并设置 `AEGISS_PUBLIC_DNS_FALLBACK=google`；`WebFetch` 默认拦截私网与回环地址（可信实验网络可设 `AEGISS_WEBFETCH_ALLOW_PRIVATE=1`），支持通过 `AEGISS_WEBFETCH_PROXY` 或 `HTTPS_PROXY` 走代理。 |
+| MCP 服务 | 在 `/api/v1/mcp-servers` 或「技能与MCP → MCP 服务」配置真实可调用的 `stdio`（本地/沙盒容器）、`http` 或 `sse` 服务。已启用且工具清单为空的服务会自动探测，仍可通过 `POST /api/v1/mcp-servers/{id}/discover` 手动刷新。支持搭配 `Skill` 元工具（含 ReAct 调用频次统计与 `/skills/*/content` 在线 `SKILL.md` 编辑）与 `DeferredTools` 按需解锁工具。 |
+| 沙盒执行 | Bash 命令通过 `toolguard` 限制资源和执行时间。可在 `/api/v1/sandbox/*` 配置本地或 Docker 沙箱（默认 `AEGISS_SANDBOX_ALLOW_NET_RAW=false` 并强制 `no-new-privileges:true`），通过 `/api/v1/{projects,explorations}/{id}/files*` 浏览和编辑工作区文件。 |
+| 自由对话与多轮 ReAct 运行时 | 支持 `/api/v1/explorations` 事件驱动探索（800ms 防抖 `Planner`、默认 10 分钟心跳与仅思考空转纠偏、启动 `RecoverOpen` 与两阶段超时收尾、动态 `Worker` 池、预算化 `graph_overview`/`node_detail`/`prove_goal` 与隔离 Trace 查询、Intent `pause`/`resume`/`rerun`、`coldgraph` 压缩、异步 `MainAgent` 与 `/chat/stop`、零轮询 SSE）与 `/api/v1/conversations` 异步多轮持久化对话（`/stop` 取消、模型覆盖、`norma/transcript` 断点续接与角色隔离 `/btw` `/side-questions`）；后台实时日志流见 `/api/v1/logs/stream`。 |
+| 审批管理 | 在「系统 → 审批管理」统一配置所有领域的拦截规则，查看裁决与执行结果。可在任务、独立对话和审批队列处理待审批请求。详见[工具审批](docs/Aegiss/08-PermissionsAndIsolation.md#工具审批)。 |
+| Jev 模型复核（可选） | 在「审批管理 → 全局审查设置」新增 Jev 实例，测试连接并保存。在「审批模型」选择实例，可先[模拟策略](docs/Aegiss/08-PermissionsAndIsolation.md#jev-策略模拟)。勾选「未命中规则时启用模型审查」并保存全局设置。实例独立加密存储，下一次审查生效，无需重启。 |
+| 部署、升级与回滚 | 支持 `./install.sh` 与 `./update.sh`（默认监听 `8585` 端口，Docker 模式默认启用 `docker-proxy` 沙箱，支持 `--no-sandbox` 回退本地模式、按时区切换中英文提示、升级前自动打快照及健康检查失败自动回滚；回归脚本见 `scripts/deploy_test.sh`）；HTTPS 反向代理可设置 `AEGISS_TRUST_PROXY=1` 透传 `X-Forwarded-Proto`；登录、Webhook 与 MCP 入口内置按 IP 限流防爆破，HTTP 响应默认附带 `X-Frame-Options`、`Referrer-Policy` 与 `Content-Security-Policy`；原生运行时支持通过 `/api/v1/system/metrics` 与 `/api/v1/system/update/*` 在 Web 页面查看运行指标、检查更新与执行 `ExitRestart` 安全自升级。 |
+| Web 控制台 | `/tasks/`（ReAct 探索轨迹、内联审批卡片、DAG 拓扑、`Steer/Kill`、Intent 控制、`/btw` 弹窗、工作区文件编辑器与任务沙箱 `reset/remove`）、`/chat/`（异步对话 + 停止 + 模型选择 + 重命名/旁路问答弹窗）、`/materials/`（领域资料）、`/artifacts/`（成果库）、`/knowledge/`（长期记忆与知识图）、`/skills/`（技能与MCP，含全局技能、MCP 服务与 Agent 调用记录）、`/approvals/`（审批记录、拦截规则与模型复核）、`/settings/`（全局角色模型、领域管理、实例配置、模型池/拉取/草稿测试、录制详情查看、沙箱覆写持久化、实时日志 SSE 与系统指标/自升级）。所有表单输入、创建/编辑、选择与旁路问答均统一使用模态弹窗交互，且默认禁用点击遮罩自动关闭以防止未提交内容丢失。 |
+| 领域凭据与对外 MCP | 新领域默认关闭对外 MCP 访问。在「领域管理 → 领域信息」开启「允许外部 MCP 客户端访问」，再在「系统配置 → 对外 MCP 服务 → 服务配置」设置全局令牌。全局令牌调用领域工具时须传入 `project_id`。首次启动默认自动生成凭据主密钥，用于 AES-256-GCM 静态加密领域凭据、模型 API Key（`llm_profiles.api_key`）及 MCP 环境变量（`mcp_servers.env`）。请单独备份数据目录中的 `.credential-key`，在「系统配置 → 凭据与接入 → 密钥管理」查看密钥来源，在「领域管理 → 领域凭据」创建、轮换或撤销凭据。在「系统配置 → 对外 MCP 服务」的「API 令牌」中签发令牌，在「MCP 审计日志」中查看调用记录。也可通过 `/api/v1/tokens` 签发带领域作用域与 `read`/`write`/`run_create`/`run_control` 权限的 Bearer 令牌，并通过 `/api/v1/mcp/audit` 查看外部 `POST /api/v1/mcp` 的审计日志。`list_tasks` 与 `spawn_task` 对应工作台 ReAct 任务，`list_project_tasks` 对应内置文件工作流。[工具与权限](docs/Aegiss/10-APIDesign.md#mcp)。 |
+| 备份与恢复 | 用随包的 `aegiss-recovery` [备份整机或单领域](docs/Aegiss/15-Deployment.md#一致性恢复演练)，恢复到独立新库和新目录。部署更新与回退流程见 [构建与更新](docs/Aegiss/15-Deployment.md#构建与更新)。 |
+
+Compose 的 Web 设置保存在 `AEGISS_HOST_DATA_DIR` 挂载的宿主机数据目录中。若需用环境变量固定配置，在 [编排文件](docker-compose.yml) 的 `services.aegiss.environment` 中显式传入，再执行 `docker compose up -d`。
+
+如果 macOS 构建时 `npm ci` 长时间停在 sharp 的 Homebrew 检查，可用 `SHARP_IGNORE_GLOBAL_LIBVIPS=1 ./build.sh` 重试。构建容器镜像时保留原来的 `--target` 参数。
+
+## 手动发布到 GitHub Release
+
+维护者可通过以下任意一种方式将指定语义化版本（如 `v0.1.0`、`v1.0.0-rc.1`）手动发布到 GitHub Release；发布说明会自动提取 [CHANGELOG.md](CHANGELOG.md) 中对应的 `## [版本号]` 章节。
+
+1. **本地命令行发布（`./release.sh`）**：需提前安装并登录 GitHub CLI（`gh auth login`），确保待发布提交已推送（或追加 `--push`）。
+
+   ```bash
+   # 本地运行测试、交叉编译 5 个平台程序包并原子发布到 GitHub Release（默认 --local 模式）
+   ./release.sh v0.1.0
+
+   # 仅创建草稿 Release（不更新 latest 标记），或强制覆盖更新已存在版本
+   ./release.sh v0.1.0 --draft
+   ./release.sh v0.1.0 --overwrite
+
+   # 调度 GitHub Actions Release 工作流构建程序包与多架构 GHCR 镜像并跟踪进度
+   ./release.sh v0.1.0 --ci --watch
+   ```
+
+   支持 `--dry-run` 预检、`--target <REF>`、`--prerelease`/`--no-prerelease`、`--skip-build`、`--skip-tests`、`--no-docker` 等参数，完整说明见 `./release.sh --help` 与 [构建与更新](docs/Aegiss/15-Deployment.md#构建与更新)。
+
+2. **GitHub Actions 网页手动触发**：进入仓库 **Actions → Release → Run workflow**，填写 `tag`（如 `v0.1.0`），并按需选择 `target_ref`（默认使用已有 Tag 或所选分支最新提交）、`draft`、`prerelease`（默认 `auto` 自动识别 `-` 后缀）、`publish_docker` 与 `overwrite_release`。工作流会在通过前后端检查与交叉编译后先创建草稿并上传全量 `.zip` 与 `SHA256SUMS`，全部就绪后再原子转为正式 Release。
+
+## 文档与许可
+
+[文档索引](docs/README.md) · [脚本说明](scripts/README.md) · [架构总览](docs/Aegiss/00-Overview.md) · [参与贡献](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md)
+
+Aegiss 延续了 ARTEX 项目的部分通用基础设施和相应授权。原项目及作者贡献见 Git 历史。许可证见 [LICENSE](LICENSE)（GNU AGPL-3.0）。
