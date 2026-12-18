@@ -103,7 +103,7 @@ func (c *cliSession) servePublic() {
 			if frame.Kind == "document" {
 				if reply.Error != "" {
 					if reply.Error == "synthetic_dns_blocked" {
-						log.Printf("public browser blocked by synthetic DNS (198.18.0.0/15); set AEGISS_PUBLIC_DNS_FALLBACK=google")
+						log.Printf("public browser blocked by synthetic DNS (198.18.0.0/15); set AEGISS_PUBLIC_DNS_FALLBACK=google or configure AEGISS_GLOBAL_PROXY")
 					}
 					c.public.setDocErr(reply.Error)
 				} else if reply.Media != "" {

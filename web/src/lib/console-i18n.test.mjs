@@ -23,7 +23,17 @@ test("round titles localize planner triggers without changing English or custom 
   assert.equal(taskRoundTitle("zh", "Round 1 · start"), "第 1 轮 · 任务启动");
   assert.equal(taskRoundTitle("zh", "Round 2 · blocked"), "第 2 轮 · 子任务受阻");
   assert.equal(taskRoundTitle("zh", "Round 3 · done"), "第 3 轮 · 子任务完成");
-  for (const trigger of ["resume", "goal", "attachments", "hint", "heartbeat", "timeout", "exhausted", "cancelled"]) {
+  for (const trigger of [
+    "resume",
+    "restart",
+    "goal",
+    "attachments",
+    "hint",
+    "heartbeat",
+    "timeout",
+    "exhausted",
+    "cancelled",
+  ]) {
     const title = `Round 12 · ${trigger}`;
     assert.match(taskRoundTitle("zh", title), /^第 12 轮 · \p{Script=Han}+$/u);
     assert.equal(taskRoundTitle("en", title), title);

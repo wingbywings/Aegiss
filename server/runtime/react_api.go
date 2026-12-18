@@ -35,6 +35,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/explorations/{id}/pause", a.auth(a.pauseExploration))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/resume", a.auth(a.withWorkspace(a.resumeExploration)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/cancel", a.auth(a.cancelExploration))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/restart", a.auth(a.withWorkspace(a.restartExploration)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/chat", a.auth(a.withWorkspace(a.chatExplorationMain)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/chat/stop", a.auth(a.stopExplorationMain))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/intents/{intent}/steer", a.auth(a.steerExplorationIntent))
@@ -421,6 +422,19 @@ func (a *aegissAPI) cancelExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	aegissJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
+}
+
+func (a *aegissAPI) restartExploration(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.live.Restart(r.Context(), a.appCtx, id)
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, http.StatusOK, map[string]string{"status": exp.Status})
 }
 
 func (a *aegissAPI) steerExplorationIntent(w http.ResponseWriter, r *http.Request) {

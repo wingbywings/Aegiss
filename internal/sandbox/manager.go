@@ -11,13 +11,17 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 )
 
 const (
@@ -60,10 +64,12 @@ type Manager struct {
 	gatewayIPs []net.IP
 
 	// Real-time container IP -> sandbox owner identity map for SNAT-free traffic attribution (#218).
-	ipMu       sync.RWMutex
-	ipMap      map[string]ContainerIdentity
-	stopReaper context.CancelFunc
-	reaperWG   sync.WaitGroup
+	ipMu           sync.RWMutex
+	ipMap          map[string]ContainerIdentity
+	hadGlobalProxy atomic.Bool
+	initErr        error
+	stopReaper     context.CancelFunc
+	reaperWG       sync.WaitGroup
 }
 
 type targetState struct {
@@ -102,6 +108,59 @@ func New(cfg Config) (*Manager, error) {
 		m.docker = dc
 	}
 	return m, nil
+}
+
+// NewFailed constructs a Manager that records a Docker sandbox initialization
+// failure so callers and status endpoints surface the error instead of falling
+// back to local execution.
+func NewFailed(cfg Config, err error) *Manager {
+	return &Manager{
+		cfg: cfg, defaultImage: cfg.Image, defaultNetwork: cfg.Network,
+		states:        map[string]*targetState{},
+		statsCache:    map[string]cachedStats{},
+		statsInFlight: map[string]struct{}{},
+		ipMap:         map[string]ContainerIdentity{},
+		initErr:       err,
+	}
+}
+
+// InitErr returns any Docker sandbox initialization error recorded at startup.
+func (m *Manager) InitErr() error {
+	if m == nil {
+		return nil
+	}
+	return m.initErr
+}
+
+var checkLocalCommand = defaultCheckLocalCommand
+
+func defaultCheckLocalCommand() (bool, string) {
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
+			return false, "macOS sandbox-exec not found"
+		}
+		return true, ""
+	case "linux":
+		if _, err := exec.LookPath("bwrap"); err != nil {
+			if runningInContainer() {
+				return false, "local commands require bubblewrap, or enable Docker sandbox (AEGISS_SANDBOX_MODE=docker) with docker-proxy"
+			}
+			return false, "local commands require bubblewrap (bwrap) or the Docker sandbox"
+		}
+		return true, ""
+	default:
+		return false, "local commands require a supported OS sandbox or Docker"
+	}
+}
+
+func runningInContainer() bool {
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Enabled reports whether Docker sandbox isolation is active.
@@ -217,13 +276,74 @@ func (m *Manager) ContainerIPSnapshot() map[string]ContainerIdentity {
 	return out
 }
 
+// EffectiveProxyConfig resolves the proxy URL and NO_PROXY list for sandbox
+// containers: explicit AEGISS_SANDBOX_PROXY_URL takes precedence over AEGISS_GLOBAL_PROXY
+// (whose loopback hosts are rewritten to host.docker.internal).
+func (m *Manager) EffectiveProxyConfig() (proxyURL, noProxy string) {
+	cfg := m.Config()
+	if p := strings.TrimSpace(cfg.ProxyURL); p != "" {
+		return p, strings.TrimSpace(cfg.NoProxy)
+	}
+	g := egressproxy.Global()
+	if g.ProxyURL != "" {
+		m.hadGlobalProxy.Store(true)
+		return egressproxy.RewriteForDocker(g.ProxyURL), egressproxy.MergeNoProxy("localhost,127.0.0.1,::1", cfg.NoProxy, g.NoProxy)
+	}
+	return "", strings.TrimSpace(cfg.NoProxy)
+}
+
+func (m *Manager) mergeExecProxyEnv(specEnv []string) []string {
+	proxyURL, noProxy := m.EffectiveProxyConfig()
+	var proxyBase []string
+	if proxyURL != "" {
+		proxyBase = m.ProxyEnvWithURL(proxyURL)
+		if noProxy != "" {
+			proxyBase = append(proxyBase, "NO_PROXY="+noProxy, "no_proxy="+noProxy)
+		}
+	} else if m.hadGlobalProxy.Load() {
+		proxyBase = egressproxy.ClearEnvVars()
+	} else {
+		return specEnv
+	}
+	return mergeEnvSlices(proxyBase, specEnv)
+}
+
+func mergeEnvSlices(base, overrides []string) []string {
+	if len(base) == 0 {
+		return overrides
+	}
+	if len(overrides) == 0 {
+		out := make([]string, len(base))
+		copy(out, base)
+		return out
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	idx := make(map[string]int, len(base)+len(overrides))
+	for _, list := range [][]string{base, overrides} {
+		for _, kv := range list {
+			k, _, ok := strings.Cut(kv, "=")
+			if !ok || k == "" {
+				continue
+			}
+			if pos, exists := idx[k]; exists {
+				out[pos] = kv
+			} else {
+				idx[k] = len(out)
+				out = append(out, kv)
+			}
+		}
+	}
+	return out
+}
+
 // ProxyEnv returns HTTP(S)_PROXY + CA cert environment variables for processes
 // running inside a sandbox container. Empty when capture/proxy is disabled.
 func (m *Manager) ProxyEnv(proxyActive bool) []string {
 	if m == nil || !proxyActive {
 		return nil
 	}
-	return m.ProxyEnvWithURL(m.Config().ProxyURL)
+	proxyURL, _ := m.EffectiveProxyConfig()
+	return m.ProxyEnvWithURL(proxyURL)
 }
 
 // ProxyEnvWithURL returns HTTP(S)_PROXY + CA cert environment variables for
@@ -754,12 +874,13 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	if cfg.AllowNetRaw {
 		baseEnv = append(baseEnv, "NMAP_PRIVILEGED=1")
 	}
-	if strings.TrimSpace(cfg.ProxyURL) != "" {
-		baseEnv = append(baseEnv, m.ProxyEnvWithURL(cfg.ProxyURL)...)
-		if strings.TrimSpace(cfg.NoProxy) != "" {
+	proxyURL, noProxy := m.EffectiveProxyConfig()
+	if proxyURL != "" {
+		baseEnv = append(baseEnv, m.ProxyEnvWithURL(proxyURL)...)
+		if noProxy != "" {
 			baseEnv = append(baseEnv,
-				"NO_PROXY="+strings.TrimSpace(cfg.NoProxy),
-				"no_proxy="+strings.TrimSpace(cfg.NoProxy),
+				"NO_PROXY="+noProxy,
+				"no_proxy="+noProxy,
 			)
 		}
 	}
@@ -801,6 +922,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		"Tmpfs":         map[string]string{"/tmp": fmt.Sprintf("rw,nosuid,nodev,size=%dm", cfg.TmpSizeMB)},
 		"Sysctls":       map[string]string{"net.ipv4.ping_group_range": "0 2147483647"},
 		"RestartPolicy": map[string]any{"Name": "no"},
+		"ExtraHosts":    []string{"host.docker.internal:host-gateway"},
 	}
 	if cfg.AllowNetRaw {
 		// Permit CAP_NET_RAW in the bounding set ONLY (paired with file-cap cap_net_raw+ep
@@ -845,6 +967,11 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	}
 
 	id, err := m.docker.CreateContainer(ctx, name, spec)
+	if err != nil && strings.Contains(err.Error(), `unknown field "ExtraHosts"`) {
+		log.Printf("[sandbox] warning: docker-proxy rejected ExtraHosts; upgrade docker-proxy image so containers can reach host.docker.internal")
+		delete(hostCfg, "ExtraHosts")
+		id, err = m.docker.CreateContainer(ctx, name, spec)
+	}
 	if err != nil {
 		return "", fmt.Errorf("create sandbox container %s (image %s): %w", name, cfg.Image, err)
 	}
@@ -1020,7 +1147,7 @@ func (m *Manager) StatusWithStats(ctx context.Context, withStats bool) GlobalSta
 	out := GlobalStatus{
 		Mode:                    cfg.Mode,
 		Enabled:                 m.Enabled(),
-		Available:               !m.Enabled(), // local mode is always available
+		Available:               false,
 		DockerProxyNeedsUpgrade: cfg.DockerProxyNeedsUpgrade(),
 		Image:                   cfg.Image,
 		Network:                 cfg.Network,
@@ -1033,7 +1160,14 @@ func (m *Manager) StatusWithStats(ctx context.Context, withStats bool) GlobalSta
 		SessionIdleMinutes:      cfg.SessionIdleMinutes,
 		Containers:              []ContainerInfo{},
 	}
+	if m.initErr != nil {
+		out.Enabled = false
+		out.Available = false
+		out.Error = m.initErr.Error()
+		return out
+	}
 	if !m.Enabled() {
+		out.Available, out.Error = checkLocalCommand()
 		return out
 	}
 	items, err := m.docker.ListContainersByLabel(ctx, map[string]string{
@@ -1251,7 +1385,7 @@ func (m *Manager) Exec(ctx context.Context, t Target, spec ExecSpec) ExecResult 
 		AttachStdout: true,
 		AttachStderr: true,
 		Tty:          false,
-		Env:          spec.Env,
+		Env:          m.mergeExecProxyEnv(spec.Env),
 		Cmd:          cmd,
 		WorkingDir:   workDir,
 		User:         m.Config().User,
@@ -1368,7 +1502,7 @@ func (m *Manager) ExecStream(ctx context.Context, t Target, spec ExecSpec) (*Str
 		AttachStdout: true,
 		AttachStderr: true,
 		Tty:          false,
-		Env:          spec.Env,
+		Env:          m.mergeExecProxyEnv(spec.Env),
 		Cmd:          cmd,
 		WorkingDir:   workDir,
 		User:         m.Config().User,

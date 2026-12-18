@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/internal/websearch"
 )
@@ -23,6 +24,18 @@ func (a *aegissAPI) checkResource(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	switch req.Group {
+	case "NETWORK":
+		if strings.TrimSpace(a.engine.GlobalProxy.ProxyURL) == "" {
+			aegissError(w, 422, "proxy_not_configured")
+			return
+		}
+		if err := egressproxy.Check(ctx, a.engine.GlobalProxy); err != nil {
+			log.Printf("[settings-check] %s check failed: %v", req.Group, err)
+			aegissError(w, 422, egressproxy.Reason(err))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	case "WEBSEARCH":
 		if a.engine.WebSearch == nil || !a.engine.WebSearch.Enabled() {
 			aegissError(w, 422, "websearch_disabled")

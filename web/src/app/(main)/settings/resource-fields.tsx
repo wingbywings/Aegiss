@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
 import { useText } from "./common";
-import { embeddingMessage, type Setting, webSearchMessage } from "./settings-copy";
+import { embeddingMessage, networkProxyMessage, type Setting, webSearchMessage } from "./settings-copy";
 
 export function ResourcePath({ field, value, edit }: { field: Setting; value: string; edit: (v: string) => void }) {
   const [paths, set] = useState<string[]>();
@@ -113,6 +113,7 @@ export function ConnectionTest({ group }: { group: string }) {
   const [result, set] = useState("");
   const t = useText();
   const isWebSearch = group === "WEBSEARCH" || group.startsWith("WEBSEARCH_");
+  const isNetwork = group === "NETWORK";
   return (
     <div>
       <Button
@@ -122,6 +123,7 @@ export function ConnectionTest({ group }: { group: string }) {
         onClick={async () => {
           if (
             !isWebSearch &&
+            !isNetwork &&
             !confirm(
               group +
                 " · " +
@@ -142,7 +144,13 @@ export function ConnectionTest({ group }: { group: string }) {
           } catch (problem) {
             set(
               problem instanceof RuntimeAPIError
-                ? t(...(isWebSearch ? webSearchMessage(problem.code) : embeddingMessage(problem.code)))
+                ? t(
+                    ...(isWebSearch
+                      ? webSearchMessage(problem.code)
+                      : isNetwork
+                        ? networkProxyMessage(problem.code)
+                        : embeddingMessage(problem.code)),
+                  )
                 : t("测试失败，请检查配置与网络连接。", "Check failed. Verify configuration and network connectivity."),
             );
           } finally {

@@ -329,6 +329,67 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 	return tx.Commit()
 }
 
+// RestartResult describes the reopened exploration and whether a completed task
+// already has queued follow-up work awaiting Planner attention.
+type RestartResult struct {
+	Exploration    *Exploration
+	PreviousStatus string
+	HasPendingWork bool
+}
+
+// RestartExploration reopens a cancelled, failed, or achieved exploration,
+// clearing any terminal summary and expired deadline.
+func (s *AegissStore) RestartExploration(ctx context.Context, id int64) (*RestartResult, error) {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var previous string
+	var prevUpdated time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT status, updated_at FROM public.explorations WHERE id=$1 FOR UPDATE`, id).Scan(&previous, &prevUpdated); err != nil {
+		return nil, err
+	}
+	if previous != "cancelled" && previous != "failed" && previous != "achieved" {
+		return nil, ErrAegissStale
+	}
+	hasPendingWork := true
+	if previous == "achieved" {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM public.exploration_nodes
+				WHERE exploration_id=$1
+				  AND (
+					(kind='goal' AND state='open')
+					OR (kind='intent' AND state IN ('open','running'))
+					OR (kind='hint' AND created_at >= $2)
+				  )
+			)`, id, prevUpdated).Scan(&hasPendingWork); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE public.explorations
+		SET status='open',
+			summary='',
+			deadline_unix=CASE WHEN deadline_unix > 0 AND deadline_unix <= extract(epoch FROM now()) THEN 0 ELSE deadline_unix END,
+			updated_at=now()
+		WHERE id=$1`, id); err != nil {
+		return nil, err
+	}
+	exp, err := scanExploration(tx.QueryRowContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE id=$1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &RestartResult{
+		Exploration:    exp,
+		PreviousStatus: previous,
+		HasPendingWork: hasPendingWork,
+	}, nil
+}
+
 func (s *AegissStore) ResizeExploration(ctx context.Context, id int64, workers int) error {
 	if workers < 1 || workers > MaxExplorationWorkers {
 		return errors.New("invalid worker limit")

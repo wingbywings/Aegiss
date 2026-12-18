@@ -116,7 +116,7 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 	}
 	image := strings.TrimSpace(os.Getenv("AEGISS_SANDBOX_IMAGE"))
 	if image == "" {
-		image = "ruoji6/aegiss-sandbox:latest"
+		image = "ghcr.io/wingbywings/aegiss-sandbox:latest"
 	}
 	network := strings.TrimSpace(os.Getenv("AEGISS_SANDBOX_NETWORK"))
 	if network == "" {

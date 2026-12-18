@@ -668,7 +668,7 @@ export function getExplorationActivitySummary(id: number) {
   return runtimeFetch<ActivitySummary>(`/api/v1/explorations/${id}/activity-summary`);
 }
 
-export function controlExploration(id: number, action: "pause" | "resume" | "cancel") {
+export function controlExploration(id: number, action: "pause" | "resume" | "cancel" | "restart") {
   return runtimeMutate<{ status: string }>(`/api/v1/explorations/${id}/${action}`, {});
 }
 

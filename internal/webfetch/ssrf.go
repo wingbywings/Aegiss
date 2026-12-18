@@ -22,7 +22,7 @@ var ErrBlockedPrivateAddress = errors.New("webfetch: private or non-public netwo
 
 // ErrSyntheticDNS indicates DNS resolved strictly to the synthetic benchmark/Fake-IP
 // range (198.18.0.0/15) without AEGISS_PUBLIC_DNS_FALLBACK=google enabled.
-var ErrSyntheticDNS = errors.New("webfetch: synthetic DNS (198.18.0.0/15) blocked; set AEGISS_PUBLIC_DNS_FALLBACK=google or configure a proxy")
+var ErrSyntheticDNS = errors.New("webfetch: synthetic DNS (198.18.0.0/15) blocked; set AEGISS_PUBLIC_DNS_FALLBACK=google or configure a global proxy (AEGISS_GLOBAL_PROXY)")
 
 var reservedFetchPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),

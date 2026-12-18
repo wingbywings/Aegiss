@@ -431,6 +431,7 @@ type createHostConfigSpec struct {
 	Sysctls       map[string]string `json:"Sysctls,omitempty"`
 	RestartPolicy restartPolicySpec `json:"RestartPolicy,omitempty"`
 	Dns           []string          `json:"Dns,omitempty"`
+	ExtraHosts    []string          `json:"ExtraHosts,omitempty"`
 	Runtime       string            `json:"Runtime,omitempty"`
 }
 
@@ -542,6 +543,11 @@ func (p *Proxy) validateContainerCreate(spec *containerCreateSpec) error {
 	for _, dns := range hc.Dns {
 		if net.ParseIP(strings.TrimSpace(dns)) == nil {
 			return fmt.Errorf("invalid DNS IP %q", dns)
+		}
+	}
+	for _, eh := range hc.ExtraHosts {
+		if eh != "host.docker.internal:host-gateway" {
+			return fmt.Errorf("extra host %q is forbidden", eh)
 		}
 	}
 	if hc.Memory < 0 || hc.MemorySwap < 0 || hc.NanoCpus < 0 || hc.PidsLimit < 0 || hc.ShmSize < 0 {

@@ -25,6 +25,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/credential"
 	"github.com/wingbywings/Aegiss/internal/dockerproxy"
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/modelprovider"
 	"github.com/wingbywings/Aegiss/internal/projectarchive"
@@ -317,11 +318,16 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 	engine.LLMLimiters = manager.llmLimiters
 	if manager.current != nil {
 		engine.Sandbox = manager.current.engine.Sandbox
-	} else if sb, err := sandbox.New(sandbox.ConfigFromEnv(data, "")); err != nil {
-		gen.warnings = append(gen.warnings, "SANDBOX")
-		log.Printf("Aegiss optional resource warning (sandbox): %v", err)
 	} else {
-		runtimeapi.LoadSandboxOverrides(startup, store, sb)
+		sbCfg := sandbox.ConfigFromEnv(data, "")
+		sb, sbErr := sandbox.New(sbCfg)
+		if sbErr != nil {
+			gen.warnings = append(gen.warnings, "SANDBOX")
+			log.Printf("Aegiss optional resource warning (sandbox): %v", sbErr)
+			sb = sandbox.NewFailed(sbCfg, sbErr)
+		} else {
+			runtimeapi.LoadSandboxOverrides(startup, store, sb)
+		}
 		sandbox.SetDefault(sb)
 		engine.Sandbox = sb
 	}
@@ -360,6 +366,20 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 		}
 	}
 	engine.Memory = &execution.MemoryService{Store: store, DataDir: data, Redactor: engine.ProjectRedactor}
+	globalProxy := strings.TrimSpace(v.Get("AEGISS_GLOBAL_PROXY"))
+	globalNoProxy := strings.TrimSpace(v.Get("AEGISS_NO_PROXY"))
+	if globalProxy != "" {
+		if _, pErr := egressproxy.ValidateProxyURL(globalProxy); pErr != nil {
+			gen.warnings = append(gen.warnings, "NETWORK")
+			gen.resourceErrors["NETWORK"] = "proxy_invalid"
+			log.Printf("Aegiss optional resource warning (network proxy): %v", pErr)
+			engine.GlobalProxy = egressproxy.Config{NoProxy: globalNoProxy}
+		} else {
+			engine.GlobalProxy = egressproxy.Config{ProxyURL: globalProxy, NoProxy: globalNoProxy}
+		}
+	} else {
+		engine.GlobalProxy = egressproxy.Config{NoProxy: globalNoProxy}
+	}
 	wsCfg := websearch.ConfigFromLookup(v.Get)
 	if ws, wsErr := websearch.NewClient(wsCfg); wsErr != nil {
 		gen.warnings = append(gen.warnings, "WEBSEARCH")
@@ -463,6 +483,7 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 	gen.initialized = map[string]bool{
 		"EMBEDDING": bindings.Embedding != nil, "EMBEDDING_STANDBY": len(engine.Memory.Profiles) > 0 && engine.Memory.Profiles[len(engine.Memory.Profiles)-1] != bindings.Embedding,
 		"VECTOR":            bindings.VectorReady,
+		"NETWORK":           engine.GlobalProxy.ProxyURL != "",
 		"WEBSEARCH":         engine.WebSearch != nil && engine.WebSearch.Enabled(),
 		"WEBSEARCH_TAVILY":  engine.WebSearch != nil && engine.WebSearch.ProviderConfigured("tavily"),
 		"WEBSEARCH_BRAVE":   engine.WebSearch != nil && engine.WebSearch.ProviderConfigured("brave"),

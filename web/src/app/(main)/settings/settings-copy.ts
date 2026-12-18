@@ -114,8 +114,8 @@ const webSearchErrors: Record<string, [string, string]> = {
     "Invalid search endpoint URL, or it targets a blocked private/loopback address.",
   ],
   websearch_synthetic_dns: [
-    "检测到代理 Fake-IP（198.18.0.0/15）拦截了直连请求。请填写实际监听的代理地址（本机填 http://127.0.0.1:<端口>，Docker 填 http://host.docker.internal:<端口>），或在纯 TUN 模式下清空代理并设置环境变量 AEGISS_PUBLIC_DNS_FALLBACK=google。",
-    "Blocked by proxy Fake-IP DNS (198.18.0.0/15). Configure your active proxy URL (http://127.0.0.1:<port> on host, or http://host.docker.internal:<port> in Docker), or clear Proxy URL and set AEGISS_PUBLIC_DNS_FALLBACK=google for TUN mode.",
+    "检测到代理 Fake-IP（198.18.0.0/15）拦截了直连请求。请在「执行与资源 → 全局代理」配置实际监听的代理地址（本机填 http://127.0.0.1:<端口>，Docker 填 http://host.docker.internal:<端口>），或在纯 TUN 模式下清空全局代理并设置环境变量 AEGISS_PUBLIC_DNS_FALLBACK=google。",
+    "Blocked by proxy Fake-IP DNS (198.18.0.0/15). Configure your active proxy URL under Execution → Network proxy (http://127.0.0.1:<port> on host, or http://host.docker.internal:<port> in Docker), or clear Global proxy URL and set AEGISS_PUBLIC_DNS_FALLBACK=google for TUN mode.",
   ],
   websearch_proxy_refused: [
     "代理服务器拒绝连接（Connection Refused）。请确认代理已启动且监听端口正确；若 Aegiss 运行在 Docker 容器内，请将 127.0.0.1 改为宿主机地址（如 http://host.docker.internal:<端口>），并在代理客户端开启「允许局域网连接」。",
@@ -148,6 +148,43 @@ export function webSearchMessage(code?: string) {
   return (
     webSearchErrors[code ?? ""] ??
     (["请检查联网搜索配置与网络连通性。", "Check web search settings and connectivity."] as [string, string])
+  );
+}
+
+const networkProxyErrors: Record<string, [string, string]> = {
+  proxy_not_configured: [
+    "未配置全局代理地址，当前按系统直连或环境代理处理。",
+    "Global proxy URL is not configured; using direct connections or environment proxies.",
+  ],
+  proxy_invalid: [
+    "全局代理地址格式无效，请使用 http://、https://、socks5:// 或 socks5h:// 协议并包含主机名。",
+    "Invalid global proxy URL. Use http://, https://, socks5://, or socks5h:// with a hostname.",
+  ],
+  proxy_refused: [
+    "代理服务器拒绝连接（Connection Refused）。请确认代理已启动且端口正确；若 Aegiss 运行在 Docker 容器内，请使用 http://host.docker.internal:<端口>，并在代理客户端开启「允许局域网连接」。",
+    "Proxy connection refused. Verify the proxy is running on that port. If Aegiss runs in Docker, use http://host.docker.internal:<port> and enable Allow LAN in your proxy client.",
+  ],
+  proxy_auth: [
+    "代理服务器鉴权失败（HTTP 407），请核对代理用户名与密码。",
+    "Proxy authentication failed (HTTP 407). Check proxy credentials.",
+  ],
+  proxy_network: [
+    "无法连接到所配置的代理服务器，请检查代理地址、协议以及容器/宿主机网络连通性。",
+    "Could not connect to the configured proxy. Check the proxy URL, scheme, and container/host reachability.",
+  ],
+  proxy_timeout: [
+    "通过全局代理探测外部网络超时，请检查代理节点或上游链路状态。",
+    "Probe request through the global proxy timed out. Check proxy node health.",
+  ],
+  proxy_unreachable: [
+    "代理已连接但外部探测不可达，请检查代理出站节点或防火墙规则。",
+    "Proxy connected, but the external probe failed. Check upstream proxy routing and firewall rules.",
+  ],
+};
+export function networkProxyMessage(code?: string) {
+  return (
+    networkProxyErrors[code ?? ""] ??
+    (["请检查全局代理地址与网络连通性。", "Check global proxy settings and connectivity."] as [string, string])
   );
 }
 
@@ -185,6 +222,7 @@ export type Setting = {
 };
 
 export const settingsGroups: Record<string, string[]> = {
+  network: ["NETWORK"],
   websearch: ["WEBSEARCH", "WEBSEARCH_TAVILY", "WEBSEARCH_BRAVE", "WEBSEARCH_SERPER", "WEBSEARCH_SEARXNG"],
   vectors: ["EMBEDDING", "EMBEDDING_STANDBY"],
   integration: ["WEBHOOK"],
@@ -201,7 +239,8 @@ const groups: Record<string, [string, string]> = {
   VAULT: ["凭据与归档", "Credentials and archives"],
   EMBEDDING: ["主向量服务", "Primary embeddings"],
   EMBEDDING_STANDBY: ["备用向量服务", "Standby embeddings"],
-  WEBSEARCH: ["联网搜索 · 默认路由与代理", "Web search · routing & proxy"],
+  NETWORK: ["全局出站代理", "Global outbound proxy"],
+  WEBSEARCH: ["联网搜索 · 默认路由", "Web search · default routing"],
   WEBSEARCH_TAVILY: ["Tavily", "Tavily"],
   WEBSEARCH_BRAVE: ["Brave Search", "Brave Search"],
   WEBSEARCH_SERPER: ["Serper (Google)", "Serper (Google)"],
@@ -217,6 +256,8 @@ const names: Record<string, [string, string]> = {
   BASE_URL: ["接口地址", "Base URL"],
   API_KEY: ["API 密钥", "API key"],
   PROXY: ["代理地址", "Proxy URL"],
+  GLOBAL_PROXY: ["全局代理地址", "Global proxy URL"],
+  NO_PROXY: ["免代理主机列表（NO_PROXY）", "Bypass proxy hosts (NO_PROXY)"],
   INPUT_MICROS: ["输入单价", "Input price"],
   OUTPUT_MICROS: ["输出单价", "Output price"],
   THINKING_TYPE: ["思考模式", "Thinking mode"],

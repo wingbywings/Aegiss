@@ -15,6 +15,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/capability"
 	"github.com/wingbywings/Aegiss/internal/credential"
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/taskplan"
@@ -39,6 +40,7 @@ type Engine struct {
 	ProjectRedactor    func(context.Context, int64) (func(string) string, error)
 	Memory             *MemoryService
 	WebSearch          *websearch.Client
+	GlobalProxy        egressproxy.Config
 }
 
 func (e Engine) Run(ctx context.Context) {

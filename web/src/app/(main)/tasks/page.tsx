@@ -220,9 +220,7 @@ function TaskIndex({ project }: { project: string }) {
                   </td>
                   <td>
                     <div className="flex items-center justify-end gap-1 whitespace-nowrap">
-                      <div className="hidden sm:block">
-                        <TaskControls task={x} reload={reload} compact />
-                      </div>
+                      <TaskControls task={x} reload={reload} compact />
                       <DeleteResource compact task={x} onDeleted={() => void reload()} />
                       <Link
                         href={href(x.id)}

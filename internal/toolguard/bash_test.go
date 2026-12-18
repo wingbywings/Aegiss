@@ -12,6 +12,8 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
 
 func TestBashForeground(t *testing.T) {
@@ -106,5 +108,93 @@ func TestBashBackgroundMemory(t *testing.T) {
 	out, err := mgr.Output(info.ID, 1024)
 	if !done || info.Status != actool.TaskFailed || err != nil || !strings.Contains(out, "memory limit exceeded") {
 		t.Fatalf("background memory limit not surfaced: %+v, output %q, error %v", info, out, err)
+	}
+}
+
+func TestBashReceivesGlobalProxyEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell syntax")
+	}
+	t.Cleanup(egressproxy.ResetGlobal)
+	egressproxy.SetGlobal(egressproxy.Config{
+		ProxyURL: "http://127.0.0.1:7890",
+		NoProxy:  "searxng,.local",
+	})
+	tc := &actool.ToolContext{WorkingDir: t.TempDir()}
+	res, err := NewBash().Call(context.Background(), []byte(`{"command":"printf '%s|%s|%s' \"$HTTP_PROXY\" \"$HTTPS_PROXY\" \"$NO_PROXY\""}`), tc)
+	if err != nil || res.IsError {
+		t.Fatalf("bash call failed: %v %s", err, res.Flatten())
+	}
+	want := "http://127.0.0.1:7890|http://127.0.0.1:7890|localhost,127.0.0.1,::1,searxng,.local"
+	if res.Flatten() != want {
+		t.Fatalf("proxy env = %q, want %q", res.Flatten(), want)
+	}
+}
+
+func TestBashReturnsSandboxInitErrorInsteadOfFallback(t *testing.T) {
+	prev := sandbox.Default()
+	t.Cleanup(func() { sandbox.SetDefault(prev) })
+
+	sandbox.SetDefault(sandbox.NewFailed(sandbox.Config{Mode: sandbox.ModeDocker}, errors.New("bad docker host")))
+	dir := t.TempDir()
+	tc := &actool.ToolContext{WorkingDir: dir}
+	res, err := NewBash().Call(WithWorkspace(context.Background(), dir), []byte(`{"command":"echo hi"}`), tc)
+	if err != nil {
+		t.Fatalf("unexpected tool error: %v", err)
+	}
+	msg := res.Flatten()
+	if !res.IsError || !strings.Contains(msg, "Docker sandbox initialization failed") || !strings.Contains(msg, "bad docker host") {
+		t.Fatalf("expected sandbox init error, got: %q (isError=%v)", msg, res.IsError)
+	}
+	if strings.Contains(msg, "bubblewrap") {
+		t.Fatalf("must not fall back to bubblewrap error when Docker sandbox failed init: %q", msg)
+	}
+}
+
+func TestMissingBubblewrapErrorIncludesContainerHint(t *testing.T) {
+	orig := runningInContainer
+	t.Cleanup(func() { runningInContainer = orig })
+
+	runningInContainer = func() bool { return false }
+	if got := missingBubblewrapError().Error(); got != "local commands require bubblewrap or the Docker sandbox" {
+		t.Fatalf("host error = %q", got)
+	}
+
+	runningInContainer = func() bool { return true }
+	got := missingBubblewrapError().Error()
+	if !strings.Contains(got, "AEGISS_SANDBOX_MODE=docker") || !strings.Contains(got, "AEGISS_HOST_DATA_DIR") {
+		t.Fatalf("container error missing docker sandbox hint: %q", got)
+	}
+}
+
+func TestRewriteSandboxPaths(t *testing.T) {
+	root := t.TempDir()
+	out := rewriteSandboxPaths("saved to "+filepath.Join(root, ".tool-out", "spill.txt"), root)
+	want := "saved to " + filepath.ToSlash(filepath.Join("/workspace", ".tool-out", "spill.txt"))
+	if filepath.ToSlash(out) != want {
+		t.Fatalf("rewritten = %q, want %q", out, want)
+	}
+	if got := rewriteSandboxPaths("keep /etc/hosts", "/"); got != "keep /etc/hosts" {
+		t.Fatalf("root=/ should be no-op, got %q", got)
+	}
+}
+
+func TestCaptureSpillPathRewrittenInSandbox(t *testing.T) {
+	localRoot := t.TempDir()
+	outDir := filepath.Join(localRoot, ".tool-out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tc := &actool.ToolContext{
+		MaxOutputChars: 64,
+		OutputDir:      outDir,
+	}
+	captured := actool.Capture(tc, strings.Repeat("A", 200))
+	rewritten := rewriteSandboxPaths(captured, localRoot)
+	if strings.Contains(rewritten, localRoot) {
+		t.Fatalf("rewritten output still exposes host path %q: %q", localRoot, rewritten)
+	}
+	if !strings.Contains(rewritten, "/workspace/.tool-out/") {
+		t.Fatalf("expected /workspace/.tool-out/ in rewritten output, got %q", rewritten)
 	}
 }

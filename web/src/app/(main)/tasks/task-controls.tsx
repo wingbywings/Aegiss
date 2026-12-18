@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 
-import { Pause, Play, Square } from "lucide-react";
+import { Pause, Play, RotateCcw, Square } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -111,12 +111,16 @@ export function TaskControls({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const paused = task.status === "paused";
-  if (!paused && task.status !== "open") return null;
-  async function run(action: "pause" | "resume" | "cancel") {
+  const active = task.status === "open" || paused;
+  const restartable = task.status === "cancelled" || task.status === "failed" || task.status === "achieved";
+  if (!active && !restartable) return null;
+  async function run(action: "pause" | "resume" | "cancel" | "restart") {
     if (
       action === "cancel" &&
       !window.confirm(
-        (locale === "zh" ? "终止任务后无法恢复，确认终止" : "Permanently stop task") + " #" + task.id + "?",
+        locale === "zh"
+          ? `确认停止任务 #${task.id}？停止后可随时重启。`
+          : `Stop task #${task.id}? You can restart it later.`,
       )
     )
       return;
@@ -132,24 +136,39 @@ export function TaskControls({
     }
   }
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(paused ? "resume" : "pause")}>
-        {paused ? <Play /> : <Pause />}
-        {paused ? copy.resume : copy.pause}
-      </Button>
-      {(!compact || !paused) && (
+    <div className={compact ? "flex items-center gap-1" : "flex flex-wrap items-center gap-2"}>
+      {restartable && (
         <Button
-          size={compact ? "icon-sm" : "sm"}
-          title={copy.abort}
-          aria-label={compact ? `${copy.abort} #${task.id}` : copy.abort}
+          size="sm"
           variant="outline"
-          className="text-destructive"
+          title={copy.restart}
+          aria-label={compact ? `${copy.restart} #${task.id}` : copy.restart}
           disabled={busy}
-          onClick={() => void run("cancel")}
+          onClick={() => void run("restart")}
         >
-          <Square />
-          {!compact && copy.abort}
+          <RotateCcw />
+          {copy.restart}
         </Button>
+      )}
+      {active && (
+        <>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(paused ? "resume" : "pause")}>
+            {paused ? <Play /> : <Pause />}
+            {paused ? copy.resume : copy.pause}
+          </Button>
+          <Button
+            size="sm"
+            title={copy.abort}
+            aria-label={compact ? `${copy.abort} #${task.id}` : copy.abort}
+            variant="outline"
+            className="text-destructive"
+            disabled={busy}
+            onClick={() => void run("cancel")}
+          >
+            <Square />
+            {copy.abort}
+          </Button>
+        </>
       )}
       {error && (
         <span role="alert" className="text-xs text-destructive">

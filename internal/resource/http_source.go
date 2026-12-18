@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 )
 
 var ErrHTTPSource = errors.New("configured HTTP resource could not be read")
@@ -47,6 +49,7 @@ func httpsEndpoint(endpoint string, roots *x509.CertPool) (string, *http.Client,
 func httpsClient(roots *x509.CertPool) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
+			Proxy: egressproxy.ProxyFunc(""),
 			ForceAttemptHTTP2: true, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
 			IdleConnTimeout: 30 * time.Second, TLSClientConfig: &tls.Config{RootCAs: roots}, MaxResponseHeaderBytes: 32 << 10,
 		},

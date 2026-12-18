@@ -14,29 +14,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/httpidentity"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"golang.org/x/net/html"
-	"golang.org/x/net/http/httpproxy"
 )
 
-func proxyFromEnv(req *http.Request) (*url.URL, error) {
-	if req == nil || req.URL == nil {
-		return nil, nil
-	}
-	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+func proxyFromGlobalOrEnv(req *http.Request) (*url.URL, error) {
+	return egressproxy.ResolveForRequest("", req)
 }
 
-func newSearchHTTPClient(proxyRaw string, useProxy, allowPrivate bool, timeout time.Duration) *http.Client {
+func newSearchHTTPClient(useProxy, allowPrivate bool, timeout time.Duration) *http.Client {
 	tr := &http.Transport{}
 	if useProxy {
-		if strings.TrimSpace(proxyRaw) != "" {
-			if pu, err := url.Parse(strings.TrimSpace(proxyRaw)); err == nil {
-				tr.Proxy = http.ProxyURL(pu)
-			}
-		} else {
-			tr.Proxy = proxyFromEnv
-		}
+		tr.Proxy = proxyFromGlobalOrEnv
 	} else if !allowPrivate {
 		tr.DialContext = webfetch.DialPublicContext
 	}
@@ -66,11 +57,9 @@ func newSearchHTTPClient(proxyRaw string, useProxy, allowPrivate bool, timeout t
 
 func (rt *providerRuntime) doRequest(ctx context.Context, req *http.Request) (int, []byte, error) {
 	httpClient := rt.directHTTP
-	useProxy := rt.proxy != ""
-	if !useProxy {
-		if pu, err := proxyFromEnv(req); err == nil && pu != nil {
-			useProxy = true
-		}
+	useProxy := false
+	if pu, err := proxyFromGlobalOrEnv(req); err == nil && pu != nil {
+		useProxy = true
 	}
 	if useProxy {
 		if !rt.allowPrivate {

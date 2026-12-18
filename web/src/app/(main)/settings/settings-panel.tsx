@@ -19,6 +19,7 @@ import {
   fieldName,
   groupTitle,
   modelTestMessage,
+  networkProxyMessage,
   type Setting,
   tokenValidationMessage,
   webSearchDefaultEndpoints,
@@ -275,12 +276,14 @@ export function InstanceSettings({
             : "Set · leave blank to keep"
         : f.kind === "price"
           ? "0–1000000"
-          : f.key.endsWith("_PROXY")
-            ? "http(s):// · socks5://"
-            : f.kind === "url"
-              ? webSearchDefaultURL(f.key) ||
-                (f.key === "AEGISS_WEBSEARCH_SEARXNG_BASE_URL" ? "http://searxng:8080" : "https://")
-              : "";
+          : f.kind === "proxy" || (f.key.endsWith("_PROXY") && f.key !== "AEGISS_NO_PROXY")
+            ? "http(s):// · socks5(h)://"
+            : f.key === "AEGISS_NO_PROXY"
+              ? "localhost,127.0.0.1,::1,searxng,.local"
+              : f.kind === "url"
+                ? webSearchDefaultURL(f.key) ||
+                  (f.key === "AEGISS_WEBSEARCH_SEARXNG_BASE_URL" ? "http://searxng:8080" : "https://")
+                : "";
     return (
       <div key={f.key} className={"min-w-0 space-y-1.5 " + (focus === f.key ? "rounded ring-2 ring-primary p-2" : "")}>
         <div className="flex items-center justify-between gap-2 text-sm">
@@ -352,11 +355,19 @@ export function InstanceSettings({
             onChange={(e) => edit(f, e.target.value)}
           />
         )}
-        {f.key === "AEGISS_WEBSEARCH_PROXY" && (
+        {f.key === "AEGISS_GLOBAL_PROXY" && (
           <p className="text-xs text-muted-foreground">
             {t(
-              "提示：该代理会被所有联网搜索引擎共用，设置不安全的代理可能会造成 API 密钥与搜索内容泄露的风险。",
-              "Note: this proxy is shared by all web search engines. Configuring an untrusted proxy may risk exposing API keys and queries.",
+              "提示：Agent 的 WebFetch、web_search、浏览器中继、MCP 与沙箱/本地命令默认共享该代理；配置不安全的代理可能存在请求内容与外发凭据泄露风险。",
+              "Note: WebFetch, web_search, browser relay, MCP, and sandbox/local commands share this proxy by default. An untrusted proxy may expose outbound requests.",
+            )}
+          </p>
+        )}
+        {f.key === "AEGISS_NO_PROXY" && (
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "以逗号分隔的直连域名、IP 或 CIDR（本机回环 localhost / 127.0.0.1 / ::1 默认自动跳过代理）。",
+              "Comma-separated hosts, domains, IPs, or CIDRs to bypass the proxy (loopback localhost / 127.0.0.1 / ::1 are bypassed automatically).",
             )}
           </p>
         )}
@@ -588,6 +599,27 @@ export function InstanceSettings({
                       : "These values are read before startup. Change the deployment and restart to apply."}
                   </p>
                 )}
+                {id === "NETWORK" && (
+                  <div className="space-y-2 text-sm">
+                    {warning && !dirty && (
+                      <p role="alert" className="text-destructive">
+                        {t(...networkProxyMessage(snapshot.resource_errors?.NETWORK))}
+                      </p>
+                    )}
+                    <p>
+                      {t(
+                        "统一配置 Agent 所有网络出口（WebFetch、web_search、公开浏览器中继、公开网页读取、MCP 服务以及沙箱/本地 Bash 工具）默认使用的全局出站代理；LLM 模型、Jev 审批与系统更新仍各自独立配置。保存后立即热生效，无需重启。",
+                        "Configure one global outbound proxy shared by all Agent network egresses (WebFetch, web_search, public browser relay, public page fetch, MCP, and sandbox/local Bash). LLM models, Jev reviewers, and system updates keep their own proxy fields. Applies immediately on save.",
+                      )}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {t(
+                        "本机部署可填写 http://127.0.0.1:<端口> 或 socks5h://127.0.0.1:<端口>（沙箱容器内会自动将回环地址映射为 host.docker.internal）；若主服务运行在 Docker 内，请直接填写 http://host.docker.internal:<端口> 并在宿主机代理开启「允许局域网连接」。纯 TUN Fake-IP（198.18.0.0/15）模式也可在清空代理后设置 AEGISS_PUBLIC_DNS_FALLBACK=google。",
+                        "On native hosts use http://127.0.0.1:<port> or socks5h://127.0.0.1:<port> (Docker sandbox containers rewrite loopback to host.docker.internal automatically). If Aegiss itself runs in Docker, enter http://host.docker.internal:<port> and enable Allow LAN on your host proxy. For TUN Fake-IP (198.18.0.0/15) without an HTTP proxy, clear Proxy URL and set AEGISS_PUBLIC_DNS_FALLBACK=google.",
+                      )}
+                    </p>
+                  </div>
+                )}
                 {id === "WEBSEARCH" && (
                   <div className="space-y-2 text-sm">
                     {warning && !dirty && (
@@ -597,8 +629,8 @@ export function InstanceSettings({
                     )}
                     <p>
                       {t(
-                        "为通用助手和任务 Worker 提供内置 web_search 能力。各引擎在下方的独立卡片按需配置；DuckDuckGo 免密钥、无需配置，默认自动兜底。",
-                        "Provides built-in web_search for General Assistant and task Workers. Configure each engine independently below; DuckDuckGo requires no API key or setup and serves as the default fallback.",
+                        "为通用助手和任务 Worker 提供内置 web_search 能力，出站请求自动使用「执行与资源 → 全局代理」的配置。各引擎在下方的独立卡片按需配置；DuckDuckGo 免密钥、无需配置，默认自动兜底。",
+                        "Provides built-in web_search for General Assistant and task Workers, automatically using the proxy configured under Execution → Network proxy. Configure each engine independently below; DuckDuckGo requires no API key or setup and serves as the default fallback.",
                       )}
                     </p>
                     <p className="text-xs text-muted-foreground">
@@ -642,7 +674,7 @@ export function InstanceSettings({
                 <div className="grid gap-4 md:grid-cols-2">{items.map((f) => input(f))}</div>
                 {!dirty &&
                   snapshot.initialized?.[id] &&
-                  (["EMBEDDING", standby, "WEBSEARCH"].includes(id) || id.startsWith("WEBSEARCH_")) && (
+                  (["EMBEDDING", standby, "NETWORK", "WEBSEARCH"].includes(id) || id.startsWith("WEBSEARCH_")) && (
                     <ConnectionTest key={snapshot.revision} group={id} />
                   )}
               </fieldset>

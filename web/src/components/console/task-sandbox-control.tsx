@@ -74,29 +74,40 @@ export function TaskSandboxControl({ taskId }: { taskId: number }) {
         </p>
       )}
       {local && (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3">
-          <dt className="text-muted-foreground">{t("任务目录", "Task directory")}</dt>
-          <dd className="min-w-0 break-all">
-            <code>explorations/{taskId}/</code>{" "}
-            <span className="text-muted-foreground">
-              {t("（相对于实例数据目录）", "(relative to the instance data directory)")}
-            </span>
-          </dd>
-          <dt className="text-muted-foreground">{t("文件访问", "File access")}</dt>
-          <dd>
-            {t(
-              "内置文件工具只能访问本任务目录及其子目录。",
-              "Built-in file tools are restricted to this task directory and its subdirectories.",
-            )}
-          </dd>
-          <dt className="text-muted-foreground">{t("命令执行", "Commands")}</dt>
-          <dd>
-            {t(
-              "Bash 命令经过检查后在 Aegiss 服务环境中运行，未使用 Docker 隔离，可能访问任务目录以外的资源。",
-              "Bash commands run in the Aegiss service environment after checks. Without Docker isolation, they may access resources outside the task directory.",
-            )}
-          </dd>
-        </dl>
+        <>
+          {(status?.available === false || Boolean(status?.error)) && (
+            <p role="alert" className="break-words text-destructive">
+              {t(
+                "当前环境本地命令隔离不可用，Bash 与本地 stdio MCP 将无法执行。",
+                "Local command isolation is unavailable in this environment; Bash and local stdio MCP cannot run.",
+              )}
+              {status?.error ? ` ${status.error}` : ""}
+            </p>
+          )}
+          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3">
+            <dt className="text-muted-foreground">{t("任务目录", "Task directory")}</dt>
+            <dd className="min-w-0 break-all">
+              <code>explorations/{taskId}/</code>{" "}
+              <span className="text-muted-foreground">
+                {t("（相对于实例数据目录）", "(relative to the instance data directory)")}
+              </span>
+            </dd>
+            <dt className="text-muted-foreground">{t("文件访问", "File access")}</dt>
+            <dd>
+              {t(
+                "内置文件工具只能访问本任务目录及其子目录。",
+                "Built-in file tools are restricted to this task directory and its subdirectories.",
+              )}
+            </dd>
+            <dt className="text-muted-foreground">{t("命令执行", "Commands")}</dt>
+            <dd>
+              {t(
+                "Bash 命令通过系统沙箱（macOS sandbox-exec / Linux bubblewrap）限制在工作区中运行；若环境不支持且未启用 Docker 沙箱，命令将被拒绝。",
+                "Bash commands run confined to the workspace via OS sandboxing (macOS sandbox-exec / Linux bubblewrap); if unsupported without Docker sandbox, execution is rejected.",
+              )}
+            </dd>
+          </dl>
+        </>
       )}
       {docker && !ready && (
         <p role="alert" className="break-words text-destructive">

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -42,7 +43,7 @@ func runGuardedBashBackground(tc *actool.ToolContext, cfg Config, command string
 		dir = scope.dir
 		scope.CloseFD()
 	}
-	env := append([]string{}, EnsureTempEnv(tc.WorkingDir, tc.Env)...)
+	env := append([]string{}, MergeEnv(egressproxy.EnvVars("", "", false), EnsureTempEnv(tc.WorkingDir, tc.Env))...)
 	// Pass the command as data, not shell syntax in the trampoline.
 	env = append(env, backgroundExe+"="+exe, backgroundCommand+"="+command,
 		backgroundTimeout+"="+timeout.String(), backgroundCgroup+"="+dir,
@@ -184,9 +185,10 @@ func runGuardedBashBackgroundSandbox(tc *actool.ToolContext, mgr *sandbox.Manage
 		return actool.Errorf("Error: failed to start background command: " + err.Error()), nil
 	}
 	mgrTasks.Background(t.ID)
+	outputPath := rewriteSandboxPaths(t.OutputPath, sbCfg.LocalRootFor(target))
 	return actool.Text(fmt.Sprintf(
 		"Running in background as %s. Output file: %s\nUse TaskOutput{task_id:%q} or Read to read its output; you are notified when it completes.",
-		t.ID, t.OutputPath, t.ID)), nil
+		t.ID, outputPath, t.ID)), nil
 }
 
 func runBackgroundHelperSandbox(cfg Config, target sandbox.Target, workDir, command string, timeout time.Duration) int {

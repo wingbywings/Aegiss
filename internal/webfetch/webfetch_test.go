@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -345,5 +346,54 @@ func TestSyntheticDNSFallback(t *testing.T) {
 	_ = conn.Close()
 	if len(dialed) != 2 || dialed[0] != "52.142.124.215:443" || dialed[1] != "198.18.228.19:443" {
 		t.Fatalf("unexpected dial sequence: %v", dialed)
+	}
+}
+
+func TestGlobalProxyBypassesSyntheticDNSAndHonorsPrecedence(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "")
+	t.Setenv("AEGISS_PUBLIC_DNS_FALLBACK", "")
+	t.Setenv("AEGISS_WEBFETCH_PROXY", "")
+	t.Cleanup(egressproxy.ResetGlobal)
+
+	var globalCalls, specificCalls atomic.Int32
+	globalProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		globalCalls.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, "via-global-proxy")
+	}))
+	defer globalProxy.Close()
+	specificProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		specificCalls.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, "via-specific-proxy")
+	}))
+	defer specificProxy.Close()
+
+	// 1. Global proxy routes public URL even when local DNS returns Fake-IP 198.18.0.0/15.
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: globalProxy.URL})
+	res := callFetch(t, New(actool.WebFetchConfig{}), "http://93.184.216.34/docs", false)
+	if res.IsError || !strings.Contains(res.Flatten(), "via-global-proxy") || globalCalls.Load() != 1 {
+		t.Fatalf("expected global proxy to serve request, got res=%+v calls=%d", res, globalCalls.Load())
+	}
+
+	// 2. AEGISS_WEBFETCH_PROXY overrides AEGISS_GLOBAL_PROXY.
+	t.Setenv("AEGISS_WEBFETCH_PROXY", specificProxy.URL)
+	res = callFetch(t, New(actool.WebFetchConfig{}), "http://93.184.216.34/docs", false)
+	if res.IsError || !strings.Contains(res.Flatten(), "via-specific-proxy") || specificCalls.Load() != 1 {
+		t.Fatalf("expected AEGISS_WEBFETCH_PROXY to override global proxy, got res=%+v calls=%d", res, specificCalls.Load())
+	}
+
+	// 3. Closed global proxy does not fall back to direct or report ErrSyntheticDNS.
+	t.Setenv("AEGISS_WEBFETCH_PROXY", "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: "http://" + closedAddr})
+	res = callFetch(t, New(actool.WebFetchConfig{}), "http://93.184.216.34/docs", false)
+	if !res.IsError || strings.Contains(res.Flatten(), "synthetic DNS") || !strings.Contains(res.Flatten(), "connection refused") {
+		t.Fatalf("expected proxy connection refused without synthetic DNS fallback, got %+v", res)
 	}
 }

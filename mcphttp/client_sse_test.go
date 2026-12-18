@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 )
 
 func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
@@ -121,5 +124,49 @@ func TestMCPOriginBoundaries(t *testing.T) {
 	}
 	if got, err := readSSEEndpoint(bufio.NewReader(strings.NewReader("data: /post\n")), base); err != nil || got != "https://example.org/post" {
 		t.Fatal("relative endpoint")
+	}
+}
+
+func TestRemoteMCPUsesGlobalProxyAndBypassesLoopback(t *testing.T) {
+	t.Cleanup(egressproxy.ResetGlobal)
+
+	var proxyCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`)
+	}))
+	defer proxy.Close()
+
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: proxy.URL})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := New(ctx, "remote", "http://93.184.216.34/mcp", nil, false)
+	if err != nil {
+		t.Fatalf("New via global proxy failed: %v", err)
+	}
+	_ = c.Close()
+	if proxyCalls.Load() < 1 {
+		t.Fatalf("expected remote MCP HTTP client to route through global proxy")
+	}
+
+	// Loopback MCP server must bypass global proxy.
+	var directCalls atomic.Int32
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`)
+	}))
+	defer localSrv.Close()
+
+	before := proxyCalls.Load()
+	cLocal, err := New(ctx, "local", localSrv.URL, nil, false)
+	if err != nil {
+		t.Fatalf("New loopback failed: %v", err)
+	}
+	_ = cLocal.Close()
+	if directCalls.Load() < 1 || proxyCalls.Load() != before {
+		t.Fatalf("expected loopback MCP server to bypass global proxy (direct=%d, proxyDelta=%d)", directCalls.Load(), proxyCalls.Load()-before)
 	}
 }

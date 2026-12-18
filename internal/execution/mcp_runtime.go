@@ -26,6 +26,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/credential"
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
 	"github.com/wingbywings/Aegiss/mcphttp"
@@ -163,13 +164,16 @@ type stdioMCPClient struct {
 }
 
 func newStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, server, workDir, command string, env map[string]string, args ...string) (*stdioMCPClient, error) {
-	if mgr != nil && mgr.Enabled() {
-		if target, ok := sandbox.TargetFrom(ctx); ok {
-			return newSandboxStdioMCPClient(ctx, mgr, target, server, workDir, command, env, args...)
+	if mgr != nil {
+		if err := mgr.InitErr(); err != nil {
+			return nil, fmt.Errorf("docker sandbox initialization failed: %w", err)
 		}
-	}
-	if mgr != nil && mgr.Enabled() {
-		return nil, errors.New("missing sandbox target")
+		if mgr.Enabled() {
+			if target, ok := sandbox.TargetFrom(ctx); ok {
+				return newSandboxStdioMCPClient(ctx, mgr, target, server, workDir, command, env, args...)
+			}
+			return nil, errors.New("missing sandbox target")
+		}
 	}
 	cmd := exec.Command(command, args...)
 	if strings.TrimSpace(workDir) != "" {
@@ -183,6 +187,9 @@ func newStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, server, workDi
 	}
 	for k, v := range env {
 		extraEnv = append(extraEnv, k+"="+v)
+	}
+	if proxyEnv := egressproxy.EnvVars("", "", false); len(proxyEnv) > 0 {
+		extraEnv = toolguard.MergeEnv(proxyEnv, extraEnv)
 	}
 	if len(extraEnv) > 0 {
 		cmd.Env = toolguard.MergeEnv(os.Environ(), extraEnv)
@@ -233,7 +240,8 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 	if strings.TrimSpace(workDir) != "" {
 		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), workDir)
 	}
-	sandboxProxyURL := stripURLCredentials(mgr.Config().ProxyURL)
+	effProxy, _ := mgr.EffectiveProxyConfig()
+	sandboxProxyURL := stripURLCredentials(effProxy)
 	adaptedArgs := adaptSandboxMCPArgs(args, sandboxProxyURL)
 	envSlice := buildSandboxMCPEnv(mgr, env)
 	stream, err := mgr.ExecStream(ctx, target, sandbox.ExecSpec{
@@ -395,10 +403,16 @@ func buildSandboxMCPEnv(mgr *sandbox.Manager, userEnv map[string]string) []strin
 		}
 		merged[k] = v
 	}
-	if mgr != nil && strings.TrimSpace(mgr.Config().ProxyURL) != "" {
-		for _, kv := range mgr.ProxyEnv(true) {
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				merged[k] = v
+	if mgr != nil {
+		if effProxy, effNoProxy := mgr.EffectiveProxyConfig(); effProxy != "" {
+			for _, kv := range mgr.ProxyEnvWithURL(effProxy) {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					merged[k] = v
+				}
+			}
+			if effNoProxy != "" {
+				merged["NO_PROXY"] = effNoProxy
+				merged["no_proxy"] = effNoProxy
 			}
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
 
 func TestPlannerWakeSignals(t *testing.T) {
@@ -34,5 +36,26 @@ func TestPlannerWakeSignals(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("missing %q in %s", want, msg)
 		}
+	}
+}
+
+func TestPlannerVisibleDirUsesContainerWorkDirInDockerSandbox(t *testing.T) {
+	hostDir := "/data/tasks/42"
+	if got := plannerVisibleDir(hostDir, nil); got != hostDir {
+		t.Fatalf("nil sandbox visible dir = %q, want %q", got, hostDir)
+	}
+	localMgr, err := sandbox.New(sandbox.Config{Mode: sandbox.ModeLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plannerVisibleDir(hostDir, localMgr); got != hostDir {
+		t.Fatalf("local sandbox visible dir = %q, want %q", got, hostDir)
+	}
+	dockerMgr, err := sandbox.New(sandbox.Config{Mode: sandbox.ModeDocker, DockerHost: "http://127.0.0.1:2375"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plannerVisibleDir(hostDir, dockerMgr); got != sandbox.ContainerWorkDir {
+		t.Fatalf("docker sandbox visible dir = %q, want %q", got, sandbox.ContainerWorkDir)
 	}
 }

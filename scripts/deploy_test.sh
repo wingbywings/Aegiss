@@ -160,8 +160,18 @@ chmod +x "$BIN_STUB/docker" "$BIN_STUB/curl"
   test -f "${REPO_ROOT}/Dockerfile.sandbox"
   assert_contains "${REPO_ROOT}/Dockerfile.sandbox" "USER 1000:1000" "Dockerfile.sandbox runs non-root"
   assert_contains docker-compose.yml "docker-proxy:" "docker-compose defines docker-proxy"
+  assert_contains docker-compose.yml "AEGISS_DOCKER_PROXY_USER:-0:0" "docker-compose sets docker-proxy user default"
   assert_contains docker-compose.yml "host.docker.internal:host-gateway" "docker-compose maps host.docker.internal"
   pass "install.sh created .env and ran compose up"
+
+  # Verify warning when .env keeps AEGISS_SANDBOX_MODE=local and recovery with --with-sandbox
+  sed 's|^AEGISS_SANDBOX_MODE=.*|AEGISS_SANDBOX_MODE=local|' .env > .env.tmp && mv .env.tmp .env
+  PATH="$BIN_STUB:$PATH" AEGISS_TEST_STUB_STATE="$STATE_STUB" AEGISS_NONINTERACTIVE=1 AEGISS_HEALTH_TIMEOUT=6 \
+    ./install.sh --docker --skip-pull --yes >/dev/null 2>"$TMP_DIR/local-warn.err"
+  assert_contains "$TMP_DIR/local-warn.err" "AEGISS_SANDBOX_MODE=local" "install.sh warns when .env keeps local mode"
+  PATH="$BIN_STUB:$PATH" AEGISS_TEST_STUB_STATE="$STATE_STUB" AEGISS_NONINTERACTIVE=1 AEGISS_HEALTH_TIMEOUT=6 \
+    ./install.sh --docker --with-sandbox --skip-pull --yes >/dev/null 2>&1
+  assert_eq "$(sed -n 's/^AEGISS_SANDBOX_MODE=//p' .env | tail -n 1)" "docker" "--with-sandbox restores docker mode"
 
   # Verify --tag updates AEGISS_IMAGE for default and custom registry:port/repo images
   TAG_WORK="$TMP_DIR/tag-work"

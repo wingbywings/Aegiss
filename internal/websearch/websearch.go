@@ -52,7 +52,6 @@ type ProviderConfig struct {
 
 type Config struct {
 	Provider   string // "" / "auto" | "tavily" | "brave" | "serper" | "searxng" | "duckduckgo" | "disabled"
-	Proxy      string
 	Timeout    time.Duration
 	Tavily     ProviderConfig
 	Brave      ProviderConfig
@@ -85,7 +84,6 @@ func ConfigFromLookup(get func(string) string) Config {
 	}
 	return Config{
 		Provider: strings.TrimSpace(get("AEGISS_WEBSEARCH_PROVIDER")),
-		Proxy:    strings.TrimSpace(get("AEGISS_WEBSEARCH_PROXY")),
 		Tavily: ProviderConfig{
 			APIKey:  strings.TrimSpace(get("AEGISS_WEBSEARCH_TAVILY_API_KEY")),
 			BaseURL: strings.TrimSpace(get("AEGISS_WEBSEARCH_TAVILY_BASE_URL")),
@@ -149,7 +147,6 @@ func Reason(err error) string {
 type providerRuntime struct {
 	name         string
 	cfg          ProviderConfig
-	proxy        string
 	allowPrivate bool
 	directHTTP   *http.Client
 	proxyHTTP    *http.Client
@@ -166,12 +163,6 @@ func NewClient(cfg Config) (*Client, error) {
 	selected := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if selected != "" && selected != "auto" && selected != "disabled" && !slices.Contains(autoPriority, selected) {
 		return nil, fmt.Errorf("%w: unsupported provider %q", ErrConfig, cfg.Provider)
-	}
-	if strings.TrimSpace(cfg.Proxy) != "" {
-		pu, err := url.Parse(strings.TrimSpace(cfg.Proxy))
-		if err != nil || pu.Hostname() == "" || !slices.Contains([]string{"http", "https", "socks5"}, strings.ToLower(pu.Scheme)) {
-			return nil, fmt.Errorf("%w: invalid proxy URL", ErrURL)
-		}
 	}
 
 	timeout := cfg.Timeout
@@ -195,10 +186,9 @@ func NewClient(cfg Config) (*Client, error) {
 		runtimes[name] = &providerRuntime{
 			name:         name,
 			cfg:          pcfg,
-			proxy:        strings.TrimSpace(cfg.Proxy),
 			allowPrivate: allowPrivate,
-			directHTTP:   newSearchHTTPClient("", false, allowPrivate, timeout),
-			proxyHTTP:    newSearchHTTPClient(cfg.Proxy, true, allowPrivate, timeout),
+			directHTTP:   newSearchHTTPClient(false, allowPrivate, timeout),
+			proxyHTTP:    newSearchHTTPClient(true, allowPrivate, timeout),
 		}
 	}
 

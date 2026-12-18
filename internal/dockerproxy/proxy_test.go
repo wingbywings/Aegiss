@@ -305,7 +305,7 @@ func validCreateSpec(hostDataDir string, allowNetRaw bool) map[string]any {
 		hc["SecurityOpt"] = []string{"no-new-privileges:true"}
 	}
 	return map[string]any{
-		"Image":        "ruoji6/aegiss-sandbox:latest",
+		"Image":        "ghcr.io/wingbywings/aegiss-sandbox:latest",
 		"Hostname":     "task-42",
 		"User":         "1000:1000",
 		"WorkingDir":   "/workspace",
@@ -504,6 +504,7 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 		{"Tmpfs suid", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Tmpfs"] = map[string]string{"/tmp": "rw,suid,nodev"} })},
 		{"missing managed label", "aegiss-sbx-1", mutate(func(s map[string]any, _ map[string]any) { delete(s["Labels"].(map[string]string), "aegiss.managed") })},
 		{"bad runtime", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Runtime"] = "evil-runtime" })},
+		{"arbitrary ExtraHosts", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["ExtraHosts"] = []string{"evil.example:127.0.0.1"} })},
 	}
 
 	for _, tc := range badCases {
@@ -513,6 +514,17 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("case %q: got %d (%s), want 403", tc.desc, resp.StatusCode, string(data))
 		}
+	}
+
+	// Verify host.docker.internal:host-gateway ExtraHosts is permitted.
+	allowExtraHost := mutate(func(_ map[string]any, hc map[string]any) {
+		hc["ExtraHosts"] = []string{"host.docker.internal:host-gateway"}
+	})
+	extraResp := doProxyReq(t, ts.URL, tok, http.MethodPost, "/v1.43/containers/create?name=aegiss-sbx-extrahost", allowExtraHost)
+	extraData, _ := io.ReadAll(extraResp.Body)
+	extraResp.Body.Close()
+	if extraResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected ExtraHosts host.docker.internal:host-gateway to succeed, got %d (%s)", extraResp.StatusCode, string(extraData))
 	}
 
 	// Verify AllowNetRaw=false forbids CapAdd: NET_RAW and requires no-new-privileges:true

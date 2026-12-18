@@ -218,3 +218,16 @@ func TestSkillUnlockAndSeedFromHistory(t *testing.T) {
 		t.Fatal("SeedUnlockFromHistory failed to replay Skill unlock")
 	}
 }
+
+func TestRewriteContainerResultRewritesHostWorkspacePaths(t *testing.T) {
+	hostRoot := t.TempDir()
+	res := actool.Text("Output saved to " + filepath.Join(hostRoot, ".tool-out", "out.txt"))
+	got := rewriteContainerResult(res, hostRoot)
+	txt := got.Flatten()
+	if strings.Contains(txt, hostRoot) {
+		t.Fatalf("hostRoot leaked in result: %q", txt)
+	}
+	if !strings.Contains(txt, "/workspace/.tool-out/") {
+		t.Fatalf("expected /workspace/.tool-out/ in result, got %q", txt)
+	}
+}

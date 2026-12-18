@@ -134,6 +134,10 @@ func playwrightEnv(old, key string) string {
 // Older encrypted documents are pruned in memory and on the next normal save.
 func retireConnectors(values Values) {
 	delete(values, "AEGISS_DIAGNOSTICS_TOKEN")
+	if legacyProxy := strings.TrimSpace(values["AEGISS_WEBSEARCH_PROXY"]); legacyProxy != "" && strings.TrimSpace(values["AEGISS_GLOBAL_PROXY"]) == "" {
+		values["AEGISS_GLOBAL_PROXY"] = legacyProxy
+	}
+	delete(values, "AEGISS_WEBSEARCH_PROXY")
 	for old, key := range playwrightKeys {
 		if values[old] != "" && values[key] == "" {
 			values[key] = values[old]

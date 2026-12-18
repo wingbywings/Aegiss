@@ -27,9 +27,12 @@ install_docker() {
     env_set AEGISS_SANDBOX_MODE "docker" .env
     ensure_sandbox_prereqs .env
   elif [ "$with_sandbox" = "0" ] && [ "$(env_get AEGISS_SANDBOX_MODE .env)" = "local" ]; then
-    :
+    warn_l "检测到 .env 中 AEGISS_SANDBOX_MODE=local：Docker 容器内无 bubblewrap，Agent 的 Bash 与本地 stdio MCP 将不可用；如需启用请传 --with-sandbox 或设为 docker 并配置绝对路径 AEGISS_HOST_DATA_DIR" \
+           "AEGISS_SANDBOX_MODE=local in .env: Agent Bash and local stdio MCP will fail inside Docker (no bubblewrap); pass --with-sandbox or set docker with an absolute AEGISS_HOST_DATA_DIR"
   elif [ "$with_sandbox" = "local" ]; then
     env_set AEGISS_SANDBOX_MODE "local" .env
+    warn_l "已禁用 Docker 沙箱（AEGISS_SANDBOX_MODE=local）：Docker 容器内无 bubblewrap，Agent 的 Bash 与本地 stdio MCP 将不可用" \
+           "Docker sandbox disabled (AEGISS_SANDBOX_MODE=local): Agent Bash and local stdio MCP will be unavailable inside Docker"
   else
     ensure_sandbox_prereqs .env
   fi
@@ -61,7 +64,7 @@ usage() {
   --local             本地源码编译部署
   --tag <TAG>         指定镜像标签（如 latest / v1.0.0）
   --with-sandbox      启用 docker-socket-proxy 与隔离沙箱（Docker 部署默认开启）
-  --no-sandbox        禁用隔离沙箱，回退为 AEGISS_SANDBOX_MODE=local
+  --no-sandbox        禁用隔离沙箱，回退为 AEGISS_SANDBOX_MODE=local（容器内 Bash 与本地 stdio MCP 将不可用）
   --skip-pull         跳过 docker compose pull
   -y, --yes           非交互模式
   -h, --help          显示帮助信息
@@ -75,7 +78,7 @@ Options:
   --local             Build and run locally from source
   --tag <TAG>         Specify image tag (e.g. latest / v1.0.0)
   --with-sandbox      Enable docker-socket-proxy & isolated sandbox (default for Docker)
-  --no-sandbox        Disable isolated sandbox and fall back to AEGISS_SANDBOX_MODE=local
+  --no-sandbox        Disable isolated sandbox and fall back to AEGISS_SANDBOX_MODE=local (Bash and local stdio MCP unavailable in Docker)
   --skip-pull         Skip docker compose pull
   -y, --yes           Non-interactive mode
   -h, --help          Show this help message

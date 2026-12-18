@@ -19,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/modelprovider"
 	"github.com/wingbywings/Aegiss/internal/settings"
@@ -161,6 +162,7 @@ func (m *runtimeManager) activate(ctx context.Context, d settings.Document, pers
 	}
 	m.mu.Lock()
 	previous := m.current
+	egressproxy.SetGlobal(next.engine.GlobalProxy)
 	m.live.ApplyEngine(next.engine)
 	m.current = next
 	m.doc = d

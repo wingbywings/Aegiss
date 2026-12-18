@@ -10,7 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
+	"github.com/wingbywings/Aegiss/internal/webfetch"
 )
 
 const publicBrowserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -30,14 +34,19 @@ func PublicBrowserURL(raw string) bool {
 }
 
 // PublicBrowser is scoped to one browser session. It never receives a
-// browser cookie, authorization header, proxy configuration or request body.
-type PublicBrowser struct{ client *http.Client }
+// browser cookie, authorization header or request body. When no global/env
+// proxy is active, connections are dialed directly with SSRF/Fake-IP checks.
+type PublicBrowser struct {
+	client      *http.Client
+	proxyClient *http.Client
+}
 
 func OpenPublicBrowser(project int64) *PublicBrowser {
 	client := httpsClient(nil)
 	client.Timeout = 12 * time.Second
 	transport := client.Transport.(*http.Transport)
 	transport.MaxConnsPerHost = 6
+	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil || port != "443" || !PublicBrowserURL("https://"+host) {
@@ -45,10 +54,20 @@ func OpenPublicBrowser(project int64) *PublicBrowser {
 		}
 		return dialPublicHTTPS(ctx, project, network, host)
 	}
-	return &PublicBrowser{client: client}
+	proxyClient := httpsClient(nil)
+	proxyClient.Timeout = 12 * time.Second
+	proxyTransport := proxyClient.Transport.(*http.Transport)
+	proxyTransport.MaxConnsPerHost = 6
+	proxyTransport.Proxy = egressproxy.ProxyFunc("")
+	return &PublicBrowser{client: client, proxyClient: proxyClient}
 }
 
-func (b *PublicBrowser) Close() { b.client.CloseIdleConnections() }
+func (b *PublicBrowser) Close() {
+	b.client.CloseIdleConnections()
+	if b.proxyClient != nil {
+		b.proxyClient.CloseIdleConnections()
+	}
+}
 
 type BrowserReply struct {
 	Status      int    `json:"status,omitempty"`
@@ -80,10 +99,25 @@ func (b *PublicBrowser) Fetch(ctx context.Context, target, kind string) BrowserR
 	// Chromium handles document navigation in a new CLI step. For CDN
 	// resources, follow only redirects that pass the same destination checks.
 	client := *b.client
+	useProxy := false
+	if _, isStdTransport := b.client.Transport.(*http.Transport); isStdTransport && b.proxyClient != nil {
+		if pu, perr := egressproxy.ResolveForRequest("", req); perr == nil && pu != nil {
+			if verr := webfetch.ValidateProxyTarget(ctx, target); verr != nil {
+				return BrowserReply{Error: "network_error"}
+			}
+			client = *b.proxyClient
+			useProxy = true
+		}
+	}
 	if kind != "document" {
 		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 			if len(via) > 5 || !PublicBrowserURL(next.URL.String()) {
 				return ErrBrowserSite
+			}
+			if useProxy {
+				if verr := webfetch.ValidateProxyTarget(next.Context(), next.URL.String()); verr != nil {
+					return verr
+				}
 			}
 			next.Header.Del("Referer")
 			return nil
@@ -93,6 +127,15 @@ func (b *PublicBrowser) Fetch(ctx context.Context, target, kind string) BrowserR
 	if err != nil {
 		if errors.Is(err, ErrSyntheticDNS) {
 			return BrowserReply{Error: "synthetic_dns_blocked"}
+		}
+		if useProxy {
+			lower := strings.ToLower(err.Error())
+			if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(lower, "connection refused") {
+				return BrowserReply{Error: "proxy_refused"}
+			}
+			if strings.Contains(lower, "proxyconnect") || strings.Contains(lower, "socks connect") {
+				return BrowserReply{Error: "proxy_network"}
+			}
 		}
 		return BrowserReply{Error: "network_error"}
 	}

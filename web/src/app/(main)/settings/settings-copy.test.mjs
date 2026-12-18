@@ -5,6 +5,7 @@ import {
   groupTitle,
   mcpServicesPath,
   modelTestMessage,
+  networkProxyMessage,
   settingsGroups,
   tokenValidationMessage,
   webSearchDefaultEndpoints,
@@ -80,11 +81,43 @@ test("embedding setup and connection failures have distinct localized diagnostic
   assert.match(embeddingMessage("embedding_database")[0], /权限/);
 });
 
-test("execution settings expose sandbox, websearch, and embeddings", () => {
+test("execution settings expose sandbox, network proxy, websearch, and embeddings", () => {
   assert.deepEqual(
     resolveSettings("sandbox").section.pages.map(([id]) => id),
-    ["sandbox", "websearch", "vectors"],
+    ["sandbox", "network", "websearch", "vectors"],
   );
+  assert.deepEqual(settingsGroups.network, ["NETWORK"]);
+  assert.equal(groupTitle("NETWORK", "zh"), "全局出站代理");
+  assert.equal(
+    fieldName(
+      {
+        key: "AEGISS_GLOBAL_PROXY",
+        group: "NETWORK",
+        kind: "proxy",
+        locked: false,
+        source: "default",
+        set: false,
+      },
+      "zh",
+    ),
+    "全局代理地址",
+  );
+  assert.equal(
+    fieldName(
+      {
+        key: "AEGISS_NO_PROXY",
+        group: "NETWORK",
+        kind: "text",
+        locked: false,
+        source: "default",
+        set: false,
+      },
+      "zh",
+    ),
+    "免代理主机列表（NO_PROXY）",
+  );
+  assert.match(networkProxyMessage("proxy_refused")[0], /host\.docker\.internal/);
+  assert.match(networkProxyMessage("proxy_auth")[1], /407/);
   assert.deepEqual(settingsGroups.websearch, [
     "WEBSEARCH",
     "WEBSEARCH_TAVILY",
@@ -92,7 +125,7 @@ test("execution settings expose sandbox, websearch, and embeddings", () => {
     "WEBSEARCH_SERPER",
     "WEBSEARCH_SEARXNG",
   ]);
-  assert.equal(groupTitle("WEBSEARCH", "zh"), "联网搜索 · 默认路由与代理");
+  assert.equal(groupTitle("WEBSEARCH", "zh"), "联网搜索 · 默认路由");
   assert.equal(groupTitle("WEBSEARCH_SEARXNG", "zh"), "SearXNG（自托管，免 API 密钥）");
   assert.equal(
     fieldName(

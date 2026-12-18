@@ -41,7 +41,7 @@
 - **新增模型**支持 OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini。可设置 Base URL、HTTP、HTTPS 或 SOCKS5 代理、思考模式、推理强度、限流和计价。修改协议、地址或代理后需重填密钥。「测试草稿」会发出一次请求，可能计费，不保存配置。
 - **回退排序**从上到下依次尝试，首个可用模型为主模型。拖动左侧手柄或点击上下箭头即可调整顺序，自动保存。关闭行内开关会禁用模型，后续选模和手动选择都会跳过它。重新启用后沿用原位置。锁定到已禁用模型的角色需重新绑定或启用该模型。
 - 全局角色绑定在「模型与角色 → 角色模型」维护，在「模型与角色 → 调用与规划策略」查看系统固定的重试、熔断、时限和巡检间隔。
-- **执行与资源**管理任务沙箱、联网搜索与向量服务。其中「联网搜索」支持为 Tavily（`AEGISS_WEBSEARCH_TAVILY_API_KEY` / `BASE_URL`）、Brave Search（`AEGISS_WEBSEARCH_BRAVE_API_KEY` / `BASE_URL`）、Serper（`AEGISS_WEBSEARCH_SERPER_API_KEY` / `BASE_URL`）与自托管 SearXNG（仅需 `AEGISS_WEBSEARCH_SEARXNG_BASE_URL` / `ALLOW_HTTP`，免 API 密钥；Compose 支持 `docker compose --profile searxng up -d` 一键启动本地实例 `http://searxng:8080`）独立配置，DuckDuckGo 免密钥无需配置；`auto` 默认按 `Tavily → Brave → Serper → SearXNG → DuckDuckGo` 优先级选择（可通过 `AEGISS_WEBSEARCH_PROVIDER` 指定引擎或 `disabled` 停用，并通过 `AEGISS_WEBSEARCH_PROXY` 统一走代理；设置页代理地址默认明文显示，仅在包含 `user:pass@` 凭据时自动掩码；Docker 部署访问宿主机代理请填写 `http://host.docker.internal:<端口>` 并在宿主机开启「允许局域网连接」，`docker-compose.yml` 已自动映射 `host.docker.internal:host-gateway`；若宿主机使用纯 TUN Fake-IP `198.18.0.0/15` 且未监听 HTTP 代理端口，请留空代理地址并设置 `AEGISS_PUBLIC_DNS_FALLBACK=google`），各引擎卡片均支持保存后独立执行连通性测试。Web 选择的 CA 文件须为服务端已有的绝对路径，位于 `AEGISS_SETTINGS_ROOT` 下，默认为程序旁的 `resources/`。请只放置允许工作台选择的资源。
+- **执行与资源**管理任务沙箱、全局代理、联网搜索与向量服务。其中「全局代理」通过 `AEGISS_GLOBAL_PROXY`（支持 `http://`、`https://`、`socks5://`、`socks5h://`）与 `AEGISS_NO_PROXY` 为 Agent 所有网络出口（`WebFetch`、`web_search`、公开浏览器中继、公开网页读取、MCP 服务、本地/沙箱 `Bash` 与向量服务）提供统一出站代理，保存后立即热生效并支持一键连通性测试（回环地址自动绕过，沙箱容器内自动将回环代理映射为 `host.docker.internal`；LLM 模型、Jev 审批与系统升级保留独立代理配置）。「联网搜索」支持为 Tavily（`AEGISS_WEBSEARCH_TAVILY_API_KEY` / `BASE_URL`）、Brave Search（`AEGISS_WEBSEARCH_BRAVE_API_KEY` / `BASE_URL`）、Serper（`AEGISS_WEBSEARCH_SERPER_API_KEY` / `BASE_URL`）与自托管 SearXNG（仅需 `AEGISS_WEBSEARCH_SEARXNG_BASE_URL` / `ALLOW_HTTP`，免 API 密钥；Compose 支持 `docker compose --profile searxng up -d` 一键启动本地实例 `http://searxng:8080`）独立配置，DuckDuckGo 免密钥无需配置；`auto` 默认按 `Tavily → Brave → Serper → SearXNG → DuckDuckGo` 优先级选择（可通过 `AEGISS_WEBSEARCH_PROVIDER` 指定引擎或 `disabled` 停用，出站代理统一由「全局代理」控制；设置页代理地址默认明文显示，仅在包含 `user:pass@` 凭据时自动掩码；Docker 部署访问宿主机代理请填写 `http://host.docker.internal:<端口>` 并在宿主机开启「允许局域网连接」，`docker-compose.yml` 已自动映射 `host.docker.internal:host-gateway`；若宿主机使用纯 TUN Fake-IP `198.18.0.0/15` 且未监听 HTTP 代理端口，请留空全局代理并设置 `AEGISS_PUBLIC_DNS_FALLBACK=google`），各引擎卡片均支持保存后独立执行连通性测试。Web 选择的 CA 文件须为服务端已有的绝对路径，位于 `AEGISS_SETTINGS_ROOT` 下，默认为程序旁的 `resources/`。请只放置允许工作台选择的资源。
 - **凭据与接入 → 密钥管理**显示凭据主密钥的来源与锁定状态，也可设置独立的领域归档密钥。新实例默认自动初始化凭据库。可在「领域管理 → 领域凭据」创建凭据，在 MCP 连接中选择后自动固定版本。轮换和撤销立即生效。轮换后检查引用并确认更新，环境变量锁定的版本需在部署端另行修改。主数据库、数据目录、监听地址、配置文件路径、自动换装、资源根由部署端指定。
 - 「保存并应用」统一校验各分类的修改，再写入数据目录并切换 HTTP 服务与后台调度配置。已领取的工作继续使用原配置。保存失败保留原配置。可选资源初始化异常时，已保存的配置仍会生效，异常资源需单独修复。多窗口编辑遇到冲突时需重新加载。恢复和升级只读模式下不开放设置。
 
@@ -65,7 +65,7 @@ ReAct 命令和脚本使用任务沙箱。浏览器和 MCP 容器仍可调用 Do
 
 将 `AEGISS_HTTP_TEST_DSN` 指向另一个全新的测试数据库，运行 `python3 scripts/smoke-file-runtime.py <二进制路径> --workbench`。
 
-本地 Compose 验证使用 `./build.sh --target linux/arm64` 或 `--target linux/amd64` 编译对应架构，然后运行 `docker build -t aegiss:local .` 与 `docker build -f Dockerfile.sandbox -t aegiss-sandbox:local .`。参考 `.env.example` 配置数据库密码、宿主机绝对路径 `AEGISS_HOST_DATA_DIR` 与 `AEGISS_DOCKER_PROXY_TOKEN`（或直接运行 `./install.sh --docker --skip-pull`），并用 `docker compose up -d` 启动。Docker 模式默认启用隔离沙箱（`AEGISS_SANDBOX_MODE=docker`、`AEGISS_SANDBOX_TRANSPARENT=false`），保留标准 DNS 与外网出站能力，按需可设 `AEGISS_SANDBOX_PROXY_URL` 与 `AEGISS_SANDBOX_DNS`。
+本地 Compose 验证使用 `./build.sh --target linux/arm64` 或 `--target linux/amd64` 编译对应架构，然后运行 `docker build -t aegiss:local .` 与 `docker build -f Dockerfile.sandbox -t aegiss-sandbox:local .`。参考 `.env.example` 配置数据库密码、宿主机绝对路径 `AEGISS_HOST_DATA_DIR` 与 `AEGISS_DOCKER_PROXY_TOKEN`（或直接运行 `./install.sh --docker --skip-pull`），并用 `docker compose up -d` 启动。Docker 模式默认启用隔离沙箱（`AEGISS_SANDBOX_MODE=docker`、`AEGISS_SANDBOX_TRANSPARENT=false`），`docker-proxy` 在 Compose 中默认以 `AEGISS_DOCKER_PROXY_USER=0:0` 运行以便 Linux 宿主机访问 `/var/run/docker.sock`（可按需覆写为 `65532:<docker_gid>`），沙箱保留标准 DNS 与外网出站能力，按需可设 `AEGISS_SANDBOX_PROXY_URL` 与 `AEGISS_SANDBOX_DNS`。注意：Docker 容器内若改为 `AEGISS_SANDBOX_MODE=local`，因主镜像不含 `bubblewrap` 且非特权容器无法嵌套用户命名空间，Agent `Bash` 与本地 `stdio` MCP 将不可用。
 
 本机发布包使用 `AEGISS_PACKAGE=1 ./build.sh` 生成。构建默认使用 Git 版本描述，可用 `AEGISS_BUILD_VERSION` 指定构建版本。进入输出目录执行 `shasum -a 256 -c SHA256SUMS`，解包后在程序目录用 `./aegiss -version` 和 `./aegiss -schema-version` 查看程序与迁移版本。可将解包后的二进制直接交给文件运行验证脚本。
 
@@ -122,7 +122,7 @@ Streamable HTTP 和 SSE 填写完整地址，可选 Bearer 令牌及自定义请
 
 管理 API 使用 `/api/v1/mcp-servers` 维护连接，使用[角色或模板接口](10-APIDesign.md)维护授权。对外的 `/api/v1/mcp` 使用统一全局配置。
 
-本地命令、脚本和 stdio 子进程使用受限环境。macOS 需要 `sandbox-exec`，Linux 需要 `bwrap` 和可用的用户命名空间。无法建立边界时本地执行失败。部署前验证所选后端，可选用现有 Docker 沙箱。
+本地命令、脚本和 stdio 子进程使用受限环境。macOS 需要 `sandbox-exec`，Linux 需要 `bwrap`（`bubblewrap`）和可用的用户命名空间。无法建立边界时本地执行失败。Docker 部署必须启用 `AEGISS_SANDBOX_MODE=docker`、配套 `docker-proxy` 与宿主机绝对路径 `AEGISS_HOST_DATA_DIR` 才能使用 `Bash` 与本地 `stdio` MCP。部署前验证所选后端，可选用现有 Docker 沙箱。
 
 ### 其他资源
 

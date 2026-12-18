@@ -80,18 +80,20 @@ type liveTurn struct {
 }
 
 type expRuntime struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
-	wakeCh      chan agentrt.TriggerEvent
-	slotsMu     sync.RWMutex
-	workerLimit int
-	workWakeCh  chan struct{}
-	paused      bool
-	draining    atomic.Bool
-	finalRound  atomic.Bool
-	finalDone   chan struct{}
-	finalOnce   sync.Once
+	ctx              context.Context
+	cancel           context.CancelFunc
+	done             chan struct{}
+	wg               sync.WaitGroup
+	wakeCh           chan agentrt.TriggerEvent
+	slotsMu          sync.RWMutex
+	workerLimit      int
+	workWakeCh       chan struct{}
+	paused           bool
+	draining         atomic.Bool
+	finalRound       atomic.Bool
+	holdAutoComplete atomic.Bool
+	finalDone        chan struct{}
+	finalOnce        sync.Once
 
 	execMu       sync.Mutex
 	plannerPhase string
@@ -543,10 +545,26 @@ func (le *LiveEngine) wrapSideCtx(ctx context.Context) context.Context {
 	})
 }
 
+type startOptions struct {
+	trigger          agentrt.TriggerEvent
+	holdAutoComplete bool
+	wakeNow          bool
+}
+
 // Start launches the debounced planner and dynamic worker pool for exp (idempotent).
 func (le *LiveEngine) Start(rootCtx context.Context, exp *db.Exploration) {
+	le.startRuntime(rootCtx, exp, startOptions{
+		trigger: agentrt.TriggerEvent{Kind: "start", Detail: "Task started"},
+		wakeNow: true,
+	})
+}
+
+func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration, opts startOptions) {
 	if le == nil || exp == nil || le.store == nil {
 		return
+	}
+	if rootCtx == nil {
+		rootCtx = context.Background()
 	}
 	le.mu.Lock()
 	if _, exists := le.runtimes[exp.ID]; exists {
@@ -557,6 +575,7 @@ func (le *LiveEngine) Start(rootCtx context.Context, exp *db.Exploration) {
 	rt := &expRuntime{
 		ctx:         ctx,
 		cancel:      cancel,
+		done:        make(chan struct{}),
 		wakeCh:      make(chan agentrt.TriggerEvent, 64),
 		workWakeCh:  make(chan struct{}),
 		workerLimit: exp.MaxWorkers,
@@ -564,6 +583,7 @@ func (le *LiveEngine) Start(rootCtx context.Context, exp *db.Exploration) {
 		works:       map[int64]context.CancelCauseFunc{},
 		steerBox:    map[int64][]string{},
 	}
+	rt.holdAutoComplete.Store(opts.holdAutoComplete)
 	if rt.workerLimit <= 0 {
 		rt.workerLimit = 3
 	}
@@ -656,10 +676,14 @@ func (le *LiveEngine) Start(rootCtx context.Context, exp *db.Exploration) {
 			delete(le.runtimes, exp.ID)
 		}
 		le.mu.Unlock()
+		close(rt.done)
 	}()
 
-	// Initial wake triggers round 0 (goal decomposition + first planning).
-	le.Wake(exp.ID, agentrt.TriggerEvent{Kind: "start", Detail: "Task started"})
+	// Initial wake triggers round 0 unless a completed task is reopened idle
+	// to await new goals, hints, or rerun intents.
+	if opts.wakeNow {
+		le.Wake(exp.ID, opts.trigger)
+	}
 }
 
 func (rt *expRuntime) renewExec() {
@@ -783,12 +807,12 @@ func (le *LiveEngine) Cancel(expID int64, cause error) error {
 	if cause == nil {
 		cause = agentrt.AbortUserCancel
 	}
-	if err := le.store.SetExplorationStatus(context.Background(), expID, "cancelled", cause.Error()); err != nil {
-		return err
-	}
 	le.mu.Lock()
 	rt := le.runtimes[expID]
 	le.mu.Unlock()
+	if err := le.store.SetExplorationStatus(context.Background(), expID, "cancelled", cause.Error()); err != nil {
+		return err
+	}
 	if rt != nil {
 		rt.cancelExec(cause)
 		rt.cancel()
@@ -796,6 +820,56 @@ func (le *LiveEngine) Cancel(expID int64, cause error) error {
 	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "cancelled", Summary: cause.Error()})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "cancelled", Summary: cause.Error()})
 	return nil
+}
+
+func (le *LiveEngine) waitCancelledRuntime(ctx context.Context, expID int64, forceCancel bool) error {
+	for {
+		le.mu.Lock()
+		old := le.runtimes[expID]
+		le.mu.Unlock()
+		if old == nil {
+			return nil
+		}
+		if old.ctx != nil && old.ctx.Err() == nil {
+			if !forceCancel {
+				return nil
+			}
+			old.cancelExec(agentrt.AbortUserCancel)
+			old.cancel()
+		}
+		if old.done == nil {
+			old.wg.Wait()
+			return nil
+		}
+		select {
+		case <-old.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (le *LiveEngine) Restart(ctx, rootCtx context.Context, expID int64) (*db.Exploration, error) {
+	if le == nil || le.store == nil {
+		return nil, errors.New("engine unavailable")
+	}
+	if err := le.waitCancelledRuntime(ctx, expID, false); err != nil {
+		return nil, err
+	}
+	res, err := le.store.RestartExploration(ctx, expID)
+	if err != nil {
+		return nil, err
+	}
+	_ = le.waitCancelledRuntime(context.Background(), expID, true)
+	fromAchieved := res.PreviousStatus == "achieved"
+	le.startRuntime(rootCtx, res.Exploration, startOptions{
+		trigger:          agentrt.TriggerEvent{Kind: "restart", Detail: "Operator restarted task"},
+		holdAutoComplete: fromAchieved,
+		wakeNow:          !fromAchieved || res.HasPendingWork,
+	})
+	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "open"})
+	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "open"})
+	return res.Exploration, nil
 }
 
 func (le *LiveEngine) KillIntent(expID, intentID int64) error {
@@ -1020,6 +1094,18 @@ func waitPlannerBatch(ctx context.Context, wake <-chan agentrt.TriggerEvent, idl
 	}
 }
 
+func isHeartbeatOnly(batch []agentrt.TriggerEvent) bool {
+	if len(batch) == 0 {
+		return false
+	}
+	for _, ev := range batch {
+		if ev.Kind != "heartbeat" {
+			return false
+		}
+	}
+	return true
+}
+
 func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
 	decomposed := false
 	todos := actool.NewTodoStore()
@@ -1047,6 +1133,28 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
 		}
 		if exp == nil || exp.Status != "open" {
 			return
+		}
+		if rt.holdAutoComplete.Load() {
+			nodes, nerr := le.store.ExplorationGraph(expID).ListNodes(rt.ctx)
+			if nerr != nil {
+				continue
+			}
+			hasOpenGoal := false
+			hasActiveIntent := false
+			for _, n := range nodes {
+				if n.Kind == db.NodeKindGoal && n.State == db.StateGoalOpen {
+					hasOpenGoal = true
+					break
+				}
+				if n.Kind == db.NodeKindIntent && (n.State == db.StateIntentOpen || n.State == db.StateIntentRunning) {
+					hasActiveIntent = true
+				}
+			}
+			if hasOpenGoal {
+				rt.holdAutoComplete.Store(false)
+			} else if !hasActiveIntent && isHeartbeatOnly(batch) {
+				continue
+			}
 		}
 
 		res, ok := le.resolveTaskLLM(rt.ctx, "planner")
@@ -1148,10 +1256,11 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
 			NonStreaming:   func() bool { return !res.Streaming },
 			NoaEnabled:     noaEnabled,
 			MaxTokens:      func() int { return res.MaxTokens },
-			Hooks:          guard.New(le.coordinator, &steerHook{}),
-			Compactor:      le.compactor,
-			KillWork:       func(id int64) error { return le.KillIntent(expID, id) },
-			SteerWork:      func(id int64, m string) error { return le.SteerIntent(expID, id, m) },
+			Hooks:                  guard.New(le.coordinator, &steerHook{}),
+			Compactor:              le.compactor,
+			SkipCompletionPrecheck: rt.holdAutoComplete.Load(),
+			KillWork:               func(id int64) error { return le.KillIntent(expID, id) },
+			SteerWork:              func(id int64, m string) error { return le.SteerIntent(expID, id, m) },
 		})
 
 		le.emitExpActivity(execCtx, expID, db.Activity{Kind: "round", Worker: "planner", Summary: fmt.Sprintf("Round %d · %s", exp.RoundNo+1, batch[0].Kind)})

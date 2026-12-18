@@ -77,7 +77,7 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 	case "linux":
 		bwrap, e := exec.LookPath("bwrap")
 		if e != nil {
-			return errors.New("local commands require bubblewrap or the Docker sandbox")
+			return missingBubblewrapError()
 		}
 		args = []string{bwrap, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
 		for _, p := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts", "/etc/passwd"} {
@@ -94,4 +94,22 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 	cmd.Path = args[0]
 	cmd.Args = append(append(args, exe), cmd.Args[1:]...)
 	return nil
+}
+
+var runningInContainer = defaultRunningInContainer
+
+func defaultRunningInContainer() bool {
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func missingBubblewrapError() error {
+	if runningInContainer() {
+		return errors.New("local commands require bubblewrap or the Docker sandbox (inside Docker, set AEGISS_SANDBOX_MODE=docker with docker-proxy and an absolute AEGISS_HOST_DATA_DIR)")
+	}
+	return errors.New("local commands require bubblewrap or the Docker sandbox")
 }

@@ -23,7 +23,8 @@ var reactMCPTools = []reactMCPTool{
 	{"spawn_task", "Create a ReAct task in the workbench. Starts immediately unless auto_start is false.", db.APIScopeRunCreate},
 	{"pause_task", "Pause an open ReAct task.", db.APIScopeRunCtrl},
 	{"resume_task", "Resume a paused ReAct task.", db.APIScopeRunCtrl},
-	{"cancel_task", "Cancel a ReAct task permanently, only on explicit request.", db.APIScopeRunCtrl},
+	{"cancel_task", "Cancel a ReAct task, only on explicit request.", db.APIScopeRunCtrl},
+	{"restart_task", "Restart a cancelled, failed, or achieved ReAct task.", db.APIScopeRunCtrl},
 	{"add_task_hint", "Send a short instruction to the planner of an open ReAct task.", db.APIScopeRunCtrl},
 }
 
@@ -123,7 +124,7 @@ func (a *aegissAPI) callReAct(ctx context.Context, project int64, tool reactMCPT
 		if err != nil {
 			return nil, err
 		}
-		effects := map[string]string{"pause_task": policy.Pause, "resume_task": policy.Resume, "cancel_task": policy.Cancel}
+		effects := map[string]string{"pause_task": policy.Pause, "resume_task": policy.Resume, "cancel_task": policy.Cancel, "restart_task": policy.Resume}
 		if effects[tool.name] != "allow" {
 			return nil, db.ErrControlDenied
 		}

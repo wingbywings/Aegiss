@@ -65,10 +65,11 @@ type PlannerConfig struct {
 	NonStreaming   func() bool
 	NoaEnabled     func() bool
 	MaxTokens      func() int
-	Hooks          harness.HookRunner
-	Compactor      *Compactor
-	KillWork       func(intentID int64) error
-	SteerWork      func(intentID int64, msg string) error
+	Hooks                  harness.HookRunner
+	Compactor              *Compactor
+	SkipCompletionPrecheck bool
+	KillWork               func(intentID int64) error
+	SteerWork              func(intentID int64, msg string) error
 }
 
 // Planner drives strategic multi-turn planning rounds over an exploration graph.
@@ -105,10 +106,12 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 	}
 	ctx = execution.WithTaskReports(ctx, p.cfg.DataDir, p.cfg.Sandbox)
 	ts := p.cfg.Store.ExplorationGraph(exp.ID)
-	if proved, err := allGoalsProved(ctx, ts); err != nil {
-		return false, "", "", err
-	} else if proved {
-		return true, "All goals verified.", "", nil
+	if !p.cfg.SkipCompletionPrecheck {
+		if proved, err := allGoalsProved(ctx, ts); err != nil {
+			return false, "", "", err
+		} else if proved {
+			return true, "All goals verified.", "", nil
+		}
 	}
 	if p.cfg.Compactor != nil {
 		p.cfg.Compactor.OnPlannerRound(ctx, ts)
@@ -129,6 +132,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		ctx = sandbox.WithTarget(ctx, target)
 		workDir = sb.Config().LocalRootFor(target)
 	}
+	visibleDir := plannerVisibleDir(workDir, p.cfg.Sandbox)
 	_ = os.MkdirAll(workDir, 0o755)
 	assembled, err := execution.AssembleSessionTools(ctx, execution.AssemblyConfig{
 		CurrentEngine:  p.cfg.CurrentEngine,
@@ -155,7 +159,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 	}
 	defer assembled.Cleanup()
 
-	sysText := plannerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nCurrent time: %s\nTask Goal: %s\nDescription: %s", workDir, time.Now().Format(time.RFC3339), exp.Goal, exp.Description)
+	sysText := plannerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nCurrent time: %s\nTask Goal: %s\nDescription: %s", visibleDir, time.Now().Format(time.RFC3339), exp.Goal, exp.Description)
 	if cons, _ := ts.ListConstraints(ctx); len(cons) > 0 {
 		var cb strings.Builder
 		cb.WriteString("\n\nOperational Constraints:")
@@ -287,4 +291,11 @@ func maxTokensOrZero(fn func() int) int {
 		return 0
 	}
 	return fn()
+}
+
+func plannerVisibleDir(workDir string, sb *sandbox.Manager) string {
+	if sb != nil && sb.Enabled() {
+		return sandbox.ContainerWorkDir
+	}
+	return workDir
 }

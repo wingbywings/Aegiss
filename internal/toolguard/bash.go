@@ -7,12 +7,14 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
 
@@ -58,8 +60,13 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	}
 	cfg := FromEnv()
 	timeout := cfg.ResolveTimeout(in.TimeoutMS)
-	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
-		return runGuardedBashSandbox(ctx, mgr, tc, cfg, in.Command, timeout, in.RunInBackground)
+	if mgr := sandbox.Default(); mgr != nil {
+		if err := mgr.InitErr(); err != nil {
+			return actool.Errorf(fmt.Sprintf("Docker sandbox initialization failed: %v", err)), nil
+		}
+		if mgr.Enabled() {
+			return runGuardedBashSandbox(ctx, mgr, tc, cfg, in.Command, timeout, in.RunInBackground)
+		}
 	}
 	if !hasWorkspace(ctx) && in.RunInBackground && tc != nil && tc.Tasks != nil && !actool.BackgroundTasksDisabled() {
 		return runGuardedBashBackground(tc, cfg, in.Command, timeout)
@@ -70,19 +77,24 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 
 	shell, flags := platformShellCmd()
 	cmd := exec.Command(shell, append(flags, in.Command)...)
+	proxyEnv := egressproxy.EnvVars("", "", false)
+	var extra []string
 	if tc != nil {
 		cmd.Dir = tc.WorkingDir
-		extra := EnsureTempEnv(tc.WorkingDir, tc.Env)
+		extra = MergeEnv(proxyEnv, EnsureTempEnv(tc.WorkingDir, tc.Env))
 		if env := mergedEnv(extra); env != nil {
 			cmd.Env = env
 		}
+	} else if len(proxyEnv) > 0 {
+		extra = proxyEnv
+		cmd.Env = mergedEnv(extra)
 	}
 
 	if hasWorkspace(ctx) {
 		if tc == nil {
 			return actool.Errorf("Workspace missing"), nil
 		}
-		if err := ConfineLocal(ctx, cmd, EnsureTempEnv(tc.WorkingDir, tc.Env)); err != nil {
+		if err := ConfineLocal(ctx, cmd, extra); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
 	}
@@ -148,9 +160,10 @@ func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool
 			_ = mgr.Remove(rctx, target)
 		}()
 	}
+	localRoot := mgr.Config().LocalRootFor(target)
 	containerWorkDir := sandbox.ContainerWorkDir
 	if tc != nil && tc.WorkingDir != "" {
-		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), tc.WorkingDir)
+		containerWorkDir = sandbox.HostToContainerPath(localRoot, tc.WorkingDir)
 	}
 	if background && !ephemeral && tc != nil && tc.Tasks != nil && !actool.BackgroundTasksDisabled() {
 		return runGuardedBashBackgroundSandbox(tc, mgr, target, containerWorkDir, cfg, command, timeout)
@@ -167,7 +180,7 @@ func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool
 		MaxOutput:   cfg.MaxOutputBytes,
 		KillOnAbort: true,
 	})
-	out := actool.Capture(tc, res.Output)
+	out := rewriteSandboxPaths(actool.Capture(tc, res.Output), localRoot)
 	if res.OutputTruncated {
 		out += outputLimitNote
 	}
@@ -190,4 +203,20 @@ func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool
 		out = "(command produced no output)"
 	}
 	return actool.Text(out), nil
+}
+
+func rewriteSandboxPaths(text, localRoot string) string {
+	clean := filepath.Clean(strings.TrimSpace(localRoot))
+	if text == "" || clean == "" || clean == "." || clean == "/" {
+		return text
+	}
+	rootReal, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		rootReal = clean
+	}
+	text = strings.ReplaceAll(text, rootReal, sandbox.ContainerWorkDir)
+	if clean != rootReal {
+		text = strings.ReplaceAll(text, clean, sandbox.ContainerWorkDir)
+	}
+	return text
 }

@@ -1,8 +1,12 @@
 package resource
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 )
 
 func TestPublicPageDestination(t *testing.T) {
@@ -25,5 +29,26 @@ func TestPublicPageDestination(t *testing.T) {
 		if !publicPageIP(netip.MustParseAddr(raw)) {
 			t.Error(raw)
 		}
+	}
+}
+
+func TestOpenPublicPageConfiguresGlobalProxy(t *testing.T) {
+	t.Cleanup(egressproxy.ResetGlobal)
+	var called bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: proxy.URL})
+	src, err := OpenPublicPage(1, "https://example.org/docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	_, _ = src.Read(t.Context(), 1024)
+	if !called {
+		t.Fatal("expected OpenPublicPage to route through AEGISS_GLOBAL_PROXY")
 	}
 }

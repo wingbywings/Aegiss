@@ -194,13 +194,6 @@ func TestWebSearchSettingsValidationAndKeyProtection(t *testing.T) {
 	if err != nil || switched.Values["AEGISS_WEBSEARCH_TAVILY_API_KEY"] != "tvly-secret" || switched.Values["AEGISS_WEBSEARCH_BRAVE_API_KEY"] != "brave-secret" {
 		t.Fatalf("switching websearch provider failed or dropped keys: %v", err)
 	}
-	// Changing global websearch proxy does not require re-entering saved provider API keys.
-	proxied, err := d.Patch(nil, Values{"AEGISS_WEBSEARCH_PROXY": "http://host.docker.internal:6152"})
-	if err != nil || proxied.Values["AEGISS_WEBSEARCH_PROXY"] != "http://host.docker.internal:6152" ||
-		proxied.Values["AEGISS_WEBSEARCH_TAVILY_API_KEY"] != "tvly-secret" ||
-		proxied.Values["AEGISS_WEBSEARCH_BRAVE_API_KEY"] != "brave-secret" {
-		t.Fatalf("changing websearch proxy failed or dropped keys: %v", err)
-	}
 	// Changing a provider's BASE_URL without re-entering its own API key is blocked.
 	if _, err := d.Patch(nil, Values{"AEGISS_WEBSEARCH_TAVILY_BASE_URL": "https://custom.tavily.example"}); !errors.Is(err, ErrWebSearchDestination) {
 		t.Fatalf("expected ErrWebSearchDestination when changing tavily base_url with retained key, got %v", err)
@@ -214,40 +207,79 @@ func TestWebSearchSettingsValidationAndKeyProtection(t *testing.T) {
 	}
 }
 
-func TestWebSearchProxyVisibility(t *testing.T) {
+func TestRetiredWebSearchProxyMigratesToGlobalProxy(t *testing.T) {
 	for _, field := range catalog {
 		t.Setenv(field.Key, "")
 	}
-	plain := Document{Values: Values{"AEGISS_WEBSEARCH_PROXY": "http://127.0.0.1:7890"}}
-	_, snap := plain.Resolve(nil)
-	var found bool
+	// Legacy AEGISS_WEBSEARCH_PROXY in saved document promotes to AEGISS_GLOBAL_PROXY.
+	legacy := Document{Values: Values{"AEGISS_WEBSEARCH_PROXY": "http://127.0.0.1:7890"}}
+	resolved, _ := legacy.Resolve(nil)
+	if resolved["AEGISS_GLOBAL_PROXY"] != "http://127.0.0.1:7890" || resolved["AEGISS_WEBSEARCH_PROXY"] != "" {
+		t.Fatalf("legacy websearch proxy did not migrate: %+v", resolved)
+	}
+	// Existing AEGISS_GLOBAL_PROXY is preserved rather than overwritten by legacy value.
+	both := Document{Values: Values{
+		"AEGISS_GLOBAL_PROXY":    "http://127.0.0.1:8888",
+		"AEGISS_WEBSEARCH_PROXY": "http://127.0.0.1:7890",
+	}}
+	resolvedBoth, _ := both.Resolve(nil)
+	if resolvedBoth["AEGISS_GLOBAL_PROXY"] != "http://127.0.0.1:8888" || resolvedBoth["AEGISS_WEBSEARCH_PROXY"] != "" {
+		t.Fatalf("legacy websearch proxy overwrote existing global proxy: %+v", resolvedBoth)
+	}
+	// Direct patch to retired AEGISS_WEBSEARCH_PROXY is rejected.
+	if _, err := (Document{Values: Values{}}).Patch(nil, Values{"AEGISS_WEBSEARCH_PROXY": "http://127.0.0.1:7890"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for retired AEGISS_WEBSEARCH_PROXY patch, got %v", err)
+	}
+}
+
+func TestGlobalProxySettingsAndNoProxy(t *testing.T) {
+	for _, field := range catalog {
+		t.Setenv(field.Key, "")
+	}
+	d := Document{Values: Values{
+		"AEGISS_LLM_PROVIDER":            "openai",
+		"AEGISS_LLM_API_KEY":             "llm-secret",
+		"AEGISS_EMBEDDING_URL":           "https://emb.example/v1",
+		"AEGISS_EMBEDDING_API_KEY":       "emb-secret",
+		"AEGISS_WEBSEARCH_TAVILY_API_KEY": "tvly-secret",
+	}}
+	// Setting AEGISS_GLOBAL_PROXY and AEGISS_NO_PROXY does not require re-entering existing API keys.
+	next, err := d.Patch(nil, Values{
+		"AEGISS_GLOBAL_PROXY": "socks5h://127.0.0.1:1080",
+		"AEGISS_NO_PROXY":     "localhost,127.0.0.1,searxng,.local",
+	})
+	if err != nil {
+		t.Fatalf("patching global proxy failed: %v", err)
+	}
+	if next.Values["AEGISS_GLOBAL_PROXY"] != "socks5h://127.0.0.1:1080" ||
+		next.Values["AEGISS_NO_PROXY"] != "localhost,127.0.0.1,searxng,.local" ||
+		next.Values["AEGISS_LLM_API_KEY"] != "llm-secret" ||
+		next.Values["AEGISS_EMBEDDING_API_KEY"] != "emb-secret" ||
+		next.Values["AEGISS_WEBSEARCH_TAVILY_API_KEY"] != "tvly-secret" {
+		t.Fatalf("unexpected values after global proxy patch: %+v", next.Values)
+	}
+	// Plain global proxy stays visible; credentialed global proxy is masked as secret.
+	_, snap := next.Resolve(nil)
 	for _, f := range snap.Fields {
-		if f.Key == "AEGISS_WEBSEARCH_PROXY" {
-			found = true
-			if f.Kind != "proxy" || f.Value != "http://127.0.0.1:7890" {
-				t.Fatalf("plain proxy field = %+v, want kind=proxy value=http://127.0.0.1:7890", f)
-			}
+		if f.Key == "AEGISS_GLOBAL_PROXY" && (f.Kind != "proxy" || f.Value != "socks5h://127.0.0.1:1080") {
+			t.Fatalf("unexpected AEGISS_GLOBAL_PROXY field: %+v", f)
+		}
+		if f.Key == "AEGISS_NO_PROXY" && (f.Kind != "text" || f.Value != "localhost,127.0.0.1,searxng,.local") {
+			t.Fatalf("unexpected AEGISS_NO_PROXY field: %+v", f)
 		}
 	}
-	if !found {
-		t.Fatal("AEGISS_WEBSEARCH_PROXY missing from snapshot")
+	withCreds, err := next.Patch(nil, Values{"AEGISS_GLOBAL_PROXY": "http://u:p@127.0.0.1:7890"})
+	if err != nil {
+		t.Fatalf("credentialed global proxy rejected: %v", err)
 	}
-	raw, _ := json.Marshal(snap)
-	if !bytes.Contains(raw, []byte("http://127.0.0.1:7890")) {
-		t.Fatal("expected plain proxy URL in snapshot JSON")
-	}
-
-	withCreds := Document{Values: Values{"AEGISS_WEBSEARCH_PROXY": "http://user:pass@127.0.0.1:7890"}}
 	_, credSnap := withCreds.Resolve(nil)
 	for _, f := range credSnap.Fields {
-		if f.Key == "AEGISS_WEBSEARCH_PROXY" {
-			if f.Kind != "secret" || f.Value != "" {
-				t.Fatalf("credentialed proxy field = %+v, want kind=secret value=\"\"", f)
-			}
+		if f.Key == "AEGISS_GLOBAL_PROXY" && (f.Kind != "secret" || f.Value != "") {
+			t.Fatalf("credentialed AEGISS_GLOBAL_PROXY not masked: %+v", f)
 		}
 	}
-	credRaw, _ := json.Marshal(credSnap)
-	if bytes.Contains(credRaw, []byte("user:pass")) {
-		t.Fatal("proxy credentials leaked into snapshot")
+	// Invalid proxy URL is rejected.
+	if _, err := d.Patch(nil, Values{"AEGISS_GLOBAL_PROXY": "ftp://127.0.0.1:21"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for ftp global proxy, got %v", err)
 	}
 }

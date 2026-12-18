@@ -95,7 +95,8 @@ func (a *aegissAPI) expertTools(project int64) []actool.CoreTool {
 	add("get_task_graph", "Read current task status, goals, facts, hints, worker intent IDs and blockers.", true, task, "task_id")
 	add("pause_task", "Pause an open task.", false, task, "task_id")
 	add("resume_task", "Resume a paused task in place.", false, task, "task_id")
-	add("cancel_task", "Permanently cancel an open or paused task only on explicit request.", false, task, "task_id")
+	add("cancel_task", "Cancel an open or paused task only on explicit request.", false, task, "task_id")
+	add("restart_task", "Restart a cancelled, failed, or achieved task in place.", false, task, "task_id")
 	add("resize_task", "Set the worker concurrency limit on an open or paused task.", false, map[string]any{"task_id": integer, "max_workers": workers}, "task_id", "max_workers")
 	note := map[string]any{"task_id": integer, "summary": str}
 	add("add_task_goal", "Append a verifiable goal to an open task and wake its planner.", false, note, "task_id", "summary")
@@ -109,7 +110,7 @@ func (a *aegissAPI) expertTools(project int64) []actool.CoreTool {
 
 func (a *aegissAPI) runExpertTool(ctx context.Context, project int64, name string, in expertArgs) (any, error) {
 	// Deletion joins this turn, so never wait for it while launching work.
-	if name == "spawn_task" || name == "resume_task" {
+	if name == "spawn_task" || name == "resume_task" || name == "restart_task" {
 		if !a.live.lifecycle.TryRLock() {
 			return nil, db.ErrAegissConflict
 		}
@@ -170,6 +171,8 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project int64, name strin
 		}
 	case "cancel_task":
 		err = a.live.Cancel(id, agentrt.AbortUserCancel)
+	case "restart_task":
+		_, err = a.live.Restart(ctx, a.appCtx, id)
 	case "resize_task":
 		err = a.live.ResizeWorkers(ctx, id, in.MaxWorkers)
 	case "add_task_goal", "add_task_hint":

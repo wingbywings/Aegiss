@@ -40,6 +40,7 @@ export const settingsSections: SettingsSection[] = [
     name: ["执行与资源", "Execution"],
     pages: [
       ["sandbox", "任务沙箱", "Task sandbox"],
+      ["network", "全局代理", "Network proxy"],
       ["websearch", "联网搜索", "Web search"],
       ["vectors", "向量服务", "Embeddings"],
     ],

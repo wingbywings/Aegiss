@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 )
 
@@ -18,7 +19,6 @@ func TestConfigFromLookupAndAutoPriority(t *testing.T) {
 	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "")
 
 	env := map[string]string{
-		"AEGISS_WEBSEARCH_PROXY":              "http://127.0.0.1:7890",
 		"AEGISS_WEBSEARCH_TAVILY_API_KEY":     "tvly-1",
 		"AEGISS_WEBSEARCH_TAVILY_BASE_URL":    "https://tavily.example.com",
 		"AEGISS_WEBSEARCH_BRAVE_API_KEY":      "brave-1",
@@ -338,6 +338,7 @@ func TestProxyAndTimeoutReasonMapping(t *testing.T) {
 }
 
 func TestClosedLocalProxyReturnsProxyRefused(t *testing.T) {
+	t.Cleanup(egressproxy.ResetGlobal)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -345,9 +346,9 @@ func TestClosedLocalProxyReturnsProxyRefused(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: "http://" + addr})
 	c, err := NewClient(Config{
 		Provider: "tavily",
-		Proxy:    "http://" + addr,
 		Tavily:   ProviderConfig{APIKey: "k", BaseURL: "http://93.184.216.34/search", AllowHTTP: true},
 	})
 	if err != nil {
@@ -359,5 +360,44 @@ func TestClosedLocalProxyReturnsProxyRefused(t *testing.T) {
 	}
 	if got := Reason(err); got != "websearch_proxy_refused" {
 		t.Fatalf("Reason(err) = %q, want websearch_proxy_refused", got)
+	}
+}
+
+func TestGlobalProxyRoutingAndLoopbackBypass(t *testing.T) {
+	t.Setenv("AEGISS_WEBFETCH_ALLOW_PRIVATE", "")
+	t.Cleanup(egressproxy.ResetGlobal)
+
+	var globalCalls, searxCalls int
+	globalProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		globalCalls++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"results":[{"title":"Via Global","url":"https://example.com/g","content":"ok"}]}`)
+	}))
+	defer globalProxy.Close()
+
+	searxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		searxCalls++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"results":[{"title":"Direct SearXNG","url":"https://example.com/x","content":"ok"}]}`)
+	}))
+	defer searxSrv.Close()
+
+	// Web search routes public endpoints through AEGISS_GLOBAL_PROXY while bypassing loopback SearXNG.
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: globalProxy.URL})
+	c, err := NewClient(Config{
+		Provider: "tavily",
+		Tavily:   ProviderConfig{APIKey: "k", BaseURL: "http://93.184.216.34/search", AllowHTTP: true},
+		SearXNG:  ProviderConfig{BaseURL: searxSrv.URL, AllowHTTP: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Search(context.Background(), Query{Query: "hello"})
+	if err != nil || globalCalls != 1 || len(res) != 1 || res[0].Title != "Via Global" {
+		t.Fatalf("expected global proxy search, got res=%+v err=%v calls=%d", res, err, globalCalls)
+	}
+	sRes, err := c.SearchWithProvider(context.Background(), "searxng", Query{Query: "hello"})
+	if err != nil || searxCalls != 1 || globalCalls != 1 || len(sRes) != 1 || sRes[0].Title != "Direct SearXNG" {
+		t.Fatalf("expected loopback searxng to bypass global proxy, got res=%+v err=%v searx=%d global=%d", sRes, err, searxCalls, globalCalls)
 	}
 }

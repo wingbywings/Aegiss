@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/llmhttp"
 )
 
@@ -58,7 +59,8 @@ func fields(modelIDs []string) []Field {
 	for _, id := range []string{"EMBEDDING", "EMBEDDING_STANDBY"} {
 		add(id, id+"_", "URL:url MODEL DIMENSIONS:dimensions API_KEY:secret ALLOW_HTTP:bool CA_FILE:path")
 	}
-	add("WEBSEARCH", "WEBSEARCH_", "PROVIDER:websearch-provider PROXY:proxy")
+	add("NETWORK", "", "GLOBAL_PROXY:proxy NO_PROXY")
+	add("WEBSEARCH", "WEBSEARCH_", "PROVIDER:websearch-provider")
 	add("WEBSEARCH_TAVILY", "WEBSEARCH_TAVILY_", "API_KEY:secret BASE_URL:url")
 	add("WEBSEARCH_BRAVE", "WEBSEARCH_BRAVE_", "API_KEY:secret BASE_URL:url")
 	add("WEBSEARCH_SERPER", "WEBSEARCH_SERPER_", "API_KEY:secret BASE_URL:url")
@@ -343,13 +345,16 @@ func valid(f Field, v string) bool {
 		return err == nil && n >= 0 && n <= 1000000
 	case "dimensions":
 		return err == nil && n >= 2 && n <= 4096
+	case "proxy":
+		_, e := egressproxy.ValidateProxyURL(v)
+		return e == nil
 	case "url":
 		u, e := url.Parse(v)
 		return e == nil && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(v, "?#") && (u.Scheme == "https" || u.Scheme == "http")
 	}
-	if strings.HasSuffix(f.Key, "_PROXY") {
-		u, e := url.Parse(v)
-		return e == nil && u.Hostname() != "" && slices.Contains([]string{"http", "https", "socks5"}, u.Scheme)
+	if strings.HasSuffix(f.Key, "_PROXY") && f.Key != "AEGISS_NO_PROXY" {
+		_, e := egressproxy.ValidateProxyURL(v)
+		return e == nil
 	}
 	if strings.HasSuffix(f.Key, "_TOKEN") || strings.HasSuffix(f.Key, "_SECRET") {
 		return len(v) >= 32

@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
+	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"golang.org/x/net/publicsuffix"
 )
 
-var ErrSyntheticDNS = errors.New("synthetic DNS address blocked; set AEGISS_PUBLIC_DNS_FALLBACK=google")
+var ErrSyntheticDNS = errors.New("synthetic DNS address blocked; set AEGISS_PUBLIC_DNS_FALLBACK=google or configure AEGISS_GLOBAL_PROXY")
 
 // PublicPageURL is deliberately narrower than an administrator-configured
 // connector. The URL is also recorded in the run, so reject query credentials.
@@ -93,8 +95,20 @@ func resolveSynthetic(ctx context.Context, project int64, host string) ([]netip.
 	return ips, nil
 }
 
+type proxyCheckTransport struct {
+	base http.RoundTripper
+}
+
+func (t proxyCheckTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := webfetch.ValidateProxyTarget(req.Context(), req.URL.String()); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(req)
+}
+
 // Resolve at connection time, dial the checked address literally, and keep
-// the original domain for HTTPS certificate verification. No proxy or redirects.
+// the original domain for HTTPS certificate verification. No redirects.
+// Routes through AEGISS_GLOBAL_PROXY / environment proxy when configured.
 func OpenPublicPage(project int64, raw string) (*HTTPSource, error) {
 	u, err := PublicPageURL(raw)
 	if err != nil {
@@ -104,7 +118,14 @@ func OpenPublicPage(project int64, raw string) (*HTTPSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	tr := s.client.Transport.(*http.Transport)
+	if pu, perr := egressproxy.ResolveForURL("", u); perr == nil && pu != nil {
+		tr.Proxy = http.ProxyURL(pu)
+		s.client.Transport = proxyCheckTransport{base: tr}
+		return s, nil
+	}
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != net.JoinHostPort(u.Host, "443") {
 			return nil, ErrHTTPSource
 		}

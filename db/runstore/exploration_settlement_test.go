@@ -1,6 +1,11 @@
 package runstore
 
-import "testing"
+import (
+	"database/sql"
+	"errors"
+	"testing"
+	"time"
+)
 
 func TestExplorationSettlementAndControls(t *testing.T) {
 	ctx, dsn, _ := newAegissTestDatabase(t)
@@ -160,4 +165,119 @@ func TestReviewRequiresSeparateCompletedIntent(t *testing.T) {
 		must(prove(first, result))
 	}
 	must(s.SetExplorationStatus(ctx, exp.ID, "achieved", "review passed"))
+}
+
+func TestRestartTerminatedExploration(t *testing.T) {
+	ctx, dsn, _ := newAegissTestDatabase(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := OpenAegiss(ctx, dsn)
+	must(err)
+	defer s.Close()
+	must(s.SetInitialPassword(ctx, []byte("fixture")))
+	p, err := s.CreateProject(ctx, "restart", fmtUniqueKey("restart"))
+	must(err)
+
+	if _, err := s.RestartExploration(ctx, 999999); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing exploration got %v, want sql.ErrNoRows", err)
+	}
+
+	expiredDeadline := time.Now().Add(-time.Minute).Unix()
+	cancelledExp, err := s.CreateExploration(ctx, p.ID, nil, "", "cancelled goal", 2, expiredDeadline)
+	must(err)
+	es := s.ExplorationGraph(cancelledExp.ID)
+	goalID, err := es.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "done goal"}, 0, StateGoalOpen, "planner")
+	must(err)
+	must(es.UpdateGoalState(ctx, goalID, StateGoalMet, "verified earlier"))
+
+	if _, err := s.RestartExploration(ctx, cancelledExp.ID); !errors.Is(err, ErrAegissStale) {
+		t.Fatalf("open restart got %v, want ErrAegissStale", err)
+	}
+	must(s.SetExplorationStatus(ctx, cancelledExp.ID, "paused", ""))
+	if _, err := s.RestartExploration(ctx, cancelledExp.ID); !errors.Is(err, ErrAegissStale) {
+		t.Fatalf("paused restart got %v, want ErrAegissStale", err)
+	}
+	must(s.SetExplorationStatus(ctx, cancelledExp.ID, "cancelled", "Task was cancelled by operator."))
+
+	restartedRes, err := s.RestartExploration(ctx, cancelledExp.ID)
+	must(err)
+	restarted := restartedRes.Exploration
+	if restartedRes.PreviousStatus != "cancelled" || !restartedRes.HasPendingWork ||
+		restarted.Status != "open" || restarted.Summary != "" || restarted.DeadlineUnix != 0 || restarted.Met != 1 {
+		t.Fatalf("unexpected restarted cancelled exploration: %+v (%+v)", restartedRes, restarted)
+	}
+	newGoal, err := es.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "follow-up"}, 0, StateGoalOpen, "user")
+	must(err)
+	newIntent, err := es.AddNode(ctx, NodeKindIntent, map[string]any{"summary": "run follow-up"}, 0, StateIntentOpen, "planner")
+	must(err)
+	if newGoal == 0 || newIntent == 0 {
+		t.Fatal("expected goal and intent creation after restart")
+	}
+
+	futureDeadline := time.Now().Add(time.Hour).Unix()
+	failedExp, err := s.CreateExploration(ctx, p.ID, nil, "", "failed goal", 2, futureDeadline)
+	must(err)
+	must(s.SetExplorationStatus(ctx, failedExp.ID, "failed", "upstream failure"))
+	restartedFailedRes, err := s.RestartExploration(ctx, failedExp.ID)
+	must(err)
+	restartedFailed := restartedFailedRes.Exploration
+	if restartedFailedRes.PreviousStatus != "failed" || !restartedFailedRes.HasPendingWork ||
+		restartedFailed.Status != "open" || restartedFailed.Summary != "" || restartedFailed.DeadlineUnix != futureDeadline {
+		t.Fatalf("unexpected restarted failed exploration: %+v (%+v)", restartedFailedRes, restartedFailed)
+	}
+
+	achievedExp, err := s.CreateExploration(ctx, p.ID, nil, "", "achieved goal", 1, 0)
+	must(err)
+	achievedGraph := s.ExplorationGraph(achievedExp.ID)
+	g, err := achievedGraph.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "verify"}, 0, StateGoalOpen, "planner")
+	must(err)
+	w, err := achievedGraph.AddNode(ctx, NodeKindIntent, map[string]any{"summary": "do"}, 0, StateIntentOpen, "planner")
+	must(err)
+	claimed, err := achievedGraph.ClaimNextIntent(ctx, "work#1")
+	must(err)
+	if claimed == nil || claimed.ID != w {
+		t.Fatal("missing claimed intent")
+	}
+	f, err := achievedGraph.RecordWorkerFact(ctx, w, "work#1", map[string]any{"summary": "done", "confidence": "observed", "evidence": "ok.txt"})
+	must(err)
+	must(achievedGraph.SetIntentState(ctx, w, []string{StateIntentRunning}, StateIntentDone, "ok"))
+	must(achievedGraph.ProveGoal(ctx, g, []int64{f}, "verified"))
+	must(s.SetExplorationStatus(ctx, achievedExp.ID, "achieved", "all done"))
+
+	restartedAchievedRes, err := s.RestartExploration(ctx, achievedExp.ID)
+	must(err)
+	restartedAchieved := restartedAchievedRes.Exploration
+	if restartedAchievedRes.PreviousStatus != "achieved" || restartedAchievedRes.HasPendingWork ||
+		restartedAchieved.Status != "open" || restartedAchieved.Summary != "" {
+		t.Fatalf("unexpected restarted achieved exploration: %+v (%+v)", restartedAchievedRes, restartedAchieved)
+	}
+
+	gExtra, err := achievedGraph.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "extra deliverable"}, 0, StateGoalOpen, "user")
+	must(err)
+	wExtra, err := achievedGraph.AddNode(ctx, NodeKindIntent, map[string]any{"summary": "deliver extra"}, 0, StateIntentOpen, "planner")
+	must(err)
+	claimedExtra, err := achievedGraph.ClaimNextIntent(ctx, "work#1")
+	must(err)
+	if claimedExtra == nil || claimedExtra.ID != wExtra {
+		t.Fatal("missing follow-up claimed intent")
+	}
+	fExtra, err := achievedGraph.RecordWorkerFact(ctx, wExtra, "work#1", map[string]any{"summary": "extra done", "confidence": "observed", "evidence": "extra.txt"})
+	must(err)
+	must(achievedGraph.SetIntentState(ctx, wExtra, []string{StateIntentRunning}, StateIntentDone, "ok"))
+	must(achievedGraph.ProveGoal(ctx, gExtra, []int64{fExtra}, "extra verified"))
+	must(s.SetExplorationStatus(ctx, achievedExp.ID, "achieved", "all done again"))
+
+	// A hint added after completion should surface as pending work on restart.
+	if _, err := achievedGraph.AddNode(ctx, NodeKindHint, map[string]any{"summary": "please re-check output"}, 0, "active", "user"); err != nil {
+		t.Fatal(err)
+	}
+	restartedWithHint, err := s.RestartExploration(ctx, achievedExp.ID)
+	must(err)
+	if restartedWithHint.PreviousStatus != "achieved" || !restartedWithHint.HasPendingWork || restartedWithHint.Exploration.Status != "open" {
+		t.Fatalf("expected pending work for post-completion hint: %+v", restartedWithHint)
+	}
 }

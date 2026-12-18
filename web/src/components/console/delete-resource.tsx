@@ -45,7 +45,7 @@ export function DeleteResource(props: Target & { compact?: boolean }) {
   const [blockers, setBlockers] = useState<DeletionBlocker[] | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const running = task?.status === "open";
-  const stopFirst = t("任务正在进行中，请先手动终止任务。", "Stop this running task before deleting it.");
+  const stopFirst = t("任务正在进行中，请先停止任务。", "Stop this running task before deleting it.");
   const checking = !!project && blockers === null && !checkFailed;
   const blocked = running || !!blockers?.length;
   const projectId = project?.id;

@@ -167,8 +167,23 @@ export function Sandbox() {
       {sb.docker_proxy_needs_upgrade && (
         <p role="alert">{t("需升级宿主机 Docker 代理", "Host Docker proxy upgrade required")}</p>
       )}
-      {sb.error && (
-        <p role="alert">{t("无法查询 Docker，请检查服务和代理。", "Docker unavailable. Check daemon and proxy.")}</p>
+      {sb.mode === "local" && (!sb.available || sb.error) && (
+        <p role="alert" className="text-destructive">
+          {t(
+            "本地命令隔离不可用：Linux 需安装 bubblewrap；若运行在 Docker 内，请启用 AEGISS_SANDBOX_MODE=docker 并配置 docker-proxy 与宿主机绝对路径 AEGISS_HOST_DATA_DIR。",
+            "Local command isolation unavailable: Linux requires bubblewrap; inside Docker, set AEGISS_SANDBOX_MODE=docker with docker-proxy and an absolute AEGISS_HOST_DATA_DIR.",
+          )}
+          {sb.error ? ` (${sb.error})` : ""}
+        </p>
+      )}
+      {sb.mode !== "local" && sb.error && (
+        <p role="alert" className="text-destructive">
+          {t(
+            "无法连接 Docker 沙箱，请检查服务与 docker-proxy。",
+            "Docker sandbox unavailable. Check daemon and docker-proxy.",
+          )}{" "}
+          {sb.error}
+        </p>
       )}
       {sb.enabled && (
         <>

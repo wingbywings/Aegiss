@@ -3,9 +3,13 @@ package resource
 import (
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 )
 
 type browserTransport func(*http.Request) (*http.Response, error)
@@ -110,5 +114,40 @@ func TestPublicBrowserUserAgentAndErrors(t *testing.T) {
 	}
 	if got := b.Fetch(t.Context(), "https://example.org/forbidden", "document"); got.Status != http.StatusForbidden || got.Error != "http_403" {
 		t.Fatalf("unexpected forbidden reply: %+v", got)
+	}
+}
+
+func TestPublicBrowserUsesGlobalProxyAndClassifiesRefused(t *testing.T) {
+	t.Cleanup(egressproxy.ResetGlobal)
+
+	var proxyCalls int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+
+	// Note: PublicBrowser only accepts https:// URLs; using CONNECT through httptest proxy
+	// returns 200 tunnel established, then TLS fails unless the proxy tunnels TLS.
+	// Using a closed proxy verifies that PublicBrowser attempted the proxy and returned proxy_refused.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: "http://" + closedAddr})
+	b := OpenPublicBrowser(1)
+	defer b.Close()
+	if got := b.Fetch(t.Context(), "https://example.org/page", "document"); got.Error != "proxy_refused" {
+		t.Fatalf("expected proxy_refused on closed global proxy, got %+v", got)
+	}
+
+	// Verify active proxy receives CONNECT for https://example.org.
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: proxy.URL})
+	b.Fetch(t.Context(), "https://example.org/page", "document")
+	if proxyCalls == 0 {
+		t.Fatal("expected PublicBrowser to dial via AEGISS_GLOBAL_PROXY")
 	}
 }

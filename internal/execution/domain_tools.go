@@ -268,6 +268,15 @@ func (t *boundMCPTool) Call(ctx context.Context, in json.RawMessage, tc *actool.
 			result.Content = append(result.Content, llm.TextBlock(note))
 		}
 	}
+	if err == nil && strings.TrimSpace(c.WorkDir) != "" {
+		sb := c.Sandbox
+		if sb == nil {
+			sb = sandbox.Default()
+		}
+		if sb != nil && sb.Enabled() {
+			result = rewriteContainerResult(result, c.WorkDir)
+		}
+	}
 	return
 }
 

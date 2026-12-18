@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 )
 
 func TestResolveConfinedBlocksTraversalAndSymlinkEscape(t *testing.T) {
@@ -443,5 +447,169 @@ func TestRecordNetworkCIDRsDoesNotInjectStaleProxy8788(t *testing.T) {
 	mAuto.recordNetworkCIDRs(info)
 	if got := mAuto.Config().ProxyURL; got != "http://172.30.0.1:8788" {
 		t.Fatalf("expected ProxyURL=auto to expand, got %q", got)
+	}
+}
+
+func TestEffectiveProxyConfigAndExecEnvHotReload(t *testing.T) {
+	t.Cleanup(egressproxy.ResetGlobal)
+
+	m := &Manager{cfg: Config{Mode: ModeDocker, NoProxy: "internal.corp"}}
+	egressproxy.SetGlobal(egressproxy.Config{
+		ProxyURL: "http://127.0.0.1:7890",
+		NoProxy:  "searxng",
+	})
+	proxyURL, noProxy := m.EffectiveProxyConfig()
+	if proxyURL != "http://host.docker.internal:7890" {
+		t.Fatalf("EffectiveProxyConfig proxyURL = %q, want rewritten host.docker.internal", proxyURL)
+	}
+	if noProxy != "localhost,127.0.0.1,::1,internal.corp,searxng" {
+		t.Fatalf("EffectiveProxyConfig noProxy = %q", noProxy)
+	}
+
+	env := m.mergeExecProxyEnv([]string{"FOO=bar", "HTTP_PROXY=http://custom:8080"})
+	joined := strings.Join(env, "\n")
+	if !strings.Contains(joined, "HTTPS_PROXY=http://host.docker.internal:7890") ||
+		!strings.Contains(joined, "HTTP_PROXY=http://custom:8080") ||
+		!strings.Contains(joined, "FOO=bar") {
+		t.Fatalf("unexpected merged exec env: %v", env)
+	}
+
+	// Clearing global proxy emits empty proxy overrides for already-running containers.
+	egressproxy.SetGlobal(egressproxy.Config{})
+	cleared := m.mergeExecProxyEnv([]string{"FOO=bar"})
+	clearedJoined := strings.Join(cleared, "\n")
+	if !strings.Contains(clearedJoined, "HTTP_PROXY=\n") && !strings.HasSuffix(clearedJoined, "HTTP_PROXY=") {
+		if !strings.Contains(clearedJoined, "HTTP_PROXY=") {
+			t.Fatalf("expected cleared proxy vars after removing global proxy, got %v", cleared)
+		}
+	}
+
+	// Explicit AEGISS_SANDBOX_PROXY_URL overrides global proxy.
+	m.cfg.ProxyURL = "http://172.17.0.1:9999"
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: "http://127.0.0.1:7890"})
+	if gotURL, _ := m.EffectiveProxyConfig(); gotURL != "http://172.17.0.1:9999" {
+		t.Fatalf("explicit sandbox ProxyURL did not override global proxy: %q", gotURL)
+	}
+}
+
+func TestEnsureExtraHostsFallbackForLegacyDockerProxy(t *testing.T) {
+	t.Cleanup(egressproxy.ResetGlobal)
+	egressproxy.SetGlobal(egressproxy.Config{ProxyURL: "http://127.0.0.1:7890"})
+
+	var createCalls int
+	var sawExtraHosts []bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/aegiss-sbx-"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/networks/"):
+			_, _ = w.Write([]byte(`{"Name":"aegiss-sandbox","IPAM":{"Config":[{"Subnet":"172.30.0.0/16","Gateway":"172.30.0.1"}]}}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/containers/create"):
+			createCalls++
+			raw, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			_ = json.Unmarshal(raw, &payload)
+			hc, _ := payload["HostConfig"].(map[string]any)
+			_, hasExtra := hc["ExtraHosts"]
+			sawExtraHosts = append(sawExtraHosts, hasExtra)
+			if createCalls == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"forbidden container create payload: json: unknown field \"ExtraHosts\""}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"cid-123"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/cid-123/json"):
+			_, _ = w.Write([]byte(`{"Id":"cid-123","State":{"Running":true}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dc, err := newDockerClient(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{
+		cfg: Config{
+			Mode:       ModeDocker,
+			Image:      "aegiss-sandbox:local",
+			Network:    "aegiss-sandbox",
+			DataDir:    t.TempDir(),
+			HostDataDir: t.TempDir(),
+			User:       "1000:1000",
+			InstanceID: "testinst",
+			MemoryMB:   512,
+			CPUs:       1,
+			PidsLimit:  64,
+			ShmSizeMB:  64,
+			TmpSizeMB:  64,
+		},
+		docker:        dc,
+		states:        map[string]*targetState{},
+		statsCache:    map[string]cachedStats{},
+		statsInFlight: map[string]struct{}{},
+		ipMap:         map[string]ContainerIdentity{},
+	}
+	m.cfg.HostDataDir = m.cfg.DataDir
+	id, err := m.Ensure(t.Context(), Target{Scope: ScopeSession, OwnerID: "1"})
+	if err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if id != "cid-123" || createCalls != 2 || len(sawExtraHosts) != 2 || !sawExtraHosts[0] || sawExtraHosts[1] {
+		t.Fatalf("unexpected create fallback sequence: id=%q calls=%d sawExtraHosts=%v", id, createCalls, sawExtraHosts)
+	}
+}
+
+func TestConfigFromEnvDefaultImage(t *testing.T) {
+	t.Setenv("AEGISS_SANDBOX_IMAGE", "")
+	cfg := ConfigFromEnv(t.TempDir(), "")
+	if cfg.Image != "ghcr.io/wingbywings/aegiss-sandbox:latest" {
+		t.Fatalf("default Image = %q, want ghcr.io/wingbywings/aegiss-sandbox:latest", cfg.Image)
+	}
+}
+
+func TestStatusWithStatsInitError(t *testing.T) {
+	mgr := NewFailed(Config{Mode: ModeDocker}, errors.New("unsupported docker host scheme"))
+	if mgr.Enabled() {
+		t.Fatalf("failed manager must not report Enabled() == true")
+	}
+	if mgr.InitErr() == nil {
+		t.Fatalf("expected non-nil InitErr()")
+	}
+	st := mgr.StatusWithStats(context.Background(), false)
+	if st.Mode != ModeDocker || st.Enabled || st.Available || st.Error != "unsupported docker host scheme" {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+}
+
+func TestStatusWithStatsLocalAvailability(t *testing.T) {
+	orig := checkLocalCommand
+	t.Cleanup(func() { checkLocalCommand = orig })
+
+	mgr, err := New(Config{Mode: ModeLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkLocalCommand = func() (bool, string) {
+		return false, "local commands require bubblewrap"
+	}
+	st := mgr.StatusWithStats(context.Background(), false)
+	if st.Available || st.Error != "local commands require bubblewrap" {
+		t.Fatalf("expected unavailable local status, got %+v", st)
+	}
+
+	checkLocalCommand = func() (bool, string) {
+		return true, ""
+	}
+	st = mgr.StatusWithStats(context.Background(), false)
+	if !st.Available || st.Error != "" {
+		t.Fatalf("expected available local status, got %+v", st)
 	}
 }

@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/httpidentity"
 	actool "github.com/Autumn-27/norma/tool"
 	"golang.org/x/net/html"
-	"golang.org/x/net/http/httpproxy"
 )
 
 // New keeps the SDK's schema, permission checks and tool metadata.
@@ -45,10 +45,8 @@ func resolveProxyURL(cfgProxy string, req *http.Request) string {
 	if p := strings.TrimSpace(os.Getenv("AEGISS_WEBFETCH_PROXY")); p != "" {
 		return p
 	}
-	if req != nil && req.URL != nil {
-		if pu, err := httpproxy.FromEnvironment().ProxyFunc()(req.URL); err == nil && pu != nil {
-			return pu.String()
-		}
+	if pu, err := egressproxy.ResolveForRequest("", req); err == nil && pu != nil {
+		return pu.String()
 	}
 	return ""
 }
@@ -188,31 +186,36 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		proxyURL := resolveProxyURL(cfg.Proxy, req)
 		activeClient := directClient
 		var fallbackClient *http.Client
+		ephemeralClient := false
 		if proxyURL != "" {
 			if err := validateProxyTarget(ctx, in.URL); err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
 			if explicitClient != nil && proxyURL == strings.TrimSpace(cfg.Proxy) {
 				activeClient = explicitClient
+				fallbackClient = directClient
 			} else {
 				pcfg := cfg
 				pcfg.Proxy = proxyURL
 				activeClient = newFetchClient(pcfg)
+				ephemeralClient = true
 			}
-			fallbackClient = directClient
+		}
+		if ephemeralClient {
+			defer activeClient.CloseIdleConnections()
 		}
 		userAgent := httpidentity.UserAgent()
 		req.Header.Set("User-Agent", userAgent)
 		resp, err := activeClient.Do(req)
-		// One direct retry when the proxied attempt failed for a proxy-caused reason.
-		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
-		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
+		// One direct retry when an explicit SDK-configured recording/MITM proxy failed
+		// for a proxy-caused reason. Global/env proxies do not fall back to direct so
+		// proxy errors surface clearly and Fake-IP hosts never bypass the proxy.
 		if err != nil && fallbackClient != nil && proxyLikelyErr(err) {
 			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
 				r2.Header.Set("User-Agent", userAgent)
 				if resp2, err2 := fallbackClient.Do(r2); err2 == nil {
 					resp, err = resp2, nil
-				} else {
+				} else if !errors.Is(err2, ErrSyntheticDNS) && !errors.Is(err2, ErrBlockedPrivateAddress) {
 					err = err2 // surface the direct failure (more representative of the target)
 				}
 			}

@@ -68,6 +68,7 @@ const labels: Record<string, string> = {
   pause_task: "暂停任务",
   resume_task: "恢复任务",
   cancel_task: "取消任务",
+  restart_task: "重启任务",
   resize_task: "调整并发数",
   add_task_goal: "追加目标",
   add_task_hint: "补充任务提示",

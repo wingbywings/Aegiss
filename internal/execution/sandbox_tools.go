@@ -147,16 +147,24 @@ func (s *sandboxFileTool) rewriteInput(in json.RawMessage) (json.RawMessage, err
 }
 
 func (s *sandboxFileTool) rewriteResult(res actool.Result) actool.Result {
-	rootReal, err := filepath.EvalSymlinks(s.hostRoot)
+	return rewriteContainerResult(res, s.hostRoot)
+}
+
+func rewriteContainerResult(res actool.Result, hostRoot string) actool.Result {
+	clean := filepath.Clean(strings.TrimSpace(hostRoot))
+	if clean == "" || clean == "." || clean == "/" {
+		return res
+	}
+	rootReal, err := filepath.EvalSymlinks(clean)
 	if err != nil {
-		rootReal = s.hostRoot
+		rootReal = clean
 	}
 	for i := range res.Content {
 		if res.Content[i].Type == llm.BlockText && res.Content[i].Text != "" {
 			txt := res.Content[i].Text
 			txt = strings.ReplaceAll(txt, rootReal, sandbox.ContainerWorkDir)
-			if s.hostRoot != rootReal {
-				txt = strings.ReplaceAll(txt, s.hostRoot, sandbox.ContainerWorkDir)
+			if clean != rootReal {
+				txt = strings.ReplaceAll(txt, clean, sandbox.ContainerWorkDir)
 			}
 			res.Content[i].Text = txt
 		}
