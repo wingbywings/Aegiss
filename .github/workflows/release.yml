@@ -217,7 +217,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm run test:i18n && npm run test:utils
       - run: npm run build:static
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/out
@@ -268,12 +268,12 @@ jobs:
           schema_out="$(dist/aegiss-linux-amd64/aegiss -schema-version)"
           echo "schema-version=$schema_out"
           printf '%s\n' "$schema_out" | grep -Eq '^[1-9][0-9]*$'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*.zip
       - if: matrix.goos == 'linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bin-linux-${{ matrix.goarch }}
           path: |
