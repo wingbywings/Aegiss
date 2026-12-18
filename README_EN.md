@@ -1,6 +1,6 @@
 # Aegiss
 
-[简体中文](README.md) · [Release notes](CHANGELOG.md) · [Docs index](docs/README.md) · [Deployment guide](docs/Aegiss/15-Deployment.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[简体中文](README.md) · [Release notes (v1.0.4)](CHANGELOG.md) · [Docs index](docs/README.md) · [Deployment guide](docs/Aegiss/15-Deployment.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 Aegiss is a self-hosted ReAct workbench. Organize tasks by domain, follow the planner and workers in their sessions, and review goals, evidence and files. The single binary embeds the static web application with least-privilege isolation and encrypted secret storage by default.
 
@@ -135,7 +135,7 @@ If `npm ci` stalls during the sharp Homebrew check on macOS, retry with `SHARP_I
 
 ## Manual GitHub Release
 
-Maintainers can manually publish any semver version (such as `v0.1.0` or `v1.0.0-rc.1`) to GitHub Releases using either method below. Release notes automatically extract the matching `## [version]` section from [CHANGELOG.md](CHANGELOG.md).
+Maintainers can manually publish any semver version (such as `v1.0.4` or `v1.0.0-rc.1`; the latest stable release is `v1.0.4`) to GitHub Releases using either method below. Release notes automatically extract the matching `## [version]` section from [CHANGELOG.md](CHANGELOG.md).
 
 1. **Local CLI (`./release.sh`)**: Requires GitHub CLI (`gh auth login`) and the target commit pushed to `origin` (or pass `--push`).
 

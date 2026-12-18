@@ -1,6 +1,6 @@
 # Aegiss
 
-[English](README_EN.md) · [版本说明](CHANGELOG.md) · [文档索引](docs/README.md) · [部署手册](docs/Aegiss/15-Deployment.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
+[English](README_EN.md) · [版本说明 (v1.0.4)](CHANGELOG.md) · [文档索引](docs/README.md) · [部署手册](docs/Aegiss/15-Deployment.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
 Aegiss 是个人自托管的 ReAct 任务工作台。按领域管理任务，在会话中跟踪 Planner 和 Worker 的工作，核对目标、证据和交付文件。前端静态导出并内嵌于单个可执行文件，默认以最小权限与加密存储设计运行。
 
@@ -135,7 +135,7 @@ Compose 的 Web 设置保存在 `AEGISS_HOST_DATA_DIR` 挂载的宿主机数据�
 
 ## 手动发布到 GitHub Release
 
-维护者可通过以下任意一种方式将指定语义化版本（如 `v0.1.0`、`v1.0.0-rc.1`）手动发布到 GitHub Release；发布说明会自动提取 [CHANGELOG.md](CHANGELOG.md) 中对应的 `## [版本号]` 章节。
+维护者可通过以下任意一种方式将指定语义化版本（如 `v1.0.4`、`v1.0.0-rc.1`，当前最新稳定版本为 `v1.0.4`）手动发布到 GitHub Release；发布说明会自动提取 [CHANGELOG.md](CHANGELOG.md) 中对应的 `## [版本号]` 章节。
 
 1. **本地命令行发布（`./release.sh`）**：需提前安装并登录 GitHub CLI（`gh auth login`），确保待发布提交已推送（或追加 `--push`）。
 

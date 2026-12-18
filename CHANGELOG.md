@@ -1,12 +1,31 @@
 # Aegiss 更新记录
 
-## [Unreleased]
+## [v1.0.4] - 2026-12-19
 
-- **会话固定高度内部滚动与历史分页加载**：
+新增全局出站代理、任务原地重启、会话实时待办清单、界面语言感知输出与固定高度历史游标分页，并强化模型熔断告警与 Docker 沙箱诊断能力（含数据库迁移 `000067_exploration_output_locale.sql` / schema 67，升级时自动应用）。
+
+### 新增功能
+
+- **全局出站代理（Global Egress Proxy）**：在「系统配置 → 执行与资源 → 全局代理」或通过 `AEGISS_GLOBAL_PROXY`（支持 `http://`、`https://`、`socks5://`、`socks5h://`）与 `AEGISS_NO_PROXY` 统一配置 Agent 网络出口，覆盖 `WebFetch`、`web_search`、公开浏览器中继（`playwright_cli`）、公开网页读取、远程与本地/沙箱 MCP 服务、本地与 Docker 沙箱 `Bash` 及向量服务；支持保存后立即热生效、免弹窗连通性测试、本机回环自动绕过，以及 Docker 沙箱自动将回环地址映射为 `host.docker.internal`（`docker-proxy` 默认放行 `host.docker.internal:host-gateway`）。
+- **任务原地重启**：新增 `POST /api/v1/explorations/{id}/restart` 接口及任务列表/详情页重启控制按钮，支持对已终止、失败或已完成的 ReAct 探索任务原地重启。
+- **会话实时待办清单**：在任务会话与独立对话顶部新增 `TodoWrite` 实时待办清单弹窗，集中展示各 Agent 当前待办事项与完成进度，并新增后端持久化查询支持。
+- **界面语言感知输出**：新增数据库迁移 `000067_exploration_output_locale.sql`（schema 67），将 Web 控制台界面语言透传至 ReAct 探索、独立对话与旁路问答（`/btw`）运行时；中文界面下默认以简体中文呈现输出（含任务图中间节点与自动标题）且不影响内部推理，英文界面跟随用户输入语言。
+- **会话固定高度内部滚动与历史游标分页**：
   - 将「独立对话」消息区域调整为参照任务会话的固定高度内部滚动布局，避免长会话拉长整页，并把审批现场提示固定在滚动区上方。
   - 为独立对话（`GET /api/v1/conversations/{id}/activities?before=&limit=`）与任务会话（`GET /api/v1/explorations/{id}/activities?before=&limit=&session=&q=`）新增后端游标分页，默认加载最近 50 条记录，向上滚动自动加载更早历史并保持阅读位置。
   - 新增 `GET /api/v1/explorations/{id}/activity-summary` 聚合任务 Token、各会话最新模型及审批映射，前端仅通过 `?after=` 订阅最新事件流。
-  - 修复独立对话 SSE（`/api/v1/conversations/{id}/events`）重放历史时仅单次读取最早 500 条记录的问题，改为循环分页读取直到游标末尾。
+
+### 体验优化与可观测性
+
+- **模型熔断与回退告警**：在「模型管理」页面通过红/琥珀色告警条、卡片边框与活跃回退徽章醒目呈现 LLM 连续失败、熔断次数与当前接管回退模型。
+- **任务与执行器状态徽章**：为任务与执行器引入彩色状态徽章，直观区分执行中、已完成、已暂停、受阻、已耗尽、已停止等状态。
+- **联网搜索自动回退与默认端点提示**：增强 `web_search` 在 `auto` 模式下的超时、限流、认证及网络异常顺序回退策略；在配置卡片留空接口地址时反显各引擎官方默认端点便于排查。
+
+### 缺陷修复与部署改进
+
+- **Docker 沙箱诊断与部署修复**：在沙箱状态 API 与 Web UI 中明确透出 Docker 初始化失败及本地 `bubblewrap` 不可用诊断信息；Docker 初始化失败时不再静默回退至 `bubblewrap`；Compose 中 `docker-proxy` 默认以 `AEGISS_DOCKER_PROXY_USER=0:0` 运行以适配 Linux 宿主机 `/var/run/docker.sock` 权限；默认沙箱镜像更新为 `ghcr.io/wingbywings/aegiss-sandbox:latest` 并对齐 Planner 容器工作目录。
+- **PDFium WASM 预热超时隔离**：将 PDFium WASM 首次编译预热与单文档 30 秒文本提取超时隔离，避免首次解析资料时误触发超时。
+- **独立对话 SSE 历史重放修复**：修复 `GET /api/v1/conversations/{id}/events` 重放历史时仅单次读取最早 500 条记录的问题，改为循环分页读取直到游标末尾。
 
 ## [v1.0.0] - 2026-12-18 · 首次公开发布（Initial Public Release）
 
