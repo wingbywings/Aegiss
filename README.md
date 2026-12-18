@@ -20,7 +20,7 @@ Aegiss 是个人自托管的 ReAct 任务工作台。按领域管理任务，在
 | 本机已有 PostgreSQL | [原生运行](#原生运行)，可用预编译 ZIP 或源码 |
 | 希望一起启动数据库和工作台 | [Docker Compose](#docker-compose)，使用仓库中的编排文件 |
 
-从源码构建时，请准备 Bash、Go 1.26.10 或更高版本、Node.js（推荐 24）、npm 和 rsync，在含有 `cmd/aegiss` 的源码根目录执行命令。`./build.sh` 会构建并静态导出 ReAct 工作台，并将其嵌入单二进制主程序，同时编译恢复工具；部署、升级与回滚可使用 `./install.sh` 和 `./update.sh`。
+从源码构建时，请准备 Bash、Go 1.26.12 或更高版本、Node.js（推荐 24）、npm 和 rsync，在含有 `cmd/aegiss` 的源码根目录执行命令。`./build.sh` 会构建并静态导出 ReAct 工作台，并将其嵌入单二进制主程序，同时编译恢复工具；部署、升级与回滚可使用 `./install.sh` 和 `./update.sh`。
 
 ### 原生运行
 

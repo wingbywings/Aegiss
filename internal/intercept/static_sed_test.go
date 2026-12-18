@@ -112,3 +112,34 @@ func TestStaticSedPrefixAnalysisBound(t *testing.T) {
 		t.Fatal("unbounded prefix analysis accepted")
 	}
 }
+
+func TestTrustedSystemToolTarget(t *testing.T) {
+	allowed := []string{
+		"/bin/cat",
+		"/usr/bin/cat",
+		"/usr/lib/cargo/bin/coreutils/cat",
+		"/usr/lib/cargo/bin/coreutils/coreutils",
+		"/usr/bin/coreutils",
+		"/bin/busybox",
+		"/usr/libexec/coreutils/cat",
+	}
+	for _, path := range allowed {
+		if !trustedSystemToolTarget(path) {
+			t.Errorf("trustedSystemToolTarget(%q) = false, want true", path)
+		}
+	}
+
+	rejected := []string{
+		"/tmp/cat",
+		"/usr/local/bin/cat",
+		"/opt/homebrew/bin/gsed",
+		"/home/user/bin/cat",
+		"cat",
+		"",
+	}
+	for _, path := range rejected {
+		if trustedSystemToolTarget(path) {
+			t.Errorf("trustedSystemToolTarget(%q) = true, want false", path)
+		}
+	}
+}

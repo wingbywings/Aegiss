@@ -140,15 +140,7 @@ func (fsys snapshotFS) generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Wo
 		return "", "", false
 	}
 	name, known := staticCommandName(args[0])
-	if !known || (name != "sed" && name != "/bin/sed" && name != "/usr/bin/sed") {
-		return "", "", false
-	}
-	executable, err := exec.LookPath(name)
-	if err != nil {
-		return "", "", false
-	}
-	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil || (executable != "/bin/sed" && executable != "/usr/bin/sed") || !nativeInterpreterFile(executable) {
+	if !known || !trustedSystemTool(name, "sed") {
 		return "", "", false
 	}
 	program, known := staticWord(args[1])
@@ -306,13 +298,7 @@ func staticSedPrefixKnown(tree *syntax.File, target *syntax.Stmt, remaining *int
 					safe = false
 				}
 			case "cat", "mkdir", "chmod", "sed":
-				executable, err := exec.LookPath(name)
-				if err != nil {
-					safe = false
-					break
-				}
-				executable, err = filepath.EvalSymlinks(executable)
-				if err != nil || (executable != "/bin/"+base && executable != "/usr/bin/"+base) || !nativeInterpreterFile(executable) {
+				if !trustedSystemTool(name, base) {
 					safe = false
 					break
 				}
@@ -348,4 +334,51 @@ func staticSedPrefixKnown(tree *syntax.File, target *syntax.Stmt, remaining *int
 		return safe
 	})
 	return safe
+}
+
+// trustedSystemTool verifies that a system command resolves strictly to a
+// standard OS binary location (/bin or /usr/bin) and that its symlink target
+// (e.g. Ubuntu 26.04 uutils under /usr/lib/cargo/bin/coreutils or BusyBox)
+// lives in a trusted, non-world-writable system directory as a native binary.
+func trustedSystemTool(name, base string) bool {
+	if name != base && name != "/bin/"+base && name != "/usr/bin/"+base {
+		return false
+	}
+	executable, err := exec.LookPath(name)
+	if err != nil {
+		return false
+	}
+	executable = filepath.Clean(executable)
+	if executable != "/bin/"+base && executable != "/usr/bin/"+base {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		return false
+	}
+	resolved = filepath.Clean(resolved)
+	if !trustedSystemToolTarget(resolved) {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || info.Mode().Perm()&0o002 != 0 {
+		return false
+	}
+	return nativeInterpreterFile(resolved)
+}
+
+func trustedSystemToolTarget(resolved string) bool {
+	if resolved == "" {
+		return false
+	}
+	cleaned := filepath.Clean(resolved)
+	if !strings.HasPrefix(cleaned, "/") {
+		return false
+	}
+	for _, prefix := range []string{"/bin/", "/usr/bin/", "/usr/lib/", "/usr/libexec/", "/lib/"} {
+		if strings.HasPrefix(cleaned, prefix) {
+			return true
+		}
+	}
+	return false
 }

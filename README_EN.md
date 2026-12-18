@@ -20,7 +20,7 @@ These commands target macOS and Linux. ReAct tasks require a configured model. C
 | PostgreSQL is already running | [Native](#native) with a prebuilt ZIP or source |
 | Start PostgreSQL and Aegiss together | [Docker Compose](#docker-compose) with the repository's Compose file |
 
-To build from source, start in the Aegiss source directory containing `cmd/aegiss`. Install Bash, Go 1.26.10 or later, Node.js (24 recommended), npm, and rsync. `./build.sh` statically exports the ReAct workbench, embeds it into the single binary, and compiles the recovery tool. `./install.sh` and `./update.sh` manage Docker/local installation, snapshot upgrades, and rollbacks.
+To build from source, start in the Aegiss source directory containing `cmd/aegiss`. Install Bash, Go 1.26.12 or later, Node.js (24 recommended), npm, and rsync. `./build.sh` statically exports the ReAct workbench, embeds it into the single binary, and compiles the recovery tool. `./install.sh` and `./update.sh` manage Docker/local installation, snapshot upgrades, and rollbacks.
 
 ### Native
 
