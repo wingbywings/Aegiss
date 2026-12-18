@@ -3,6 +3,7 @@ package material
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -82,5 +83,13 @@ func TestPDFText(t *testing.T) {
 	}
 	if _, err = Extract(t.Context(), "broken.pdf", []byte("bad")); !errors.Is(err, ErrDocument) {
 		t.Fatal(err)
+	}
+}
+
+func TestPDFTextContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Extract(ctx, "canceled.pdf", fixturePDF("Sample")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
