@@ -18,7 +18,7 @@ import {
 import { IntentControls } from "@/components/console/exploration-graph";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl, type TodoGroup } from "@/components/console/session-todos-dialog";
-import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
+import { SIDE_QUESTION_DIALOG_CLASS, SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
 import { Button } from "@/components/ui/button";
@@ -515,9 +515,9 @@ export function Sessions({
         )}
       </div>
       <Dialog open={side && session !== "all"} onOpenChange={setSide}>
-        <DialogContent className="sm:max-w-2xl" aria-describedby={undefined}>
-          <DialogHeader>
-            <DialogTitle>
+        <DialogContent className={SIDE_QUESTION_DIALOG_CLASS} aria-describedby={undefined}>
+          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+            <DialogTitle className="min-w-0 wrap-anywhere leading-snug">
               {copy.tasks.tabSide} · {title}
             </DialogTitle>
           </DialogHeader>
@@ -528,7 +528,7 @@ export function Sessions({
             intentId={active?.id}
             role={session}
           />
-          <DialogFooter>
+          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
             <Button type="button" variant="outline" onClick={() => setSide(false)}>
               {t("返回会话", "Back")}
             </Button>

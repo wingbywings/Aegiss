@@ -22,6 +22,9 @@ function mergeExchange(items: SideQuestionExchange[], next: SideQuestionExchange
   return [...items.filter((item) => item.id !== next.id), next].sort((a, b) => a.ordinal - b.ordinal).slice(-50);
 }
 
+export const SIDE_QUESTION_DIALOG_CLASS =
+  "flex h-[min(85dvh,54rem)] max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl";
+
 export function SideQuestionWorkspace({
   mode,
   targetId,
@@ -90,47 +93,62 @@ export function SideQuestionWorkspace({
   }
 
   return (
-    <div className="space-y-4">
-      <div aria-live="polite" className="wrap-anywhere text-muted-foreground text-xs">
-        {activeModel ? copy.sideActiveModel : copy.sideDefaultModel} ·{" "}
-        {activeModel ?? defaultModel ?? consoleCopy[locale].loading}
-        {defaultModel === "" && !activeModel && copy.sideUnavailable}
-      </div>
-      {reconnecting && <p className="text-muted-foreground text-xs">{copy.sideReconnecting}</p>}
-      <form onSubmit={handleAsk} className="flex gap-2">
-        <MessageInput
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder={copy.sidePlaceholder}
-          disabled={busy}
-        />
-        <Button type="submit" disabled={busy || running || !question.trim()}>
-          {copy.askSide}
-        </Button>
-      </form>
-      {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
-      <div className="space-y-3">
-        {items.length === 0 ? (
-          <p className="py-4 text-center text-xs text-muted-foreground">{consoleCopy[locale].emptyState}</p>
-        ) : (
-          items.map((item) => (
-            <div key={item.id} className="rounded-xl border bg-card p-3.5 text-sm space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="wrap-anywhere font-medium">{item.question}</span>
-                <Badge variant={item.status === "failed" ? "destructive" : "secondary"}>
-                  {statusLabels[item.status] ?? item.status}
-                </Badge>
-              </div>
-              {item.context?.answer_model && item.status !== "running" && (
-                <p className="wrap-anywhere text-muted-foreground text-xs">
-                  {copy.sideAnswerModel} · {item.context.answer_model}
-                </p>
-              )}
-              {item.error && <p className="text-xs text-destructive">{item.error}</p>}
-              {item.answer && <Markdown text={item.answer} />}
-            </div>
-          ))
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="shrink-0 space-y-3 border-b bg-muted/20 px-5 py-3.5">
+        <div aria-live="polite" className="min-w-0 wrap-anywhere text-muted-foreground text-xs">
+          {activeModel ? copy.sideActiveModel : copy.sideDefaultModel} ·{" "}
+          {activeModel ?? defaultModel ?? consoleCopy[locale].loading}
+          {defaultModel === "" && !activeModel && copy.sideUnavailable}
+        </div>
+        {reconnecting && <p className="text-muted-foreground text-xs">{copy.sideReconnecting}</p>}
+        <form onSubmit={handleAsk} className="flex items-end gap-2.5">
+          <MessageInput
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder={copy.sidePlaceholder}
+            disabled={busy}
+            className="min-h-10 max-h-32 bg-background"
+          />
+          <Button type="submit" className="shrink-0" disabled={busy || running || !question.trim()}>
+            {copy.askSide}
+          </Button>
+        </form>
+        {error && (
+          <p className="wrap-anywhere rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>
         )}
+      </div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+        <div className="min-w-0 space-y-3">
+          {items.length === 0 ? (
+            <p className="py-10 text-center text-xs text-muted-foreground">{consoleCopy[locale].emptyState}</p>
+          ) : (
+            items.map((item) => (
+              <div key={item.id} className="min-w-0 space-y-2.5 overflow-hidden rounded-xl border bg-card p-4 text-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <span className="min-w-0 flex-1 wrap-anywhere font-medium leading-relaxed">{item.question}</span>
+                  <Badge className="shrink-0" variant={item.status === "failed" ? "destructive" : "secondary"}>
+                    {statusLabels[item.status] ?? item.status}
+                  </Badge>
+                </div>
+                {item.context?.answer_model && item.status !== "running" && (
+                  <p className="wrap-anywhere text-muted-foreground text-xs">
+                    {copy.sideAnswerModel} · {item.context.answer_model}
+                  </p>
+                )}
+                {item.error && (
+                  <p className="wrap-anywhere rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    {item.error}
+                  </p>
+                )}
+                {item.answer && (
+                  <div className="min-w-0 border-t pt-2.5">
+                    <Markdown text={item.answer} className="mx-0 max-w-none" />
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );

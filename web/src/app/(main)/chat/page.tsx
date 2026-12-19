@@ -11,7 +11,7 @@ import { ApprovalFocus } from "@/components/console/approval-records";
 import { useConsoleContext } from "@/components/console/console-shell";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl } from "@/components/console/session-todos-dialog";
-import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
+import { SIDE_QUESTION_DIALOG_CLASS, SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
 import { Badge } from "@/components/ui/badge";
@@ -611,15 +611,15 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
       </Dialog>
 
       <Dialog open={showSide && !!current} onOpenChange={setShowSide}>
-        <DialogContent className="sm:max-w-2xl" aria-describedby={undefined}>
-          <DialogHeader>
-            <DialogTitle>
+        <DialogContent className={SIDE_QUESTION_DIALOG_CLASS} aria-describedby={undefined}>
+          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+            <DialogTitle className="min-w-0 wrap-anywhere leading-snug">
               {cCopy.sideTitle}
               {current ? ` · ${current.title}` : ""}
             </DialogTitle>
           </DialogHeader>
           {current && <SideQuestionWorkspace key={current.id} mode="conversation" targetId={current.id} />}
-          <DialogFooter>
+          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
             <Button type="button" variant="outline" onClick={() => setShowSide(false)}>
               {locale === "zh" ? "关闭" : "Close"}
             </Button>
