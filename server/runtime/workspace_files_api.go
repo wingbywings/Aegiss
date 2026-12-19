@@ -20,9 +20,11 @@ import (
 )
 
 const (
-	maxWorkspacePreviewBytes  = 1 << 20  // 1 MiB preview cap
-	maxWorkspaceSaveBytes     = 2 << 20  // 2 MiB text save cap
-	maxWorkspaceDownloadBytes = 32 << 20 // 32 MiB download cap
+	maxWorkspacePreviewBytes  = 1 << 20   // 1 MiB preview cap
+	maxWorkspaceSaveBytes     = 2 << 20   // 2 MiB text save cap
+	maxWorkspaceDownloadBytes = 32 << 20  // 32 MiB download cap
+	maxWorkspaceZipBytes      = 256 << 20 // 256 MiB directory zip cap
+	maxWorkspaceZipFiles      = 4000
 	maxWorkspaceSearchResults = 500
 	maxWorkspaceSearchDepth   = 6
 )
@@ -48,32 +50,49 @@ func (a *aegissAPI) registerWorkspaceFiles(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/projects/{project}/files/content", a.auth(a.withWorkspace(a.saveWorkspaceFileContent)))
 	mux.HandleFunc("GET /api/v1/projects/{project}/files/download", a.auth(a.downloadWorkspaceFile))
 	mux.HandleFunc("DELETE /api/v1/projects/{project}/files", a.auth(a.deleteWorkspaceFile))
+
+	mux.HandleFunc("GET /api/v1/conversations/{id}/files", a.auth(a.listWorkspaceFiles))
+	mux.HandleFunc("GET /api/v1/conversations/{id}/files/content", a.auth(a.getWorkspaceFileContent))
+	mux.HandleFunc("PUT /api/v1/conversations/{id}/files/content", a.auth(a.withWorkspace(a.saveWorkspaceFileContent)))
+	mux.HandleFunc("GET /api/v1/conversations/{id}/files/download", a.auth(a.downloadWorkspaceFile))
+	mux.HandleFunc("DELETE /api/v1/conversations/{id}/files", a.auth(a.deleteWorkspaceFile))
 }
 
 func (a *aegissAPI) resolveWorkspaceRoot(w http.ResponseWriter, r *http.Request) (string, bool) {
-	if rawExp := r.PathValue("id"); rawExp != "" {
-		expID, ok := aegissID(w, r, "id")
+	if r.PathValue("project") != "" {
+		projectID, ok := aegissID(w, r, "project")
 		if !ok {
 			return "", false
 		}
-		if item, err := a.store.GetExploration(r.Context(), expID); item == nil && err == nil {
+		if _, err := a.store.GetProject(r.Context(), projectID); err != nil {
+			aegissStoreError(w, err)
+			return "", false
+		}
+		return a.projectWorkspaceRoot(projectID), true
+	}
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return "", false
+	}
+	if strings.Contains(r.URL.Path, "/conversations/") {
+		item, err := a.store.GetConversation(r.Context(), id)
+		if item == nil && err == nil {
 			aegissError(w, 404, "not_found")
 			return "", false
 		} else if err != nil {
 			aegissStoreError(w, err)
 			return "", false
 		}
-		return a.explorationWorkspaceRoot(expID), true
+		return a.conversationWorkspaceRoot(id), true
 	}
-	projectID, ok := aegissID(w, r, "project")
-	if !ok {
+	if item, err := a.store.GetExploration(r.Context(), id); item == nil && err == nil {
+		aegissError(w, 404, "not_found")
 		return "", false
-	}
-	if _, err := a.store.GetProject(r.Context(), projectID); err != nil {
+	} else if err != nil {
 		aegissStoreError(w, err)
 		return "", false
 	}
-	return a.projectWorkspaceRoot(projectID), true
+	return a.explorationWorkspaceRoot(id), true
 }
 
 func (a *aegissAPI) explorationWorkspaceRoot(expID int64) string {
@@ -88,6 +107,21 @@ func (a *aegissAPI) explorationWorkspaceRoot(expID int64) string {
 
 func (a *aegissAPI) projectWorkspaceRoot(projectID int64) string {
 	return filepath.Join(a.dataDir, "projects", strconv.FormatInt(projectID, 10), "workspace")
+}
+
+func conversationWorkspaceOwner(convID int64) string {
+	return "conv-" + strconv.FormatInt(convID, 10)
+}
+
+func (a *aegissAPI) conversationWorkspaceRoot(convID int64) string {
+	owner := conversationWorkspaceOwner(convID)
+	if sb := a.activeSandbox(); sb != nil && sb.Enabled() {
+		return sb.Config().LocalRootFor(sandbox.Target{
+			Scope:   sandbox.ScopeSession,
+			OwnerID: owner,
+		})
+	}
+	return filepath.Join(a.dataDir, "sessions", owner)
 }
 
 func isSensitiveWorkspaceRel(norm string) bool {
@@ -484,7 +518,7 @@ func (a *aegissAPI) downloadWorkspaceFile(w http.ResponseWriter, r *http.Request
 	}
 	rel := r.URL.Query().Get("path")
 	absPath, cleanRel, err := resolveSafeWorkspacePath(root, rel)
-	if err != nil || cleanRel == "" {
+	if err != nil {
 		aegissError(w, http.StatusUnprocessableEntity, "invalid_file_path")
 		return
 	}
@@ -498,7 +532,11 @@ func (a *aegissAPI) downloadWorkspaceFile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if info.IsDir() {
-		aegissError(w, http.StatusBadRequest, "path_is_directory")
+		a.downloadWorkspaceZip(w, root, absPath, cleanRel)
+		return
+	}
+	if cleanRel == "" {
+		aegissError(w, http.StatusUnprocessableEntity, "invalid_file_path")
 		return
 	}
 	if info.Size() > maxWorkspaceDownloadBytes {

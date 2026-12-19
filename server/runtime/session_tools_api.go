@@ -19,7 +19,7 @@ func (a *aegissAPI) roleToolCatalog() []execution.RoleTools {
 		{Agent: "mainagent", Tools: agentrt.NewToolSet(nil, "mainagent").MainAgentTools()},
 		{Agent: "planner", Tools: planner.PlannerTools()},
 		{Agent: "worker", Tools: agentrt.NewToolSet(nil, "worker").WorkerTools()},
-		{Agent: "auto", Tools: a.expertTools(0)},
+		{Agent: "auto", Tools: a.expertTools(0, 0)},
 	}
 }
 

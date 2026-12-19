@@ -18,7 +18,12 @@
   checkpoints/<checkpoint-id>/
   memory/
   capabilities/<version-id>/
+  workspace/                 领域资料原稿
+<data>/tasks/<task-id>/      ReAct 任务工作区，任务「文件」页可见
+<data>/sessions/conv-<id>/   独立对话工作区，会话「会话文件」可见
 ```
+
+任务工作区与会话工作区相互隔离。独立对话中的 Agent 默认只写自己的会话目录。技术专家可通过 `list_task_files` 只读查看同领域任务文件，并用 `copy_task_files` 把选定交付物复制到当前会话，供用户从「会话文件」下载。
 
 ### ReAct Worker 独立克隆
 

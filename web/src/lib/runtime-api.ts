@@ -13,6 +13,7 @@ import {
   type WorkspaceFileContent,
   type WorkspaceFileEntry,
   type WorkspaceFileList,
+  type WorkspaceFileMode,
   workspaceFilesBasePath,
 } from "@/lib/runtime-contracts";
 
@@ -29,6 +30,7 @@ export {
   type WorkspaceFileContent,
   type WorkspaceFileEntry,
   type WorkspaceFileList,
+  type WorkspaceFileMode,
   workspaceFilesBasePath,
 };
 
@@ -1163,7 +1165,7 @@ export async function listServerLogs(limit = 200): Promise<ServerLog[]> {
 
 // Workspace File Explorer (Explorations & Projects)
 export function listWorkspaceFiles(
-  mode: "exploration" | "project",
+  mode: WorkspaceFileMode,
   id: number,
   relPath = "",
   q = "",
@@ -1177,7 +1179,7 @@ export function listWorkspaceFiles(
 }
 
 export function getWorkspaceFileContent(
-  mode: "exploration" | "project",
+  mode: WorkspaceFileMode,
   id: number,
   relPath: string,
 ): Promise<WorkspaceFileContent> {
@@ -1186,7 +1188,7 @@ export function getWorkspaceFileContent(
 }
 
 export function saveWorkspaceFileContent(
-  mode: "exploration" | "project",
+  mode: WorkspaceFileMode,
   id: number,
   relPath: string,
   content: string,
@@ -1200,7 +1202,7 @@ export function saveWorkspaceFileContent(
 }
 
 export function deleteWorkspaceFile(
-  mode: "exploration" | "project",
+  mode: WorkspaceFileMode,
   id: number,
   relPath: string,
 ): Promise<{ deleted: boolean; path: string }> {
@@ -1211,7 +1213,7 @@ export function deleteWorkspaceFile(
   });
 }
 
-export function workspaceFileDownloadUrl(mode: "exploration" | "project", id: number, relPath: string): string {
+export function workspaceFileDownloadUrl(mode: WorkspaceFileMode, id: number, relPath: string): string {
   const base = workspaceFilesBasePath(mode, id);
   return `${base}/download?path=${encodeURIComponent(relPath)}`;
 }

@@ -143,5 +143,5 @@ func (a *aegissAPI) callReAct(ctx context.Context, project int64, tool reactMCPT
 	if tool.name == "spawn_task" && strings.TrimSpace(args.Goal) == "" {
 		return nil, errors.New("goal is required")
 	}
-	return a.runExpertTool(ctx, project, tool.name, in)
+	return a.runExpertTool(ctx, project, 0, tool.name, in)
 }

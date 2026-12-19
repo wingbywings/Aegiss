@@ -87,6 +87,9 @@ func TestWorkspaceFileEndpointsEndToEnd(t *testing.T) {
 	if got := api.explorationWorkspaceRoot(expID); got != expRoot {
 		t.Fatalf("explorationWorkspaceRoot = %q", got)
 	}
+	if got := api.conversationWorkspaceRoot(3); got != filepath.Join(tmp, "sessions", "conv-3") {
+		t.Fatalf("conversationWorkspaceRoot = %q", got)
+	}
 
 	// Exercise saveWorkspaceFileContent -> getWorkspaceFileContent -> download -> delete directly
 	mux := http.NewServeMux()
