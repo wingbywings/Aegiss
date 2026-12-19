@@ -72,8 +72,12 @@ export type WorkspaceFileContent = {
   content: string;
 };
 
-export function workspaceFilesBasePath(mode: "exploration" | "project", id: number): string {
-  return mode === "exploration" ? `/api/v1/explorations/${id}/files` : `/api/v1/projects/${id}/files`;
+export type WorkspaceFileMode = "exploration" | "project" | "conversation";
+
+export function workspaceFilesBasePath(mode: WorkspaceFileMode, id: number): string {
+  if (mode === "exploration") return `/api/v1/explorations/${id}/files`;
+  if (mode === "conversation") return `/api/v1/conversations/${id}/files`;
+  return `/api/v1/projects/${id}/files`;
 }
 
 export type SystemMetrics = {

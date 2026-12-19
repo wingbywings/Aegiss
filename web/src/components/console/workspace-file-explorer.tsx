@@ -25,6 +25,7 @@ import {
   saveWorkspaceFileContent,
   type WorkspaceFileContent,
   type WorkspaceFileEntry,
+  type WorkspaceFileMode,
   workspaceFileDownloadUrl,
 } from "@/lib/runtime-api";
 
@@ -45,7 +46,7 @@ export function WorkspaceFileExplorer({
   targetId,
   taskStatus,
 }: {
-  mode: "exploration" | "project";
+  mode: WorkspaceFileMode;
   project: string;
   targetId: number;
   taskStatus?: string;
@@ -314,6 +315,13 @@ export function WorkspaceFileExplorer({
           <Button size="sm" variant="outline" onClick={() => void loadDir(curDir, searchQuery)}>
             <RefreshCw className="size-3.5" />
           </Button>
+          <a
+            href={workspaceFileDownloadUrl(mode, targetId, curDir)}
+            className="inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-xs hover:bg-muted"
+          >
+            <Download className="size-3.5" />
+            {curDir ? t("下载当前目录", "Download folder") : t("下载工作区", "Download workspace")}
+          </a>
         </div>
       </div>
 
@@ -392,7 +400,9 @@ export function WorkspaceFileExplorer({
         <div className="max-h-[420px] space-y-1 overflow-auto rounded-lg border bg-card p-2">
           {!rootExists ? (
             <p className="py-6 text-center text-muted-foreground">
-              {t("工作区目录尚未生成，执行任务或新建文件后将自动创建。", "Workspace directory does not exist yet.")}
+              {mode === "conversation"
+                ? t("会话工作区尚未生成，Agent 写入文件后将自动创建。", "Session workspace does not exist yet.")
+                : t("工作区目录尚未生成，执行任务或新建文件后将自动创建。", "Workspace directory does not exist yet.")}
             </p>
           ) : entries.length === 0 ? (
             <p className="py-6 text-center text-muted-foreground">{t("目录为空", "Empty directory")}</p>
@@ -420,6 +430,14 @@ export function WorkspaceFileExplorer({
                   {!entry.is_dir && (
                     <span className="text-[10px] text-muted-foreground">{formatBytes(entry.size)}</span>
                   )}
+                  <a
+                    href={workspaceFileDownloadUrl(mode, targetId, entry.path)}
+                    title={entry.is_dir ? t("下载目录", "Download folder") : t("下载", "Download")}
+                    className="rounded p-1 text-muted-foreground hover:text-foreground"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Download className="size-3" />
+                  </a>
                   <button
                     type="button"
                     title={t("删除", "Delete")}
@@ -472,12 +490,14 @@ export function WorkspaceFileExplorer({
                 </div>
               </div>
 
-              <PublishArtifact
-                project={project}
-                task={mode === "exploration" ? targetId : undefined}
-                path={fileData.path}
-                disabled={busy || dirty}
-              />
+              {mode !== "conversation" && project ? (
+                <PublishArtifact
+                  project={project}
+                  task={mode === "exploration" ? targetId : undefined}
+                  path={fileData.path}
+                  disabled={busy || dirty}
+                />
+              ) : null}
               {fileData.is_binary ? (
                 mode === "project" && /\.(docx|xlsx)$/i.test(fileData.path) ? (
                   <p className="py-8 text-center text-muted-foreground">

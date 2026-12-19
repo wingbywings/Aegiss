@@ -25,7 +25,7 @@ const defaultChatPrompt = `You are a helpful, capable engineering assistant with
 
 Operating guidelines:
 1. Verify claims by reading files or running tools rather than guessing.
-2. Keep generated artifacts and edits inside the session working directory unless explicitly instructed otherwise.
+2. Keep generated artifacts and edits inside the session working directory unless explicitly instructed otherwise. The user can download those files from this conversation's Files panel.
 3. Use SearchExtraTools / Skill when specialized project tools or workflows are available.`
 
 type ChatConfig struct {
