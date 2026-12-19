@@ -5,7 +5,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { Bot, MessageSquarePlus, Pencil, Send, Square, Trash2 } from "lucide-react";
+import { Bot, Files, MessageSquarePlus, Pencil, Send, Square, Trash2 } from "lucide-react";
 
 import { ApprovalFocus } from "@/components/console/approval-records";
 import { useConsoleContext } from "@/components/console/console-shell";
@@ -14,6 +14,7 @@ import { SessionTodosControl } from "@/components/console/session-todos-dialog";
 import { SideQuestionWorkspace } from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
+import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -85,6 +86,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
   const [message, setMessage] = useState("");
   const [running, setRunning] = useState(false);
   const [showSide, setShowSide] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
   const [renaming, setRenaming] = useState<Conversation | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -132,6 +134,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
     setLoadingOlder(false);
     setHistoryError("");
     setLoaded(false);
+    setShowFiles(false);
     if (!selectedId) return;
     const n = ++gen.current;
     let closed = false;
@@ -521,6 +524,10 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <SessionTodosControl key={current.id} title={current.title} todos={todos} />
+                  <Button variant="outline" size="sm" onClick={() => setShowFiles(true)}>
+                    <Files className="mr-1.5 size-3.5" />
+                    {cCopy.filesTitle}
+                  </Button>
                   <Button variant="outline" size="sm" onClick={() => setShowSide(true)}>
                     {cCopy.sideTitle}
                   </Button>
@@ -607,6 +614,35 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showFiles && !!current} onOpenChange={setShowFiles}>
+        <DialogContent
+          className="flex h-[min(85dvh,54rem)] max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl"
+          aria-describedby={undefined}
+        >
+          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+            <DialogTitle className="wrap-anywhere min-w-0 leading-snug">
+              {cCopy.filesTitle}
+              {current ? ` · ${current.title}` : ""}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
+            {current && (
+              <WorkspaceFileExplorer
+                key={current.id}
+                mode="conversation"
+                project={current.project_id ? String(current.project_id) : ""}
+                targetId={current.id}
+              />
+            )}
+          </div>
+          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
+            <Button type="button" variant="outline" onClick={() => setShowFiles(false)}>
+              {locale === "zh" ? "关闭" : "Close"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

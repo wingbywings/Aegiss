@@ -261,7 +261,7 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 	case "auto":
 		if c.AgentKey == "auto" && projID > 0 {
 			cfg.SystemPrompt = expertPrompt
-			cfg.ExtraTools = a.expertTools(projID)
+			cfg.ExtraTools = a.expertTools(projID, id)
 		}
 	case "custom":
 		cfg.SystemPrompt = c.AgentPrompt
