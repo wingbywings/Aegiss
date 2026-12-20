@@ -199,12 +199,23 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	// A denial is an access problem, not proof of absence. Notify the planner
 	// once and stop repeated probes without cancelling the parent task.
 	var denied int
+	var failures libraryFailures
+	var blocked string
 	linked := len(db.RelatedTasks(exp.Goal+"\n"+exp.Description)) > 0
 	turn, stop := context.WithCancel(ctx)
 	defer stop()
 	text, reason, runErr := CaptureRunSession(turn, s, input, func(a db.Activity) {
 		if a.Kind == "tool_result" && a.Tool == "domain_library" && !a.IsError && strings.Contains(a.Summary, "\"source_task\"") {
 			denied = 0
+		}
+		if count, reason := failures.observe(a); count == 2 {
+			_, err := ts.AddNode(ctx, db.NodeKindHint, map[string]any{"summary": fmt.Sprintf("Intent #%d repeated a library error. Change the retrieval method or request the file. %s", intent.ID, reason)}, 0, "active", workerName)
+			if err == nil {
+				toolSet.wake()
+			}
+		} else if count >= 3 {
+			blocked = reason
+			stop()
 		}
 		if linked && reportAccessDenied(a) {
 			denied++
@@ -225,6 +236,9 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 			emit(a)
 		}
 	})
+	if blocked != "" && ctx.Err() == nil {
+		return "", toolSet.FactsWritten, reason, fmt.Errorf("repeated library failure: %s", blocked)
+	}
 	if denied >= 3 && ctx.Err() == nil {
 		return "", toolSet.FactsWritten, reason, fmt.Errorf("repeated workspace access denials: use domain_library for the referenced task or request its report")
 	}
@@ -240,8 +254,50 @@ func reportAccessDenied(a db.Activity) bool {
 		return a.IsError && (strings.Contains(a.Summary, "outside task workspace") || strings.Contains(a.Summary, "outside sandbox workspace"))
 	case "Bash":
 		return (strings.Contains(a.Detail, "/explorations/") || strings.Contains(a.Detail, "/tasks/")) && strings.Contains(a.Detail, "Operation not permitted")
-	case "domain_library":
-		return a.IsError && strings.Contains(a.Summary, "Referenced report unavailable")
 	}
 	return false
+}
+
+// Separate malformed or unavailable library requests from workspace probes.
+// Give the worker a chance to correct a call before escalating identical failures.
+type libraryFailures struct {
+	calls  map[string]string
+	counts map[string]int
+}
+
+func (f *libraryFailures) observe(a db.Activity) (int, string) {
+	if a.Tool != "domain_library" {
+		return 0, ""
+	}
+	if a.Kind == "tool_use" {
+		if f.calls == nil {
+			f.calls = map[string]string{}
+		}
+		// Key by normalized arguments so a batch of different lookups is not
+		// mistaken for repeated retries of the same failed request.
+		var args map[string]any
+		if json.Unmarshal([]byte(a.Detail), &args) == nil {
+			canonical, _ := json.Marshal(args)
+			f.calls[a.ToolUseID] = string(canonical)
+		}
+		return 0, ""
+	}
+	if a.Kind != "tool_result" {
+		return 0, ""
+	}
+	key := f.calls[a.ToolUseID]
+	delete(f.calls, a.ToolUseID)
+	if !a.IsError {
+		f.counts = nil
+		return 0, ""
+	}
+	if !strings.HasPrefix(a.Summary, "library_") {
+		return 0, ""
+	}
+	if f.counts == nil {
+		f.counts = map[string]int{}
+	}
+	key += a.Summary
+	f.counts[key]++
+	return f.counts[key], a.Summary
 }

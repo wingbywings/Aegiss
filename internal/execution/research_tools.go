@@ -22,7 +22,7 @@ func (c AssemblyConfig) researchTools() []actool.CoreTool {
 func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "research_context",
-		Description: "Read the frozen input for this continuous research period, including inherited products, metrics, sources, previous snapshot and allowed changes. Do not substitute another version.",
+		Description: "Read the frozen input for this continuous research period, including inherited products, metrics, sources, previous snapshot and allowed changes. Use current_dependencies for the active revision. Do not substitute another version.",
 		Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()

@@ -11,17 +11,22 @@ import (
 // TaskFile describes a task-local input. Only metadata goes into the activity
 // stream and model context. The original and extracted text stay in the workspace.
 type TaskFile struct {
-	Path     string `json:"path"`
-	Size     int    `json:"size"`
-	Type     string `json:"type"`
-	TextPath string `json:"text_path,omitempty"`
-	Warning  string `json:"warning,omitempty"`
+	ArtifactID int64  `json:"artifact_id,omitempty"`
+	Digest     string `json:"sha256,omitempty"`
+	Path       string `json:"path"`
+	Size       int    `json:"size"`
+	Type       string `json:"type"`
+	TextPath   string `json:"text_path,omitempty"`
+	Warning    string `json:"warning,omitempty"`
 }
 
 type TaskFileBatch struct {
-	Files    []TaskFile
-	Install  func(taskID int64) error
-	Activity Activity
+	Dependencies []DependencyChoice
+	Present      func(string) bool
+	Stage        func(path string, data []byte) error
+	Files        []TaskFile
+	Install      func(taskID int64) error
+	Activity     Activity
 }
 
 var ErrTaskClosed = errors.New("task no longer accepts attachments")

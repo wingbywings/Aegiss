@@ -23,22 +23,23 @@ type ResearchSeries struct {
 }
 
 type ResearchPeriod struct {
-	ID                        int64           `json:"id"`
-	ProjectID                 int64           `json:"project_id"`
-	SeriesID                  int64           `json:"series_id"`
-	PeriodNo                  int             `json:"period_no"`
-	ExplorationID             *int64          `json:"exploration_id,omitempty"`
-	SourceExplorationID       *int64          `json:"source_exploration_id,omitempty"`
-	SourceRevision            *int64          `json:"source_revision,omitempty"`
-	SourceVersionID           *int64          `json:"source_version_id,omitempty"`
-	SourceArtifactID          *int64          `json:"source_artifact_id,omitempty"`
-	PreviousBaselineVersionID *int64          `json:"previous_baseline_version_id,omitempty"`
-	FrozenInput               json.RawMessage `json:"frozen_input"`
-	FrozenDigest              string          `json:"frozen_digest"`
-	ExtraRequirements         string          `json:"extra_requirements,omitempty"`
-	RequestKey                string          `json:"request_key,omitempty"`
-	Status                    string          `json:"status"`
-	CreatedAt                 time.Time       `json:"created_at"`
+	CurrentDependencies       []TaskDependency `json:"current_dependencies"`
+	ID                        int64            `json:"id"`
+	ProjectID                 int64            `json:"project_id"`
+	SeriesID                  int64            `json:"series_id"`
+	PeriodNo                  int              `json:"period_no"`
+	ExplorationID             *int64           `json:"exploration_id,omitempty"`
+	SourceExplorationID       *int64           `json:"source_exploration_id,omitempty"`
+	SourceRevision            *int64           `json:"source_revision,omitempty"`
+	SourceVersionID           *int64           `json:"source_version_id,omitempty"`
+	SourceArtifactID          *int64           `json:"source_artifact_id,omitempty"`
+	PreviousBaselineVersionID *int64           `json:"previous_baseline_version_id,omitempty"`
+	FrozenInput               json.RawMessage  `json:"frozen_input"`
+	FrozenDigest              string           `json:"frozen_digest"`
+	ExtraRequirements         string           `json:"extra_requirements,omitempty"`
+	RequestKey                string           `json:"request_key,omitempty"`
+	Status                    string           `json:"status"`
+	CreatedAt                 time.Time        `json:"created_at"`
 }
 
 type ResearchVersion struct {
@@ -72,6 +73,11 @@ type ResearchBaselineEvent struct {
 }
 
 type ResearchStart struct {
+	Dependencies      []DependencyChoice `json:"dependencies,omitempty"`
+	Inputs            *TaskFileBatch     `json:"-"`
+	DraftTimezone     string             `json:"draft_timezone,omitempty"`
+	Interval          *ResearchInterval  `json:"interval,omitempty"`
+	Weekly            *ResearchWeek      `json:"weekly,omitempty"`
 	ProjectID         int64
 	Title             string
 	Goal              string
@@ -85,6 +91,7 @@ type ResearchStart struct {
 }
 
 type ResearchContinue struct {
+	Inputs            *TaskFileBatch `json:"-"`
 	ProjectID         int64
 	SeriesID          int64
 	VersionID         int64
@@ -101,21 +108,24 @@ type ResearchContinue struct {
 }
 
 type FrozenResearchInput struct {
-	SeriesID          int64           `json:"series_id"`
-	PeriodNo          int             `json:"period_no"`
-	Template          string          `json:"template"`
-	Title             string          `json:"title"`
-	SourceVersionID   int64           `json:"source_version_id,omitempty"`
-	SourceTaskID      int64           `json:"source_task_id,omitempty"`
-	SourceRevision    int64           `json:"source_revision,omitempty"`
-	SourceArtifactID  int64           `json:"source_artifact_id,omitempty"`
-	BaselineVersionID int64           `json:"baseline_version_id,omitempty"`
-	CollectedAt       string          `json:"collected_at,omitempty"`
-	Scope             ResearchScope   `json:"scope"`
-	AllowedChanges    json.RawMessage `json:"allowed_changes,omitempty"`
-	ExtraRequirements string          `json:"extra_requirements,omitempty"`
-	Previous          json.RawMessage `json:"previous,omitempty"`
-	LegacyNote        string          `json:"legacy_note,omitempty"`
+	Dependencies      []TaskDependency  `json:"dependencies,omitempty"`
+	Interval          *ResearchInterval `json:"interval,omitempty"`
+	Weekly            *ResearchWeek     `json:"weekly,omitempty"`
+	SeriesID          int64             `json:"series_id"`
+	PeriodNo          int               `json:"period_no"`
+	Template          string            `json:"template"`
+	Title             string            `json:"title"`
+	SourceVersionID   int64             `json:"source_version_id,omitempty"`
+	SourceTaskID      int64             `json:"source_task_id,omitempty"`
+	SourceRevision    int64             `json:"source_revision,omitempty"`
+	SourceArtifactID  int64             `json:"source_artifact_id,omitempty"`
+	BaselineVersionID int64             `json:"baseline_version_id,omitempty"`
+	CollectedAt       string            `json:"collected_at,omitempty"`
+	Scope             ResearchScope     `json:"scope"`
+	AllowedChanges    json.RawMessage   `json:"allowed_changes,omitempty"`
+	ExtraRequirements string            `json:"extra_requirements,omitempty"`
+	Previous          json.RawMessage   `json:"previous,omitempty"`
+	LegacyNote        string            `json:"legacy_note,omitempty"`
 }
 
 func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*ResearchSeries, *ResearchPeriod, *Exploration, error) {
@@ -149,10 +159,23 @@ func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*Re
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	frozen := FrozenResearchInput{SeriesID: series.ID, PeriodNo: 1, Template: ResearchTemplateV1, Title: series.Title, Scope: in.Scope, ExtraRequirements: in.ExtraRequirements}
+	deps, err := resolveDependencies(ctx, tx, in.ProjectID, in.Dependencies, false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err = installTaskInputs(ctx, tx, exp, deps, in.Inputs); err != nil {
+		return nil, nil, nil, err
+	}
+	frozen := FrozenResearchInput{Dependencies: deps, SeriesID: series.ID, PeriodNo: 1, Weekly: in.Weekly, Interval: in.Interval, Template: ResearchTemplateV1, Title: series.Title, Scope: in.Scope, ExtraRequirements: in.ExtraRequirements}
 	period, err := insertResearchPeriod(ctx, tx, series, exp, frozen, nil, in.RequestKey, requestDigest(in), in.ExtraRequirements)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if in.DraftTimezone != "" {
+		cfg := initialResearchPlan(in)
+		if _, err = saveResearchPlan(ctx, tx, ResearchPlan{Project: in.ProjectID, Series: series.ID, Config: cfg}, time.Now()); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	return &series, period, exp, tx.Commit()
 }
@@ -187,6 +210,9 @@ func (s *AegissStore) ContinueResearch(ctx context.Context, in ResearchContinue)
 	}
 	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, "连续研究冻结输入，不得改用其他版本。", goal, in.MaxWorkers, in.Paused)
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err = installTaskInputs(ctx, tx, exp, frozen.Dependencies, in.Inputs); err != nil {
 		return nil, nil, nil, err
 	}
 	period, err := insertResearchPeriod(ctx, tx, *series, exp, frozen, sourceVersion, in.RequestKey, requestDigest(in), in.ExtraRequirements)
@@ -271,8 +297,8 @@ func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration i
 		status = "draft"
 	}
 	var version ResearchVersion
-	err = s.pool.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12
+	err = s.pool.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers,input_dependencies)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,e.dependencies
  FROM public.explorations e WHERE e.id=$4 AND e.revision=$5 AND
  (e.status='open' OR NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=e.id))
  FOR UPDATE OF e
@@ -545,6 +571,7 @@ func (s *AegissStore) researchPeriodByTask(ctx context.Context, project, explora
 	if err != nil || exp == nil || exp.ProjectID != project {
 		return nil, nil, nil, ErrResearch
 	}
+	period.CurrentDependencies = exp.Dependencies
 	return &period, series, exp, nil
 }
 
@@ -660,7 +687,7 @@ func insertResearchExploration(ctx context.Context, tx *sql.Tx, project int64, d
 	exp, err := scanExploration(tx.QueryRowContext(ctx, `
 		INSERT INTO public.explorations(project_id, description, goal, max_workers, deadline_unix, output_locale, status)
 		VALUES ($1, $2, $3, $4, 0, '', $5)
-		RETURNING `+expCols+`,0,0,0,0,0`, project, utf8Clean(description), utf8Clean(goal), workers, status))
+		RETURNING `+expCols+`,0,0,0,0,0,0`, project, utf8Clean(description), utf8Clean(goal), workers, status))
 	if err != nil {
 		return nil, err
 	}
@@ -700,12 +727,39 @@ func insertResearchPeriod(ctx context.Context, tx *sql.Tx, series ResearchSeries
  RETURNING id,project_id,series_id,period_no,exploration_id,source_exploration_id,source_revision,source_version_id,source_artifact_id,previous_baseline_version_id,frozen_input,frozen_digest,extra_requirements,coalesce(request_key,''),status,created_at`,
 		series.ProjectID, series.ID, frozen.PeriodNo, exp.ID, sourceExp, sourceRev, sourceVer, sourceArt, prev, raw, researchDigest(raw), extra, key, digest).
 		Scan(&period.ID, &period.ProjectID, &period.SeriesID, &period.PeriodNo, &period.ExplorationID, &period.SourceExplorationID, &period.SourceRevision, &period.SourceVersionID, &period.SourceArtifactID, &period.PreviousBaselineVersionID, &period.FrozenInput, &period.FrozenDigest, &period.ExtraRequirements, &period.RequestKey, &period.Status, &period.CreatedAt)
+	exp.ResearchPeriod = period.PeriodNo
 	return &period, err
 }
 
 func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (FrozenResearchInput, *ResearchSeries, *ResearchVersion, error) {
 	var version ResearchVersion
 	var series ResearchSeries
+	if in.ArtifactID > 0 {
+		var withdrawn sql.NullTime
+		var match sql.NullInt64
+		var report bool
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT a.withdrawn_at,a.name,`+artifactResearchFields+` FROM public.domain_artifacts a WHERE a.project_id=$1 AND a.id=$2 FOR SHARE OF a`, in.ProjectID, in.ArtifactID).Scan(&withdrawn, &name, &match, &report); err != nil {
+			return FrozenResearchInput{}, nil, nil, err
+		}
+		if withdrawn.Valid || (match.Valid && match.Int64 == 0) {
+			return FrozenResearchInput{}, nil, nil, ErrResearchWithdrawn
+		}
+		if in.VersionID > 0 && in.VersionID != match.Int64 {
+			return FrozenResearchInput{}, nil, nil, ErrResearch
+		}
+		if !match.Valid {
+			if !report || in.SeriesID > 0 {
+				return FrozenResearchInput{}, nil, nil, ErrResearch
+			}
+			deps, err := resolveDependencies(ctx, tx, in.ProjectID, []DependencyChoice{{ArtifactID: in.ArtifactID}}, false)
+			if err != nil {
+				return FrozenResearchInput{}, nil, nil, err
+			}
+			return FrozenResearchInput{Title: name, Template: ResearchTemplateV1, SourceArtifactID: in.ArtifactID, Dependencies: deps, ExtraRequirements: in.ExtraRequirements, LegacyNote: "将引用此报告并创建独立研究的第一期。请补录研究对象和关注内容，核实报告中的数据与来源。"}, nil, nil, nil
+		}
+		in.VersionID = match.Int64
+	}
 	switch {
 	case in.VersionID > 0:
 		if err := tx.QueryRowContext(ctx, `SELECT id,project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers,created_at,accepted_at,withdrawn_at
@@ -721,27 +775,6 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 			frozen, series, version, legacyErr := legacyContinue(ctx, tx, in)
 			return frozen, series, version, legacyErr
 		}
-	case in.ArtifactID > 0:
-		artifactID := in.ArtifactID
-		var withdrawn sql.NullTime
-		var task sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT withdrawn_at, source_task FROM public.domain_artifacts WHERE project_id=$1 AND id=$2`, in.ProjectID, artifactID).Scan(&withdrawn, &task); err != nil {
-			return FrozenResearchInput{}, nil, nil, err
-		}
-		if withdrawn.Valid {
-			return FrozenResearchInput{}, nil, nil, ErrResearchWithdrawn
-		}
-		if task.Valid {
-			next := in
-			next.ExplorationID = task.Int64
-			next.ArtifactID = 0
-			frozen, series, versionPtr, err := freezeContinueInput(ctx, tx, next)
-			if err == nil {
-				frozen.SourceArtifactID = artifactID
-				return frozen, series, versionPtr, nil
-			}
-		}
-		return FrozenResearchInput{Template: ResearchTemplateV1, SourceArtifactID: artifactID, ExtraRequirements: in.ExtraRequirements, LegacyNote: "该成果缺少结构化研究数据，继续前需要补录产品、指标和来源字段，不能把推测值标为已核实。"}, nil, nil, nil
 	}
 	if version.WithdrawnAt != nil || version.Status == "withdrawn" || version.Status == "rejected" || version.Status == "failed" || version.Status == "draft" {
 		return FrozenResearchInput{}, nil, nil, ErrResearchWithdrawn
@@ -762,8 +795,13 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 	scope := scopeFromSnapshot(snap)
 	scope = applyScopeChanges(scope, in)
 	allowed, _ := json.Marshal(map[string]any{"add_products": in.AddProducts, "remove_products": in.RemoveProducts, "metric_changes": in.MetricChanges})
+	deps, err := inheritedDependencies(ctx, tx, in.ProjectID, version.ID)
+	if err != nil {
+		return FrozenResearchInput{}, nil, nil, err
+	}
 	frozen := FrozenResearchInput{
-		SeriesID: series.ID, PeriodNo: periodNo, Template: series.Template, Title: series.Title,
+		Dependencies: deps,
+		SeriesID:     series.ID, PeriodNo: periodNo, Template: series.Template, Title: series.Title,
 		SourceVersionID: version.ID, SourceRevision: version.Revision, Scope: scope, AllowedChanges: allowed,
 		ExtraRequirements: in.ExtraRequirements, Previous: version.Data, CollectedAt: snap.CollectedAt,
 	}

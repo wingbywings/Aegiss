@@ -6,19 +6,23 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
+import { ResearchContinue } from "@/components/console/research-continue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
-import { filterResearchDiffItems, type ResearchDiffItem, researchStatusLabel } from "@/lib/research-diff";
+import type { Interval, Week } from "@/lib/research-brief";
+import { changeLabel, filterResearchDiffItems, type ResearchDiffItem, researchStatusLabel } from "@/lib/research-diff";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
 import { ResearchAutomation } from "./automation";
+import { ResearchCreator } from "./create";
 
 type Series = { id: number; title: string; baseline_version_id?: number };
 type Period = {
   id: number;
   period_no: number;
+  frozen_input?: { weekly?: Week; interval?: Interval };
   exploration_id?: number;
   source_version_id?: number;
   previous_baseline_version_id?: number;
@@ -27,6 +31,8 @@ type Period = {
 type Version = {
   id: number;
   period_id: number;
+  created_at: string;
+  report?: string;
   status: string;
   exploration_id?: number;
   baseline_blockers?: { message: string }[];
@@ -37,19 +43,14 @@ type Diff = {
   checks?: { source_id: string; checked_at: string; status: string; receipt_id?: number; reason?: string }[];
 };
 
-function parsePairs(raw: string) {
-  return raw
-    .split(/[\n,]/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const [id, ...rest] = part.split(":");
-      return { id: id.trim(), name: rest.join(":").trim() || id.trim() };
-    });
+function ResearchView() {
+  const { projectId } = useConsoleContext();
+  const params = useSearchParams();
+  if (!projectId) return <EmptyDomain />;
+  return <ResearchPageInner key={projectId + "-" + params.toString()} projectId={projectId} />;
 }
 
-function ResearchPageInner() {
-  const { projectId } = useConsoleContext();
+function ResearchPageInner({ projectId }: { projectId: string }) {
   const params = useSearchParams();
   const zh = useLocale().locale === "zh";
   const t = (a: string, b: string) => (zh ? a : b);
@@ -64,93 +65,80 @@ function ResearchPageInner() {
   const [kind, setKind] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [title, setTitle] = useState("");
-  const [products, setProducts] = useState("p1:Product 1, p2:Product 2, p3:Product 3, p4:Product 4, p5:Product 5");
-  const [metrics, setMetrics] = useState("price:Price, feature:Feature");
-  const [sources, setSources] = useState(
-    "src-p1:https://example.org/p1, src-p2:https://example.org/p2, src-p3:https://example.org/p3, src-p4:https://example.org/p4, src-p5:https://example.org/p5",
-  );
-  const seriesId = Number(params.get("series") || current?.id || 0);
+  const [loaded, setLoaded] = useState(false);
+  const seriesId = params.has("project") && params.get("project") !== projectId ? 0 : Number(params.get("series") || 0);
+  const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
-    if (!projectId) return;
     const list = await runtimeFetch<{ items: Series[] }>(`/api/v1/projects/${projectId}/research`);
-    setSeries(list.items);
-    const selected = list.items.find((item) => item.id === seriesId) ?? list.items[0];
-    setCurrent(selected);
-    if (selected) {
-      const detail = await runtimeFetch<{ series: Series; periods: Period[]; versions: Version[] }>(
-        `/api/v1/projects/${projectId}/research/${selected.id}`,
-      );
-      setPeriods(detail.periods);
-      setVersions(detail.versions ?? []);
-    } else {
-      setPeriods([]);
-      setVersions([]);
-    }
+    const selected = seriesId > 0 ? { id: seriesId } : list.items[0];
+    const detail = selected
+      ? await runtimeFetch<{ series: Series; periods: Period[]; versions: Version[] }>(
+          `/api/v1/projects/${projectId}/research/${selected.id}`,
+        )
+      : undefined;
+    setSeries(
+      detail && !list.items.some((v) => v.id === detail.series.id) ? [detail.series, ...list.items] : list.items,
+    );
+    setCurrent(detail?.series);
+    setPeriods(detail?.periods ?? []);
+    const results = detail?.versions ?? [];
+    setVersions(results);
+    const baseline = detail?.series.baseline_version_id;
+    const latest = results.at(-1);
+    const prior = baseline === latest?.id ? results.at(-2)?.id : (baseline ?? results.at(-2)?.id);
+    setTo((prev) => (results.some((v) => String(v.id) === prev) ? prev : String(latest?.id ?? "")));
+    setFrom((prev) => (results.some((v) => String(v.id) === prev) ? prev : String(prior ?? "")));
+    setLoaded(true);
   }, [projectId, seriesId]);
-
   useEffect(() => {
-    load().catch((err: unknown) => setError(err instanceof Error ? err.message : "error"));
+    void load().catch((e: unknown) => setError(e instanceof Error ? e.message : "error"));
   }, [load]);
-
   useEffect(() => {
-    const start = params.get("from") ?? "";
-    const end = params.get("to") ?? "";
-    setFrom(start);
-    setTo(end);
     setDiff(undefined);
-    if (!projectId || !/^\d+$/.test(start) || !/^\d+$/.test(end)) return;
+    setFilter("");
+    setKind("");
+    if (!loaded || !from || !to || from === to) return;
     const controller = new AbortController();
-    void runtimeFetch<Diff>(`/api/v1/projects/${projectId}/research/diff?from=${start}&to=${end}`, {
+    void runtimeFetch<Diff>(`/api/v1/projects/${projectId}/research/diff?from=${from}&to=${to}`, {
       signal: controller.signal,
     })
       .then(setDiff)
-      .catch((err: unknown) => {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "error");
+      .catch((e: unknown) => {
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "error");
       });
     return () => controller.abort();
-  }, [params, projectId]);
-
+  }, [from, to, projectId, loaded]);
   const items = useMemo(() => filterResearchDiffItems(diff?.items ?? [], filter, kind), [diff, filter, kind]);
-  const selectedVersion = versions.find((item) => String(item.id) === to);
-
-  if (!projectId) return <EmptyDomain />;
-
-  async function createSeries() {
-    setBusy(true);
-    setError("");
-    try {
-      const created = await runtimeMutate<{ series: Series; task: { id: number } }>(
-        `/api/v1/projects/${projectId}/research`,
-        {
-          title,
-          scope: {
-            products: parsePairs(products),
-            metrics: parsePairs(metrics),
-            sources: parsePairs(sources).map((item) => ({ id: item.id, url: item.name, required: true })),
-          },
-        },
-      );
-      window.location.href = `/tasks/?project=${projectId}&id=${created.task.id}`;
-    } catch (err) {
-      setError(err instanceof RuntimeAPIError ? err.message : t("无法创建连续研究", "Could not create research"));
-    } finally {
-      setBusy(false);
-    }
+  const selectedVersion = versions.find((v) => String(v.id) === to);
+  function label(v: Version) {
+    const no = periods.find((p) => p.id === v.period_id)?.period_no;
+    const state =
+      v.id === current?.baseline_version_id
+        ? t("对比基准", "Baseline")
+        : v.status === "confirmed"
+          ? t("已确认", "Confirmed")
+          : researchStatusLabel(v.status, zh);
+    return (
+      t(`第 ${no} 期`, `Period ${no}`) +
+      " · V" +
+      v.id +
+      " · " +
+      state +
+      " · " +
+      new Date(v.created_at).toLocaleDateString()
+    );
   }
-
-  async function compare() {
-    setError("");
-    try {
-      setDiff(await runtimeFetch<Diff>(`/api/v1/projects/${projectId}/research/diff?from=${from}&to=${to}`));
-    } catch (err) {
-      setError(
-        err instanceof RuntimeAPIError ? err.message : t("无法比较这两个版本", "Could not compare these versions"),
-      );
-    }
-  }
-
+  const selector = "h-10 w-full min-w-0 rounded-lg border bg-background px-2 text-sm";
+  const options = versions
+    .slice()
+    .reverse()
+    .map((v) => (
+      <option key={v.id} value={v.id}>
+        {label(v)}
+      </option>
+    ));
+  const canReject = selectedVersion && ["validated", "accepted"].includes(selectedVersion.status);
   async function accept() {
     if (!to) return;
     setBusy(true);
@@ -158,8 +146,13 @@ function ResearchPageInner() {
     try {
       await runtimeMutate(`/api/v1/projects/${projectId}/research/versions/${to}/accept`, {});
       await load();
-    } catch (err) {
-      setError(err instanceof RuntimeAPIError ? err.message : t("验收失败", "Acceptance failed"));
+    } catch {
+      setError(
+        t(
+          "请先确认任务已完成、证据有效且选中的是本期结算版本。",
+          "Check task completion, evidence and the selected final version.",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -175,8 +168,10 @@ function ResearchPageInner() {
         expected_baseline_version_id: current.baseline_version_id ?? null,
       });
       await load();
-    } catch (err) {
-      setError(err instanceof RuntimeAPIError ? err.message : t("确认失败", "Confirmation failed"));
+    } catch {
+      setError(
+        t("对比基准或来源可能已变更，请刷新后核对最新成果。", "Check the latest baseline and source, then refresh."),
+      );
     } finally {
       setBusy(false);
     }
@@ -201,186 +196,271 @@ function ResearchPageInner() {
 
   return (
     <div className="space-y-4">
-      <h1 className="font-semibold text-xl">{t("连续研究", "Continuous research")}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-semibold text-xl">{t("连续研究", "Continuous research")}</h1>
+        {series.length > 0 && (
+          <Button variant="outline" onClick={() => setCreating(!creating)}>
+            {creating ? t("收起创建表单", "Hide form") : t("新建连续研究", "New research series")}
+          </Button>
+        )}
+      </div>
       {error && (
         <p className="text-destructive" role="alert">
           {error}
         </p>
       )}
-      <section className="space-y-2 rounded-lg border p-4 text-sm">
-        <strong>{t("开始第一期", "Start the first period")}</strong>
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("研究标题", "Research title")} />
-        <Input
-          value={products}
-          onChange={(e) => setProducts(e.target.value)}
-          placeholder={t("产品 ID:名称，逗号分隔", "Product id:name, comma separated")}
-        />
-        <Input
-          value={metrics}
-          onChange={(e) => setMetrics(e.target.value)}
-          placeholder={t("指标 ID:名称，逗号分隔", "Metric id:name, comma separated")}
-        />
-        <Input
-          value={sources}
-          onChange={(e) => setSources(e.target.value)}
-          placeholder={t("来源 ID:URL，逗号分隔", "Source id:URL, comma separated")}
-        />
-        <Button disabled={busy || !title.trim()} onClick={createSeries}>
-          {t("创建第一期任务", "Create first period")}
-        </Button>
-      </section>
-      {!series.length && <p className="text-muted-foreground">{t("暂无连续研究", "No research series yet")}</p>}
-      <div className="flex flex-wrap gap-2">
-        {series.map((item) => (
-          <Link key={item.id} href={`/research/?series=${item.id}`} className="rounded border px-3 py-1 text-sm">
-            {item.title}
-            {item.baseline_version_id ? ` · V${item.baseline_version_id}` : ""}
-          </Link>
-        ))}
-      </div>
-      {current && (
-        <p className="text-sm">
-          {t("当前正式基线", "Official baseline")} #{current.baseline_version_id ?? "—"}
-        </p>
+      {!loaded && !error && <p role="status">{t("读取研究中…", "Loading research…")}</p>}
+      {loaded && (
+        <div hidden={series.length > 0 && !creating}>
+          <ResearchCreator project={projectId} />
+        </div>
       )}
-      <ResearchAutomation
-        key={projectId + "-" + current?.id}
-        project={projectId}
-        series={current?.id}
-        baseline={current?.baseline_version_id}
-      />
-      {!!periods.length && (
-        <ol className="space-y-2 text-sm">
-          {periods.map((period) => {
-            const periodVersions = versions.filter((item) => item.period_id === period.id);
-            return (
-              <li key={period.id} className="rounded border p-3">
-                {t("第", "Period")} {period.period_no}
-                {period.exploration_id ? (
-                  <>
-                    {" · "}
-                    <Link className="underline" href={`/tasks/?project=${projectId}&id=${period.exploration_id}`}>
-                      {t("任务", "Task")} #{period.exploration_id}
-                    </Link>
-                  </>
-                ) : null}
-                {period.source_version_id ? ` · ${t("来源版本", "Source")} #${period.source_version_id}` : ""}
-                {periodVersions.map((version) => (
-                  <p key={version.id}>
-                    {t("成果版本", "Result")} #{version.id} ·{" "}
-                    {version.id === current?.baseline_version_id
-                      ? t("正式基线", "Official baseline")
-                      : version.status === "confirmed"
-                        ? t("已确认", "Confirmed")
-                        : researchStatusLabel(version.status, zh)}
-                    {!!version.baseline_blockers?.length &&
-                      ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers.map((item) => item.message).join("; ")}`}
-                  </p>
-                ))}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      <div className="grid gap-2 md:grid-cols-4">
-        <Input
-          value={from}
-          onChange={(e) => setFrom(e.target.value)}
-          placeholder={t("起始版本 ID", "From version ID")}
-        />
-        <Input value={to} onChange={(e) => setTo(e.target.value)} placeholder={t("目标版本 ID", "To version ID")} />
-        <Button onClick={compare}>{t("比较版本", "Compare versions")}</Button>
-        <Button variant="outline" disabled={busy} onClick={accept}>
-          {t("验收本期成果", "Accept this version")}
-        </Button>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" disabled={busy} onClick={confirm}>
-          {t("确认正式基线", "Confirm baseline")}
-        </Button>
-        <Button variant="outline" disabled={busy} onClick={() => reject(true)}>
-          {t("要求返工", "Request rework")}
-        </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => reject(false)}>
-          {t("拒绝并保留原基线", "Reject and keep baseline")}
-        </Button>
-        {to && (
-          <>
-            <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/report`}>
-              {t("下载 Markdown", "Download Markdown")}
-            </a>
-            <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/data`}>
-              {t("下载 JSON", "Download JSON")}
-            </a>
-          </>
-        )}
-        {from && (
-          <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${from}/data`}>
-            {t("下载对照期 JSON", "Download baseline JSON")}
-          </a>
-        )}
-      </div>
-      {selectedVersion && (
-        <p className="text-sm">
-          {t("目标版本状态", "Selected version")} #{selectedVersion.id} ·{" "}
-          {researchStatusLabel(selectedVersion.status, zh)}
-        </p>
-      )}
-      {diff && (
-        <section className="space-y-3">
-          <p className="text-sm">
-            {t("已核实无变化", "Verified unchanged")} {diff.summary.unchanged ?? 0} · {t("未核实", "Unverified")}{" "}
-            {diff.summary.unverified ?? 0} · {t("变化", "Changed")} {diff.summary.changed ?? 0}
-          </p>
-          {!!diff.checks?.length && (
-            <ul className="list-disc pl-5 text-sm">
-              {diff.checks.map((check) => (
-                <li key={`${check.source_id}-${check.checked_at}`}>
-                  {check.source_id} · {check.checked_at} · {check.status}
-                  {check.receipt_id ? ` · ${t("回执", "Receipt")} #${check.receipt_id}` : ""}
-                  {check.reason ? ` · ${check.reason}` : ""}
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="flex gap-2">
-            <Input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={t("按产品或指标筛选", "Filter product or metric")}
-            />
-            <Input value={kind} onChange={(e) => setKind(e.target.value)} placeholder={t("变化类型", "Change kind")} />
+      {loaded && current && (
+        <>
+          <div className="flex flex-wrap gap-2">
+            {series.map((item) => (
+              <Link
+                key={item.id}
+                href={`/research/?project=${projectId}&series=${item.id}`}
+                aria-current={current.id === item.id ? "page" : undefined}
+                className="rounded-lg border px-3 py-2 text-sm aria-current:bg-primary aria-current:text-primary-foreground"
+              >
+                {item.title}
+                {item.baseline_version_id ? ` · V${item.baseline_version_id}` : ""}
+              </Link>
+            ))}
           </div>
-          {!items.length && <p>{t("没有匹配的差异项", "No matching differences")}</p>}
-          {items.map((item) => (
-            <article key={`${item.product_id}-${item.metric_id}-${item.kind}`} className="rounded border p-3 text-sm">
-              <div className="flex flex-wrap gap-2">
-                <strong>
-                  {item.product_id}
-                  {item.metric_id ? ` / ${item.metric_id}` : ""}
-                </strong>
-                <Badge variant="outline">{item.kind}</Badge>
+          <p className="text-muted-foreground text-sm">
+            {current.baseline_version_id
+              ? t(
+                  `当前对比基准为 V${current.baseline_version_id}，可从该版本继续或设置周期计划。`,
+                  `V${current.baseline_version_id} is your baseline. Continue from it or set up recurring runs.`,
+                )
+              : t(
+                  "任务完成后，查看成果、验收并设为对比基准，再开始下一期。",
+                  "Review and accept a completed result, then set it as the baseline for the next period.",
+                )}
+          </p>
+          <ResearchAutomation
+            key={projectId + "-" + current.id}
+            project={projectId}
+            series={current.id}
+            baseline={current.baseline_version_id}
+            suggested={periods[0]?.frozen_input?.interval ?? periods[0]?.frozen_input?.weekly}
+            confirmed={versions.filter((v) => v.status === "confirmed").map((v) => ({ id: v.id, label: label(v) }))}
+          />
+          {!!periods.length && (
+            <details open={periods.length < 4} className="space-y-3">
+              <summary className="cursor-pointer text-sm font-medium">
+                {t("研究历史", "Research history")} · {periods.length}
+              </summary>
+              <ol className="space-y-2 text-sm">
+                {periods
+                  .slice()
+                  .reverse()
+                  .map((period) => {
+                    const periodVersions = versions.filter((item) => item.period_id === period.id);
+                    return (
+                      <li key={period.id} className="rounded border p-3">
+                        {t("第", "Period")} {period.period_no}
+                        {period.exploration_id ? (
+                          <>
+                            {" · "}
+                            <Link
+                              className="underline"
+                              href={`/tasks/?project=${projectId}&id=${period.exploration_id}`}
+                            >
+                              {t("任务", "Task")} #{period.exploration_id}
+                            </Link>
+                          </>
+                        ) : null}
+                        {period.source_version_id ? ` · ${t("来源版本", "Source")} #${period.source_version_id}` : ""}
+                        {periodVersions.map((version) => (
+                          <p key={version.id}>
+                            {t("成果版本", "Result")}{" "}
+                            <button
+                              className="cursor-pointer underline"
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setTo(String(version.id));
+                                setFrom(String(period.previous_baseline_version_id ?? ""));
+                                document.getElementById("research-results")?.scrollIntoView({ block: "start" });
+                              }}
+                            >
+                              V{version.id}
+                            </button>{" "}
+                            ·{" "}
+                            {version.id === current?.baseline_version_id
+                              ? t("对比基准", "Baseline")
+                              : version.status === "confirmed"
+                                ? t("已确认", "Confirmed")
+                                : researchStatusLabel(version.status, zh)}
+                            {!!version.baseline_blockers?.length &&
+                              ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers.map((item) => item.message).join("; ")}`}
+                          </p>
+                        ))}
+                      </li>
+                    );
+                  })}
+              </ol>
+            </details>
+          )}
+          {versions.length > 0 && (
+            <section id="research-results" className="space-y-3 rounded-xl border p-4 text-sm">
+              <h2 className="font-semibold">{t("查看成果与对比变化", "Review and compare results")}</h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="min-w-0 space-y-1">
+                  <span>{t("查看研究结果", "Result to review")}</span>
+                  <select
+                    className={selector}
+                    disabled={busy}
+                    value={to}
+                    onChange={(e) => {
+                      setTo(e.target.value);
+                      setError("");
+                    }}
+                  >
+                    {options}
+                  </select>
+                </label>
+                {versions.length > 1 && (
+                  <label className="min-w-0 space-y-1">
+                    <span>{t("与哪个版本对比？", "Compare against")}</span>
+                    <select className={selector} disabled={busy} value={from} onChange={(e) => setFrom(e.target.value)}>
+                      <option value="">{t("只看本期", "No comparison")}</option>
+                      {options}
+                    </select>
+                  </label>
+                )}
               </div>
-              <p>
-                {String(item.old_value ?? "—")} → {String(item.new_value ?? "—")}
-                {item.absolute ? ` · Δ ${item.absolute}` : ""}
-                {item.percent ? ` (${item.percent}%)` : ""}
+              {from && from === to && (
+                <p>{t("请选择两个不同版本查看变化。", "Choose different versions to see changes.")}</p>
+              )}
+              {selectedVersion?.report && (
+                <details key={to}>
+                  <summary className="cursor-pointer font-medium">{t("阅读本期报告", "Read report")}</summary>
+                  <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-sm">
+                    {selectedVersion.report}
+                  </pre>
+                </details>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {selectedVersion?.status === "validated" && (
+                  <Button disabled={busy} onClick={accept}>
+                    {t("验收本期成果", "Accept this version")}
+                  </Button>
+                )}
+                {selectedVersion?.status === "accepted" && (
+                  <Button disabled={busy} onClick={confirm}>
+                    {t("将本期设为对比基准", "Set as baseline")}
+                  </Button>
+                )}
+                {canReject && (
+                  <>
+                    <Button variant="outline" disabled={busy} onClick={() => reject(true)}>
+                      {t("要求返工", "Request rework")}
+                    </Button>
+                    <Button variant="ghost" disabled={busy} onClick={() => reject(false)}>
+                      {t("拒绝并保留原基准", "Reject and keep baseline")}
+                    </Button>
+                  </>
+                )}
+              </div>
+              {selectedVersion?.id === current.baseline_version_id && selectedVersion && (
+                <ResearchContinue project={projectId} key={selectedVersion.id} versionId={selectedVersion.id} />
+              )}
+              <div className="flex flex-wrap items-center gap-3">
+                {to && (
+                  <>
+                    <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/report`}>
+                      {t("下载 Markdown", "Download Markdown")}
+                    </a>
+                    <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/data`}>
+                      {t("下载 JSON", "Download JSON")}
+                    </a>
+                  </>
+                )}
+                {from && (
+                  <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${from}/data`}>
+                    {t("下载对照期 JSON", "Download baseline JSON")}
+                  </a>
+                )}
+              </div>
+            </section>
+          )}
+          {diff && (
+            <section className="space-y-3">
+              <p className="text-sm">
+                {t("已核实无变化", "Verified unchanged")} {diff.summary.unchanged ?? 0} · {t("未核实", "Unverified")}{" "}
+                {diff.summary.unverified ?? 0} · {t("变化", "Changed")} {diff.summary.changed ?? 0}
               </p>
-              <p className="text-muted-foreground">
-                {item.old_collected_at} → {item.new_collected_at} · {item.new_status} · {item.reason}
-              </p>
-              <p className="text-muted-foreground">
-                {t("来源", "Source")} {item.old_source || "—"} → {item.new_source || "—"}
-                {item.old_receipts?.length
-                  ? ` · ${t("上期回执", "Previous receipts")} ${item.old_receipts.join(",")}`
-                  : ""}
-                {item.new_receipts?.length
-                  ? ` · ${t("本期回执", "Current receipts")} ${item.new_receipts.join(",")}`
-                  : ""}
-              </p>
-            </article>
-          ))}
-        </section>
+              {!!diff.checks?.length && (
+                <ul className="list-disc pl-5 text-sm">
+                  {diff.checks.map((check) => (
+                    <li key={`${check.source_id}-${check.checked_at}`}>
+                      {check.source_id} · {check.checked_at} · {check.status}
+                      {check.receipt_id ? ` · ${t("回执", "Receipt")} #${check.receipt_id}` : ""}
+                      {check.reason ? ` · ${check.reason}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex gap-2">
+                <Input
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder={t("按研究对象或关注内容筛选", "Filter by subject or measure")}
+                />
+                <select
+                  aria-label={t("变化类型", "Change kind")}
+                  className={selector}
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value)}
+                >
+                  <option value="">{t("全部变化类型", "All change types")}</option>
+                  {Array.from(new Set(diff.items.map((v) => v.kind))).map((k) => (
+                    <option key={k} value={k}>
+                      {changeLabel(k, zh)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!items.length && <p>{t("没有匹配的差异项", "No matching differences")}</p>}
+              {items.map((item) => (
+                <article
+                  key={`${item.product_id}-${item.metric_id}-${item.kind}`}
+                  className="rounded border p-3 text-sm"
+                >
+                  <div className="flex flex-wrap gap-2">
+                    <strong>
+                      {item.product_name || item.product_id}
+                      {item.metric_id ? ` / ${item.metric_name || item.metric_id}` : ""}
+                    </strong>
+                    <Badge variant="outline">{changeLabel(item.kind, zh)}</Badge>
+                  </div>
+                  <p>
+                    {String(item.old_value ?? "—")} → {String(item.new_value ?? "—")}
+                    {item.absolute ? ` · Δ ${item.absolute}` : ""}
+                    {item.percent ? ` (${item.percent}%)` : ""}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {item.old_collected_at} → {item.new_collected_at} · {item.new_status} · {item.reason}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {t("来源", "Source")} {item.old_source || "—"} → {item.new_source || "—"}
+                    {item.old_receipts?.length
+                      ? ` · ${t("上期回执", "Previous receipts")} ${item.old_receipts.join(",")}`
+                      : ""}
+                    {item.new_receipts?.length
+                      ? ` · ${t("本期回执", "Current receipts")} ${item.new_receipts.join(",")}`
+                      : ""}
+                  </p>
+                </article>
+              ))}
+            </section>
+          )}
+        </>
       )}
     </div>
   );
@@ -389,7 +469,7 @@ function ResearchPageInner() {
 export default function ResearchPage() {
   return (
     <Suspense>
-      <ResearchPageInner />
+      <ResearchView />
     </Suspense>
   );
 }

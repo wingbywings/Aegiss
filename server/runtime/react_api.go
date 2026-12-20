@@ -28,6 +28,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals/{goal}/decision", a.auth(a.decideGoal))
 	mux.HandleFunc("GET /api/v1/explorations", a.auth(a.listExplorations))
 	mux.HandleFunc("POST /api/v1/explorations", a.auth(a.withWorkspace(a.createExploration)))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/artifacts/import", a.auth(a.withWorkspace(a.importArtifacts)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/files/upload", a.auth(a.withWorkspace(a.uploadTaskFiles)))
 	mux.HandleFunc("DELETE /api/v1/explorations/{id}", a.auth(a.deleteExploration))
 	mux.HandleFunc("GET /api/v1/explorations/{id}", a.auth(a.getExploration))
@@ -77,7 +78,8 @@ func (a *aegissAPI) listExplorations(w http.ResponseWriter, r *http.Request) {
 }
 
 type explorationRequest struct {
-	Acceptance   db.Acceptance `json:"acceptance,omitempty"`
+	Dependencies []db.DependencyChoice `json:"dependencies,omitempty"`
+	Acceptance   db.Acceptance         `json:"acceptance,omitempty"`
 	upload       *taskUpload
 	ProjectID    int64  `json:"project_id"`
 	TaskID       *int64 `json:"task_id"`
@@ -123,7 +125,7 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 	}
 	exp, err := a.launchExploration(r.Context(), req)
 	if err != nil {
-		if req.upload != nil {
+		if req.upload != nil || len(req.Dependencies) > 0 {
 			taskFileError(w, err)
 			return
 		}
@@ -137,17 +139,13 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 // tasks under the application lifetime, independent of the initiating turn.
 func (a *aegissAPI) launchExploration(ctx context.Context, req explorationRequest) (*db.Exploration, error) {
 	paused := req.AutoStart != nil && !*req.AutoStart
-	var batch *db.TaskFileBatch
-	if req.upload != nil {
-		batch = &req.upload.TaskFileBatch
-	}
+	b := a.taskInputs(ctx, req.upload)
+	b.Dependencies = req.Dependencies
 	if err := validateAcceptance(req.Acceptance); err != nil {
 		return nil, err
 	}
-	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, batch, agentrt.NormalizeLocale(req.OutputLocale), req.Acceptance)
-	if req.upload != nil {
-		req.upload.finish(err == nil)
-	}
+	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.Acceptance)
+	b.finish(err == nil)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,8 @@ import { ArrowUpDown, ChevronRight, ListChecks, Plus, RefreshCw, Search } from "
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
 import { DeleteResource } from "@/components/console/delete-resource";
 import { TaskFilePicker, taskUploadError, useTaskAttachments } from "@/components/console/task-attachments";
+import { choices, DependencyPicker, dependencyError, type Selected } from "@/components/console/task-dependencies";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -34,6 +36,7 @@ function TaskIndex({ project }: { project: string }) {
   const [desc, setDesc] = useState(true);
   const [creating, setCreating] = useState(false);
   const { files: attachments, change: setAttachments, error: invalid } = useTaskAttachments();
+  const [deps, setDeps] = useState<Selected[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
@@ -61,7 +64,10 @@ function TaskIndex({ project }: { project: string }) {
     .filter(
       (x) =>
         (!filter || x.status === filter) &&
-        [x.goal, x.description, "#" + x.id].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
+        [x.goal, x.description, "#" + x.id, x.research_period ? "连续研究 continuous research" : ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.trim().toLowerCase()),
     )
     .sort((a, b) => (Date.parse(a[sort]) - Date.parse(b[sort])) * (desc ? -1 : 1));
   const href = (id: number) => `/tasks/?project=${project}&id=${id}`;
@@ -77,6 +83,7 @@ function TaskIndex({ project }: { project: string }) {
       const exp = await createTaskWithFiles(
         {
           project_id: Number(project),
+          dependencies: choices(deps),
           goal,
           description: String(data.get("description")).trim(),
           max_workers: Number(data.get("workers")),
@@ -89,7 +96,9 @@ function TaskIndex({ project }: { project: string }) {
       setCreating(false);
       window.history.pushState(null, "", href(exp.id));
     } catch (e) {
-      setFormError(attachments.length ? taskUploadError(e, locale) : String(e));
+      setFormError(
+        dependencyError(e, locale === "zh") || (attachments.length ? taskUploadError(e, locale) : String(e)),
+      );
     } finally {
       setSaving(false);
     }
@@ -111,6 +120,7 @@ function TaskIndex({ project }: { project: string }) {
             size="sm"
             onClick={() => {
               setAttachments([]);
+              setDeps([]);
               setCreating(true);
               setFormError("");
             }}
@@ -193,6 +203,15 @@ function TaskIndex({ project }: { project: string }) {
                   <td className="w-full max-w-0 min-w-28 xl:min-w-40">
                     <Link className="block hover:underline" href={href(x.id)}>
                       <span className="mb-1 block font-mono text-xs font-medium text-primary sm:hidden">#{x.id}</span>
+                      {x.research_period && (
+                        <Badge
+                          variant="secondary"
+                          className="mb-1 bg-teal-100 text-teal-900 dark:bg-teal-950 dark:text-teal-200"
+                          title={t(`第 ${x.research_period} 期`, `Period ${x.research_period}`)}
+                        >
+                          {t("连续研究", "Continuous research")}
+                        </Badge>
+                      )}
                       <div className="line-clamp-2 wrap-anywhere font-medium">{x.goal}</div>
                       {x.description && (
                         <div className="mt-1 truncate text-xs text-muted-foreground">{x.description}</div>
@@ -281,6 +300,7 @@ function TaskIndex({ project }: { project: string }) {
                   placeholder={consoleCopy[locale].tasks.newGoalPlaceholder}
                 />
               </label>
+              <DependencyPicker project={project} value={deps} onChange={setDeps} disabled={saving} />
               <AcceptanceFields />
               <TaskFilePicker
                 error={invalid}

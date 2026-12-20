@@ -20,7 +20,7 @@ import (
 
 // Only the immutable request can authorize a lookup, never model-created
 // goals, hints, search queries or text inside a retrieved report.
-var taskMention = regexp.MustCompile(`(?i)(?:任务|\btask\b)\s*[#＃]\s*([0-9]+)`)
+var taskMention = regexp.MustCompile(`(?i)(?:(?:任务|\btask\b)\s*[#＃]|\bsource_task\b"?\s*[=:：])\s*([0-9]+)\b`)
 var reportRequest = regexp.MustCompile(`(?i)报告|报表|对比|比较|清单|成果|交付|report|comparison|deliverable`)
 var incremental = regexp.MustCompile(`(?i)添加|新增|补充|纳入|扩充|追加|增加|\b(?:add|include|extend)\b`)
 var addedName = regexp.MustCompile(`(?i)(?:添加|新增|纳入|追加|增加|\badd\b|\binclude\b)\s*([a-z][a-z0-9_+-]*(?:\.[a-z0-9]+)*)`)
@@ -55,6 +55,7 @@ type TaskReport struct {
 	Content  string   `json:"content,omitempty"`
 }
 
+var ErrReportUnauthorized = errors.New("prior task is not explicitly linked or eligible")
 var errReport = errors.New("referenced report unavailable: require an explicitly referenced completed task in this domain with an intact text delivery")
 
 const reportLimit = 64 << 10
@@ -213,8 +214,11 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
  FROM public.explorations c JOIN public.explorations p ON p.project_id=c.project_id
  WHERE c.project_id=$1 AND c.id=$2 AND c.status='open' AND p.id=$3 AND p.id<c.id AND p.status='achieved'
  AND ($4::bigint=0 OR EXISTS (SELECT 1 FROM public.exploration_nodes WHERE exploration_id=c.id AND id=$4 AND revision=c.revision AND attempt_id=$5 AND kind='intent' AND state='running'))`, project, current, source, intent, ExecutionAttempt(ctx)).Scan(&request, &goal, &summary, &completed, &sourceRevision)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return empty, err
+	}
 	if err != nil || !slices.Contains(RelatedTasks(request), source) {
-		return empty, errReport
+		return empty, ErrReportUnauthorized
 	}
 	var raw []byte
 	var r TaskReport
@@ -243,7 +247,7 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 		// Only use a named report, never arbitrary uploads or MCP snapshots.
 		r = TaskReport{Task: source}
 		err = tx.QueryRowContext(ctx, `SELECT id,source_path,digest,body FROM public.domain_artifacts
- WHERE project_id=$1 AND source_task=$2 AND withdrawn_at IS NULL AND NOT is_material
+ WHERE project_id=$1 AND source_task=$2 AND withdrawn_at IS NULL AND NOT is_material AND kind='material'
  AND source_path ~* '^[^/.][^/]*[.](md|txt)$' AND strpos(lower($3),lower(source_path))>0
  AND octet_length(body) BETWEEN 1 AND $4 ORDER BY id DESC LIMIT 1 FOR SHARE`, project, source, summary, reportLimit).Scan(&r.Version, &r.Name, &r.Digest, &r.Content)
 		if err != nil || !reportName(r.Name) || !containsItem(summary, r.Name) {

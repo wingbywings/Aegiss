@@ -1,4 +1,5 @@
 "use client";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
@@ -26,6 +27,7 @@ import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ArtifactLibrary } from "@/components/console/domain-library";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
 import { ResearchTaskPanel } from "@/components/console/research-continue";
+import { DependencyList } from "@/components/console/task-dependencies";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
 import { Button } from "@/components/ui/button";
@@ -176,6 +178,8 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   const current = tabs.find((x) => x[0] === params.get("tab"))?.[0] ?? "sessions";
   const pending = Object.values(graph?.approval_states ?? {}).filter((s) => s === "pending").length;
 
+  const [imports, setImports] = useState(0);
+  const [fileChanges, setFileChanges] = useState(0);
   const [session, setSession] = useState("mainagent");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
@@ -313,6 +317,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               </p>
             )}
             <p className="whitespace-pre-wrap wrap-anywhere">{task.goal}</p>
+            <DependencyList items={task.dependencies} />
             {task.description && (
               <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">{task.description}</p>
             )}
@@ -473,8 +478,27 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           />
         </TabsContent>
         <TabsContent value="files" className="space-y-4">
-          <ArtifactLibrary project={project} task={id} />
-          <WorkspaceFileExplorer project={project} mode="exploration" targetId={id} taskStatus={task.status} />
+          <ArtifactLibrary
+            project={project}
+            task={id}
+            current={task}
+            onChanged={reload}
+            onImported={() => setImports((n) => n + 1)}
+            fileChanges={fileChanges}
+          />
+          <WorkspaceFileExplorer
+            imports={imports}
+            task={task}
+            onImported={() => {
+              setImports((n) => n + 1);
+              setFileChanges((n) => n + 1);
+              void reload();
+            }}
+            onFilesChanged={() => setFileChanges((n) => n + 1)}
+            project={project}
+            mode="exploration"
+            targetId={id}
+          />
         </TabsContent>
         <TabsContent value="intercept">
           <ApprovalFocus task={id} />

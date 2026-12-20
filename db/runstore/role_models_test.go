@@ -14,7 +14,7 @@ func TestGlobalRoleModelsWithoutDomains(t *testing.T) {
 	}
 	defer s.Close()
 	roles, err := s.ListRoleModels(ctx)
-	want := []RoleModel{{Key: "assistant", Version: 1}, {Key: "auto", Version: 1}, {Key: "goals", Version: 1}, {Key: "main", Version: 1}, {Key: "memory", Version: 1}, {Key: "planner", Version: 1}, {Key: "worker", Version: 1}}
+	want := []RoleModel{{Key: "assistant", Version: 1}, {Key: "auto", Version: 1}, {Key: "goals", Version: 1}, {Key: "main", Version: 1}, {Key: "memory", Version: 1}, {Key: "planner", Version: 1}, {Key: "research_planner", Version: 1}, {Key: "worker", Version: 1}}
 	if err != nil || !slices.Equal(roles, want) {
 		t.Fatalf("defaults: %+v %v", roles, err)
 	}
@@ -76,7 +76,7 @@ func TestGlobalRoleModelMigration(t *testing.T) {
 	}
 	defer upgraded.Close()
 	roles, err := upgraded.ListRoleModels(ctx)
-	want := []RoleModel{{Key: "assistant", Version: 1}, {Key: "auto", Version: 1}, {Key: "goals", Version: 1}, {Key: "main", Version: 1, Model: "shared", Locked: true}, {Key: "memory", Version: 1}, {Key: "planner", Version: 1}, {Key: "worker", Version: 1}}
+	want := []RoleModel{{Key: "assistant", Version: 1}, {Key: "auto", Version: 1}, {Key: "goals", Version: 1}, {Key: "main", Version: 1, Model: "shared", Locked: true}, {Key: "memory", Version: 1}, {Key: "planner", Version: 1}, {Key: "research_planner", Version: 1}, {Key: "worker", Version: 1}}
 	if err != nil || !slices.Equal(roles, want) {
 		t.Fatalf("migration: %+v %v", roles, err)
 	}
@@ -148,7 +148,7 @@ func TestGlobalRoleUpgradeFrom50(t *testing.T) {
 	}
 	_ = s.Close()
 	if _, err = pool.ExecContext(ctx, `
-	DELETE FROM public.global_role_models WHERE role_key IN ('auto','assistant','goals');
+	DELETE FROM public.global_role_models WHERE role_key IN ('auto','assistant','goals','research_planner');
 	ALTER TABLE public.global_role_models DROP COLUMN session_tools, DROP COLUMN tools_revision;
 	UPDATE public.global_role_models SET model='existing',model_locked=true WHERE role_key='planner';
 	`+approvalSchema53+`DELETE FROM public.schema_migrations WHERE version>=51;`); err != nil {

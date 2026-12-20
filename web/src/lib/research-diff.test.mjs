@@ -25,3 +25,11 @@ test("research status labels stay localized", () => {
   assert.equal(researchStatusLabel("confirmed", false), "Official baseline");
   assert.equal(researchStatusLabel("custom", true), "custom");
 });
+
+test("research results support searching names as well as legacy identifiers", () => {
+  const items = [
+    { product_id: "p1", product_name: "编辑器 A", metric_id: "m2", metric_name: "Price (USD)", kind: "increase" },
+  ];
+  for (const query of ["编辑器", "price", "P1", "m2"])
+    assert.deepEqual(filterResearchDiffItems(items, query, "increase"), items);
+});

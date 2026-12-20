@@ -22,6 +22,7 @@ type ResearchLimits struct {
 }
 
 type ResearchPlanConfig struct {
+	Interval     *ResearchInterval  `json:"interval,omitempty"`
 	Template     string             `json:"template"`
 	Instructions string             `json:"instructions"`
 	Schedule     objective.Schedule `json:"schedule"`
@@ -43,22 +44,29 @@ type ResearchPlan struct {
 }
 
 func (c ResearchPlanConfig) Preview(now time.Time) ([]time.Time, error) {
-	l, sc := c.Limits, c.Schedule
-	if c.Template != ResearchTemplateV1 || len(c.Instructions) > 4000 || !sc.Valid() || sc.Date != "" || sc.PauseAtEnd || len(sc.Weekdays) != 1 || sc.Misfire == "all" ||
+	l := c.Limits
+	if c.Template != ResearchTemplateV1 || len(c.Instructions) > 4000 || !c.validSchedule() ||
 		(c.Baseline != "latest" || c.Version != 0) && (c.Baseline != "fixed" || c.Version < 1) ||
 		c.Approval != "manual" && c.Approval != "review" ||
 		l.Calls < 2 || l.Calls > 10000 || l.Tokens < 4096 || l.Tokens > 1000000000 || l.Micros < 0 || l.Micros > 1000000000000 ||
 		l.Workers < 1 || l.Workers > MaxExplorationWorkers || l.Concurrent < 1 || l.Concurrent > 32 || l.Minutes < 1 || l.Minutes > 10080 {
 		return nil, ErrResearch
 	}
-	slots := make([]time.Time, 3)
-	for i := range slots {
-		n, err := sc.Next(now)
+	first, err := c.next(now)
+	if err != nil {
+		return nil, ErrResearch
+	}
+	return c.previewFrom(first)
+}
+
+func (c ResearchPlanConfig) previewFrom(first time.Time) ([]time.Time, error) {
+	slots := []time.Time{first.UTC()}
+	for len(slots) < 3 {
+		next, err := c.next(slots[len(slots)-1])
 		if err != nil {
 			return nil, ErrResearch
 		}
-		slots[i] = n
-		now = n
+		slots = append(slots, next)
 	}
 	return slots, nil
 }
@@ -75,7 +83,10 @@ func scanResearchPlan(row aegissScanner) (ResearchPlan, error) {
 		return p, err
 	}
 	var err error
-	p.Preview, err = p.Config.Preview(p.Next.Add(-time.Second))
+	if !p.Config.validSchedule() {
+		return p, ErrResearch
+	}
+	p.Preview, err = p.Config.previewFrom(p.Next)
 	return p, err
 }
 
@@ -96,17 +107,25 @@ func (p ResearchPlan) source(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return id, err
 }
 
-// Saving always produces a disabled draft. Enabling requires the exact previewed revision.
+// New drafts always start disabled. Editing preserves the current activation state.
 func (s *AegissStore) SaveResearchPlan(ctx context.Context, p ResearchPlan, now time.Time) (ResearchPlan, error) {
-	slots, err := p.Config.Preview(now)
-	if err != nil {
-		return p, err
-	}
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return p, err
 	}
 	defer tx.Rollback()
+	saved, err := saveResearchPlan(ctx, tx, p, now)
+	if err != nil {
+		return p, err
+	}
+	return saved, tx.Commit()
+}
+
+func saveResearchPlan(ctx context.Context, tx *sql.Tx, p ResearchPlan, now time.Time) (ResearchPlan, error) {
+	slots, err := p.Config.Preview(now)
+	if err != nil {
+		return p, err
+	}
 	raw, err := json.Marshal(p.Config)
 	if err != nil {
 		return p, err
@@ -116,15 +135,26 @@ func (s *AegissStore) SaveResearchPlan(ctx context.Context, p ResearchPlan, now 
  SELECT project_id,id,$3,$4 FROM public.research_series WHERE project_id=$1 AND id=$2 RETURNING `+planCols, p.Project, p.Series, raw, slots[0]))
 	} else {
 		p, err = scanResearchPlan(tx.QueryRowContext(ctx, `UPDATE public.research_plans SET config=$4,next_slot=$5,revision=revision+1
- WHERE project_id=$1 AND id=$2 AND revision=$3 AND series_id=$6 AND NOT enabled RETURNING `+planCols, p.Project, p.ID, p.Revision, raw, slots[0], p.Series))
+ WHERE project_id=$1 AND id=$2 AND revision=$3 AND series_id=$6 AND enabled=$7 RETURNING `+planCols, p.Project, p.ID, p.Revision, raw, slots[0], p.Series, p.Enabled))
+		if errors.Is(err, sql.ErrNoRows) {
+			return p, ErrResearchConflict
+		}
+		if err == nil && p.Enabled {
+			// The old queued fire has frozen inputs and must not be replayed under a new revision.
+			_, err = tx.ExecContext(ctx, `UPDATE public.research_fires SET state='skipped',reason='plan_edited' WHERE plan_id=$1 AND state='waiting'`, p.ID)
+		}
 	}
 	if err != nil {
 		return p, err
 	}
-	if _, err = p.source(ctx, tx); err != nil {
-		return p, err
+	// A first-period draft can be edited while its baseline is still pending.
+	// Both activation and dispatch independently require a confirmed source.
+	if p.Enabled || p.Config.Baseline == "fixed" {
+		if _, err = p.source(ctx, tx); err != nil {
+			return p, err
+		}
 	}
-	return p, tx.Commit()
+	return p, nil
 }
 
 func (s *AegissStore) SwitchResearchPlan(ctx context.Context, project, id, revision int64, enable bool, now time.Time) (ResearchPlan, error) {
@@ -195,6 +225,10 @@ func addNotice(ctx context.Context, tx *sql.Tx, fire int64, category, key, detai
 // A nonempty event is a manual trial with a caller-supplied idempotency key.
 // The scheduler supplies no event and can only consume persisted due slots.
 func (s *AegissStore) DispatchResearch(ctx context.Context, project, id, revision int64, event string, now time.Time) (ResearchFire, error) {
+	return s.DispatchResearchWithInputs(ctx, project, id, revision, event, now, nil)
+}
+
+func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, id, revision int64, event string, now time.Time, inputs *TaskFileBatch) (ResearchFire, error) {
 	var f ResearchFire
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
@@ -247,7 +281,7 @@ func (s *AegissStore) DispatchResearch(ctx context.Context, project, id, revisio
 		}
 		slot := p.Next
 		for !slot.After(now) {
-			next, e := p.Config.Schedule.Next(slot)
+			next, e := p.Config.next(slot)
 			if e != nil {
 				return f, e
 			}
@@ -328,15 +362,40 @@ func (s *AegissStore) DispatchResearch(ctx context.Context, project, id, revisio
 	}
 	in := ResearchContinue{ProjectID: project, SeriesID: p.Series, VersionID: source, ExtraRequirements: p.Config.Instructions, MaxWorkers: p.Config.Limits.Workers}
 	frozen, series, v, err := freezeContinueInput(ctx, tx, in)
+	if errors.Is(err, ErrDependencyUnavailable) || errors.Is(err, ErrDependencyInvalid) {
+		if err = addNotice(ctx, tx, f.ID, "missing", "dependencies", "dependency_unavailable"); err != nil {
+			return f, err
+		}
+		return finish("skipped", "dependency_unavailable")
+	}
 	if err != nil {
 		return f, err
 	}
 	// Fixed baselines can differ from the series head. Compare to the selected input.
 	frozen.BaselineVersionID = source
 	goal := fmt.Sprintf("继续研究「%s」第 %d 期，核对所有指标和来源并提交本期结构化数据。%s", series.Title, frozen.PeriodNo, in.ExtraRequirements)
+	// Roll back only the new task on an import failure. Commit a skipped
+	// slot and a notice so the scheduler will not retry it every 15 seconds.
+	if len(frozen.Dependencies) > 0 {
+		if _, err = tx.ExecContext(ctx, "SAVEPOINT research_inputs"); err != nil {
+			return f, err
+		}
+	}
 	exp, err := insertResearchExploration(ctx, tx, project, "Read research_context, collect fresh receipts, submit using research_submit and report differences. Baseline confirmation remains manual.", goal, in.MaxWorkers, false)
 	if err != nil {
 		return f, err
+	}
+	if err = installTaskInputs(ctx, tx, exp, frozen.Dependencies, inputs); err != nil {
+		if len(frozen.Dependencies) == 0 || (!errors.Is(err, ErrDependencyImport) && !errors.Is(err, ErrDependencyUnavailable)) {
+			return f, err
+		}
+		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT research_inputs"); err != nil {
+			return f, err
+		}
+		if err = addNotice(ctx, tx, f.ID, "missing", "dependencies", "dependency_import_failed"); err != nil {
+			return f, err
+		}
+		return finish("skipped", "dependency_import_failed")
 	}
 	period, err := insertResearchPeriod(ctx, tx, *series, exp, frozen, v, "", "", in.ExtraRequirements)
 	if err != nil {

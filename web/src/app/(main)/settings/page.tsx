@@ -41,7 +41,7 @@ function SearchResults({ query, go }: { query: string; go: (id: string, focus?: 
       targets.set(pages[0][0], consoleCopy[locale][navKey]);
   }
   if (
-    "全局角色模型 global role models main goals planner worker auto assistant memory agent 主会话 目标拆解 规划者 执行者 技术专家 通用助手 记忆管理助手 全局工具 agent 工具 mcp 服务 mcp services".includes(
+    "全局角色模型 global role models main goals planner worker auto assistant memory agent 主会话 目标拆解 规划者 执行者 技术专家 通用助手 记忆管理助手 研究规划助手 research planning 全局工具 agent 工具 mcp 服务 mcp services".includes(
       term,
     )
   )

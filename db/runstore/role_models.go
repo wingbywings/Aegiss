@@ -17,14 +17,14 @@ type RoleModel struct {
 
 var ErrInvalidRoleModel = errors.New("invalid_role_model")
 
-var globalRoleKeys = []string{"main", "goals", "planner", "worker", "auto", "assistant", "memory"}
+var globalRoleKeys = []string{"main", "goals", "planner", "worker", "auto", "assistant", "memory", "research_planner"}
 
-// Model keys predate session identifiers. Memory has no interactive tool registry.
+// Model keys predate session identifiers. Drafting agents have no interactive tool registry.
 func SessionAgentKey(role string) string {
 	if role == "main" {
 		return "mainagent"
 	}
-	if role == "memory" || !slices.Contains(globalRoleKeys, role) {
+	if role == "memory" || role == "research_planner" || !slices.Contains(globalRoleKeys, role) {
 		return ""
 	}
 	return role

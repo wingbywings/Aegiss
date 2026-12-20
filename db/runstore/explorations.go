@@ -96,13 +96,15 @@ func randomHexID(n int) string {
 }
 
 type Exploration struct {
-	Revision         int64 `json:"revision"`
-	Goals            int   `json:"goals"`
-	Met              int   `json:"met"`
-	Running          int   `json:"running"`
-	BlockedIntents   int   `json:"blocked_intents"`
-	ExhaustedIntents int   `json:"exhausted_intents"`
-	Blocked          int   `json:"blocked"` // Combined count for older clients.
+	Dependencies     []TaskDependency `json:"dependencies,omitempty"`
+	ResearchPeriod   int              `json:"research_period,omitempty"`
+	Revision         int64            `json:"revision"`
+	Goals            int              `json:"goals"`
+	Met              int              `json:"met"`
+	Running          int              `json:"running"`
+	BlockedIntents   int              `json:"blocked_intents"`
+	ExhaustedIntents int              `json:"exhausted_intents"`
+	Blocked          int              `json:"blocked"` // Combined count for older clients.
 
 	ID           int64     `json:"id"`
 	ProjectID    int64     `json:"project_id"`
@@ -181,19 +183,24 @@ type StampOp struct {
 	Round int64
 }
 
-const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision`
+const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies`
 const progressCols = `, (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal' AND state='met'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='running'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='blocked'),
-    (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='exhausted')`
+    (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='exhausted'),
+    coalesce((SELECT r.period_no FROM public.research_periods r WHERE r.exploration_id=explorations.id AND r.project_id=explorations.project_id),0)`
 const nodeCols = `id, exploration_id, kind, payload, priority, state, origin, owner, blocked_reason, delete_reason, cold_since_round, content_version, created_at, updated_at, completed_at, revision, attempt_id`
 
 func scanExploration(sc aegissScanner) (*Exploration, error) {
 	var e Exploration
+	var dependencies []byte
 	if err := sc.Scan(&e.ID, &e.ProjectID, &e.TaskID, &e.Description, &e.Goal, &e.Status, &e.RoundNo,
-		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision,
-		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents); err != nil {
+		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies,
+		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents, &e.ResearchPeriod); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(dependencies, &e.Dependencies); err != nil {
 		return nil, err
 	}
 	e.Blocked = e.BlockedIntents + e.ExhaustedIntents
@@ -252,7 +259,7 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 	exp, err := scanExploration(tx.QueryRowContext(ctx, `
 		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, output_locale, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING `+expCols+`,0,0,0,0,0`,
+		RETURNING `+expCols+`,0,0,0,0,0,0`,
 		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, outputLocale, status))
 	if err != nil {
 		return nil, err
@@ -278,7 +285,11 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 		exp.Goals++
 	}
 	if batch != nil {
-		if err := batch.install(ctx, tx, exp.ID); err != nil {
+		deps, err := resolveDependencies(ctx, tx, exp.ProjectID, batch.Dependencies, false)
+		if err != nil {
+			return nil, err
+		}
+		if err := installTaskInputs(ctx, tx, exp, deps, batch); err != nil {
 			return nil, err
 		}
 	}

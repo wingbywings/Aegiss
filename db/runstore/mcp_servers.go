@@ -36,7 +36,9 @@ type MCPServer struct {
 	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
-func ValidAgentTemplateKey(key string) bool { return validCustomKey(key) && key != "memory" }
+func ValidAgentTemplateKey(key string) bool {
+	return validCustomKey(key) && key != "memory" && key != "research_planner"
+}
 
 const mcpServerCols = `id,name,transport,url,command,args,env,insecure,enabled,tools_cache,created_at,updated_at,stamp::text,project_ids,save_snapshots,bearer_id,bearer_version`
 

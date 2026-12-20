@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
 
@@ -9,7 +9,10 @@ import { Bell, CalendarClock, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
+import { type Cadence, cadenceLabel, type Interval } from "@/lib/research-brief";
 import { runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+
+import { CadenceFields } from "./cadence";
 
 type Limits = { calls: number; tokens: number; micros: number; workers: number; minutes: number; concurrent: number };
 type Plan = {
@@ -19,7 +22,8 @@ type Plan = {
   enabled: boolean;
   preview: string[];
   config: {
-    schedule: { at: string; weekdays: number[]; timezone: string; misfire: string; window_minutes: number };
+    interval?: Interval;
+    schedule: { at: string; weekdays?: number[]; timezone: string; misfire: string; window_minutes: number };
     instructions: string;
     baseline: string;
     version?: number;
@@ -27,6 +31,9 @@ type Plan = {
     limits: Limits;
   };
 };
+function frequency(p: Plan): Cadence {
+  return p.config.interval ?? { weekday: p.config.schedule.weekdays?.[0] ?? 1, at: p.config.schedule.at };
+}
 type Notice = {
   id: number;
   plan_id: number;
@@ -58,12 +65,15 @@ type Fire = {
 };
 type Dashboard = { plans: Plan[]; fires: Fire[]; inbox: Notice[]; unread: number };
 const terms: Record<string, [string, string]> = {
+  dependency_import_failed: ["依赖导入失败，已跳过本期", "Import failed, period skipped"],
+  dependency_unavailable: ["依赖版本不可用，已跳过本期", "Dependency unavailable, period skipped"],
   trial: ["手动试跑", "Trial"],
   scheduled: ["按时启动", "On schedule"],
   deferred: ["等待后启动", "Deferred start"],
   catch_up: ["补跑最近一期", "Latest missed slot"],
   window_closed: ["错过执行窗口", "Window closed"],
   newer_slot: ["合并至更新时隙", "Merged into a newer slot"],
+  plan_edited: ["计划已调整", "Schedule changed"],
   plan_paused: ["计划暂停", "Plan paused"],
   restored: ["恢复后停用", "Paused after restore"],
   prior_active: ["上期仍在执行或暂停中", "Previous task active or paused"],
@@ -98,17 +108,23 @@ export function ResearchAutomation({
   project,
   series,
   baseline,
+  suggested,
+  confirmed,
 }: {
   project: string;
   series?: number;
   baseline?: number;
+  suggested?: Cadence;
+  confirmed: { id: number; label: string }[];
 }) {
   const zh = useLocale().locale === "zh";
   const t = (a: string, b: string) => (zh ? a : b);
   const label = (v: string) => terms[v]?.[zh ? 0 : 1] ?? v;
   const base = `/api/v1/projects/${project}`;
   const path = base + "/research-plans";
-  const [data, setData] = useState<Dashboard>({ plans: [], fires: [], inbox: [], unread: 0 });
+  const [data, setData] = useState<Dashboard>();
+  const [cadence, setCadence] = useState<Cadence>(suggested ?? { weekday: 1, at: "09:00" });
+  const formTop = useRef<HTMLFormElement>(null);
   const [edit, setEdit] = useState<Plan>();
   const [form, setForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -126,6 +142,17 @@ export function ResearchAutomation({
     const timer = setInterval(update, 30000);
     return () => clearInterval(timer);
   }, [refresh, zh]);
+  if (!data) {
+    return error ? (
+      <p role="alert" className="text-destructive">
+        {error}
+      </p>
+    ) : (
+      <p role="status" className="text-muted-foreground text-sm">
+        {t("正在读取周期计划…", "Loading schedules…")}
+      </p>
+    );
+  }
   const plans = data.plans.filter((p) => p.series_id === series);
   const c = edit?.config;
   const field = "h-9 w-full rounded-md border bg-background px-2";
@@ -153,7 +180,7 @@ export function ResearchAutomation({
       const result = await runtimeMutate<Fire | Plan>(`${path}/${plan.id}/${name}`, { revision: plan.revision });
       if ("state" in result) return label(result.state) + " · " + label(result.reason);
       return result.enabled
-        ? t("已启用周计划", "Weekly plan enabled")
+        ? t("已启用周期计划", "Schedule enabled")
         : t("已暂停后续触发，在途任务不受影响。", "Future slots paused. Active tasks continue.");
     });
   }
@@ -166,9 +193,10 @@ export function ResearchAutomation({
       version: fixed ? Number(fd.get("version")) : 0,
       approval: fd.get("approval"),
       instructions: fd.get("instructions"),
+      interval: "unit" in cadence ? cadence : undefined,
       schedule: {
-        at: fd.get("at"),
-        weekdays: [num("weekday")],
+        at: "weekday" in cadence ? cadence.at : "",
+        weekdays: "weekday" in cadence ? [cadence.weekday] : [],
         timezone: String(fd.get("timezone")).trim(),
         window_minutes: num("window"),
         misfire: fd.get("misfire"),
@@ -183,9 +211,17 @@ export function ResearchAutomation({
       },
     };
     void change(async () => {
-      await runtimeMutate(path, { id: edit?.id, revision: edit?.revision, series_id: series, config });
+      await runtimeMutate(path, {
+        id: edit?.id,
+        enabled: edit?.enabled,
+        revision: edit?.revision,
+        series_id: series,
+        config,
+      });
       setForm(false);
       setEdit(undefined);
+      if (edit?.enabled)
+        return t("周期已更新，计划保持启用，在途任务不受影响。", "Schedule updated. Active tasks continue.");
       return t(
         "已保存为停用草稿，请核对未来三次时间后启用。",
         "Saved disabled. Check the next three runs before enabling.",
@@ -194,26 +230,35 @@ export function ResearchAutomation({
   }
   const visible = data.inbox.filter((n) => (filter ? n.category === filter : n.category !== "summary"));
   return (
-    <section className="space-y-4 rounded-lg border bg-card p-4 text-sm">
+    <section id="research-schedule" className="space-y-4 rounded-lg border bg-card p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <CalendarClock className="size-4" />
-        <h2 className="font-semibold">{t("每周研究计划", "Weekly research")}</h2>
+        <h2 className="font-semibold">{t("周期研究计划", "Recurring research")}</h2>
         <Button
           size="sm"
           variant="outline"
           className="ml-auto"
-          disabled={!baseline || busy}
+          disabled={busy}
           onClick={() => {
             setEdit(undefined);
+            setCadence(suggested ?? { weekday: 1, at: "09:00" });
             setForm(true);
           }}
         >
           {t("新建计划", "New schedule")}
         </Button>
       </div>
+      {suggested && plans.length === 0 && (
+        <p className="text-muted-foreground text-xs">
+          {t("第一期建议周期", "Suggested frequency")} · {cadenceLabel(suggested, zh)} · {t("尚未启用", "Inactive")}
+        </p>
+      )}
       {!baseline && (
         <p className="text-muted-foreground">
-          {t("先确认本研究的正式基线，再设置周计划。", "Confirm a baseline before scheduling this series.")}
+          {t(
+            "可以先保存或修改周期。确认第一期对比基准后，才能启用或立即执行。",
+            "Save or edit a schedule now. Confirm a baseline before enabling or running it.",
+          )}
         </p>
       )}
       {message && <p role="status">{message}</p>}
@@ -224,6 +269,7 @@ export function ResearchAutomation({
       )}
       {form && (
         <form
+          ref={formTop}
           key={edit?.id ?? 0}
           className="space-y-3 rounded-md border p-3"
           onSubmit={(e) => {
@@ -231,24 +277,13 @@ export function ResearchAutomation({
             save(new FormData(e.currentTarget));
           }}
         >
+          <CadenceFields
+            value={cadence}
+            onChange={(v) => {
+              if (v) setCadence(v);
+            }}
+          />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <label>
-              {t("每周", "Every")}
-              <select name="weekday" className={field} defaultValue={c?.schedule.weekdays[0] ?? 1}>
-                {(zh
-                  ? ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-                  : ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-                ).map((day, i) => (
-                  <option key={day} value={i + 1}>
-                    {day}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label htmlFor="period-at">
-              {t("当地时间", "Local time")}
-              <Input id="period-at" name="at" required type="time" defaultValue={c?.schedule.at ?? "09:00"} />
-            </label>
             <label htmlFor="period-timezone">
               {t("IANA 时区", "IANA timezone")}
               <Input
@@ -278,18 +313,31 @@ export function ResearchAutomation({
               />
             </label>
             <label>
-              {t("基线选择", "Baseline")}
+              {t("对比基准", "Baseline")}
               <select name="baseline" className={field} defaultValue={c?.baseline ?? "latest"}>
                 <option value="latest">{t("启动时最新确认版", "Latest confirmed")}</option>
-                <option value="fixed">{t("固定版本", "Pinned version")}</option>
+                <option value="fixed" disabled={!confirmed.length}>
+                  {t("固定版本", "Pinned version")}
+                </option>
               </select>
             </label>
             <label htmlFor="period-version">
-              {t("固定版 ID（仅固定模式）", "Version ID (pinned only)")}
-              <Input id="period-version" type="number" name="version" min={1} defaultValue={c?.version || baseline} />
+              {t("指定对比基准（仅固定模式）", "Baseline (pinned only)")}
+              <select id="period-version" name="version" className={field} defaultValue={c?.version || baseline}>
+                {c?.version && !confirmed.some((v) => v.id === c.version) && (
+                  <option value={c.version} disabled>
+                    {t("原版本不可用，请重新选择", "Previous version unavailable")}
+                  </option>
+                )}
+                {confirmed.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
             </label>
             <label>
-              {t("基线审批", "Baseline approval")}
+              {t("成果审批", "Baseline approval")}
               <select name="approval" className={field} defaultValue={c?.approval ?? "manual"}>
                 <option value="manual">{t("本人确认", "Manual confirmation")}</option>
                 <option value="review">{t("独立复核后本人确认", "Review then confirm manually")}</option>
@@ -329,9 +377,17 @@ export function ResearchAutomation({
               "Runs are serial. Busy slots merge into the latest. Limits include retries, failover and wrap-up. A cost cap pauses unpriced calls.",
             )}
           </p>
+          {edit?.enabled && (
+            <p className="text-sm text-amber-700 dark:text-amber-300">
+              {t(
+                "保存后会重新计算下次执行时间，跳过旧计划中仍在排队的任务。正在执行的任务不受影响。",
+                "Saving recalculates the next run and skips waiting slots. Running tasks continue.",
+              )}
+            </p>
+          )}
           <div className="flex gap-2">
             <Button type="submit" disabled={busy} size="sm">
-              {t("保存并预览", "Save and preview")}
+              {edit?.enabled ? t("保存并保持启用", "Save and keep enabled") : t("保存并预览", "Save and preview")}
             </Button>
             <Button variant="ghost" size="sm" type="button" onClick={() => setForm(false)}>
               {t("取消", "Cancel")}
@@ -346,29 +402,29 @@ export function ResearchAutomation({
               #{p.id} · R{p.revision} · {p.enabled ? t("已启用", "Enabled") : t("未启用", "Disabled")}
             </strong>
             <span>
-              {p.config.schedule.timezone} ·{" "}
+              {cadenceLabel(frequency(p), zh)} · {p.config.schedule.timezone} ·{" "}
               {p.config.version ? `V${p.config.version}` : t("最新确认版", "Latest confirmed")}
             </span>
-            <div className="ml-auto flex gap-2">
-              {!p.enabled && (
-                <Button
-                  disabled={busy}
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEdit(p);
-                    setForm(true);
-                  }}
-                >
-                  {t("编辑", "Edit")}
-                </Button>
-              )}
-              <Button size="sm" disabled={busy} variant="outline" onClick={() => action(p, "trial")}>
-                {t("立即试跑", "Run now")}
+            <div className="ml-auto flex flex-wrap gap-2">
+              <Button
+                disabled={busy}
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setEdit(p);
+                  setCadence(frequency(p));
+                  setForm(true);
+                  requestAnimationFrame(() => formTop.current?.scrollIntoView({ block: "nearest" }));
+                }}
+              >
+                {t("修改周期", "Edit schedule")}
+              </Button>
+              <Button size="sm" disabled={busy || !baseline} variant="outline" onClick={() => action(p, "trial")}>
+                {t("立即执行一次", "Run now")}
               </Button>
               <Button
                 size="sm"
-                disabled={busy}
+                disabled={busy || (!baseline && !p.enabled)}
                 variant={p.enabled ? "outline" : "default"}
                 onClick={() => action(p, p.enabled ? "pause" : "enable")}
               >
@@ -377,11 +433,16 @@ export function ResearchAutomation({
             </div>
           </div>
           <p className="text-muted-foreground">
-            {t("未来三次", "Next three")} ·{" "}
+            {p.enabled || !p.config.interval
+              ? t("未来三次", "Next three")
+              : t("现在启用的未来三次（预估）", "Next three if enabled now (estimated)")}{" "}
+            ·{" "}
             {p.preview
               .map((slot) =>
                 new Date(slot).toLocaleString(zh ? "zh-CN" : "en-GB", {
                   timeZone: p.config.schedule.timezone,
+                  year: "numeric",
+                  timeZoneName: p.config.interval?.unit === "hours" ? "shortOffset" : undefined,
                   month: "short",
                   day: "numeric",
                   weekday: "short",

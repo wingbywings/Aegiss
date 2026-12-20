@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -24,7 +25,15 @@ func ExecutionAttempt(ctx context.Context) int64 {
 	return v.attempt
 }
 
+type ArtifactUnpin struct {
+	ProjectID, ArtifactID int64
+	RemoveDependency      bool
+}
+
 type ExplorationEdit struct {
+	ExpectedStatus    string
+	Unpin             *ArtifactUnpin
+	Artifacts         []ArtifactChange
 	Expected          int64
 	Files             *TaskFileBatch
 	Goal, Description *string
@@ -61,15 +70,72 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 		return out, err
 	}
 	out.PreviousStatus = e.Status
-	if in.Expected != 0 && e.Revision != in.Expected {
+	if (in.Expected != 0 && e.Revision != in.Expected) || (in.ExpectedStatus != "" && e.Status != in.ExpectedStatus) {
 		return out, ErrAegissStale
 	}
-	if !in.Restart && e.Status != "open" && e.Status != "paused" {
-		return out, ErrAegissStale
+	if (in.Artifacts != nil || in.Unpin != nil) && (in.Expected < 1 || in.Restart || in.Goal != nil || in.Description != nil || in.Workers != 0 || len(in.Goals)+len(in.Hints)+len(in.Constraints) > 0) {
+		return out, ErrDependencyInvalid
+	}
+	var deps, copies []TaskDependency
+	if u := in.Unpin; u != nil {
+		if u.ProjectID != e.ProjectID {
+			return out, ErrExplorationNotFound
+		}
+		if u.ArtifactID < 1 || in.Artifacts != nil || in.Files != nil {
+			return out, ErrDependencyInvalid
+		}
+		index := slices.IndexFunc(e.Dependencies, func(d TaskDependency) bool { return d.ArtifactID == u.ArtifactID })
+		// A plain pin is a preference. Removing a live input is a revision and
+		// must be explicitly confirmed. Closed task manifests stay historical.
+		if index < 0 || (e.Status != "open" && e.Status != "paused") {
+			if u.RemoveDependency && index >= 0 {
+				return out, ErrAegissStale
+			}
+			if err = unpinArtifact(ctx, tx, e, u.ArtifactID); err != nil {
+				return out, err
+			}
+			out.Task = e
+			return out, tx.Commit()
+		}
+		if !u.RemoveDependency {
+			return out, ErrAegissStale
+		}
+		deps = slices.Delete(slices.Clone(e.Dependencies), index, index+1)
+	}
+	closed := e.Status != "open" && e.Status != "paused"
+	if !in.Restart && closed {
+		if len(in.Artifacts) == 0 {
+			return out, ErrAegissStale
+		}
+		// Ended tasks still have a writable workspace. Never reopen them or
+		// change the inputs that produced their historical result.
+		for _, item := range in.Artifacts {
+			if item.Dependency || !item.Import || item.Inherit || item.Latest {
+				return out, ErrAegissStale
+			}
+		}
 	}
 	if in.Workers != 0 || in.Restart {
 		if err = checkPeriodEdit(ctx, tx, id, in.Workers, in.Restart); err != nil {
 			return out, err
+		}
+	}
+	if in.Artifacts != nil {
+		var changed bool
+		deps, copies, changed, err = planArtifactChanges(ctx, tx, e, in.Artifacts, in.Files)
+		if err != nil {
+			return out, err
+		}
+		if !changed {
+			out.Task = e
+			return out, nil
+		}
+		if closed {
+			if err = installArtifactCopies(ctx, tx, e, copies, in.Files); err != nil {
+				return out, err
+			}
+			out.Task = e
+			return out, tx.Commit()
 		}
 	}
 	goal, desc := e.Goal, e.Description
@@ -88,7 +154,7 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 	if in.Restart {
 		e.Status = "open"
 	}
-	out.Replaced = goal != e.Goal || desc != e.Description || len(in.Constraints) > 0 || in.Files != nil
+	out.Replaced = goal != e.Goal || desc != e.Description || len(in.Constraints) > 0 || in.Files != nil || in.Unpin != nil
 	if out.Replaced {
 		if err = archiveRevision(ctx, tx, id); err != nil {
 			return out, err
@@ -114,7 +180,16 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 			return out, err
 		}
 	}
-	if in.Files != nil {
+	if in.Unpin != nil {
+		if err = unpinArtifact(ctx, tx, e, in.Unpin.ArtifactID); err != nil {
+			return out, err
+		}
+	}
+	if in.Artifacts != nil || in.Unpin != nil {
+		if err = saveTaskInputs(ctx, tx, e, deps, copies, in.Files); err != nil {
+			return out, err
+		}
+	} else if in.Files != nil {
 		if err = in.Files.install(ctx, tx, id); err != nil {
 			return out, err
 		}
@@ -153,7 +228,7 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 func archiveRevision(ctx context.Context, tx *sql.Tx, id int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO public.exploration_revisions(exploration_id,revision,goal,description,inputs,constraints)
  SELECT id,revision,goal,description,
- jsonb_build_object('artifacts',ARRAY(SELECT artifact_id FROM public.domain_references WHERE exploration_id=e.id),
+ jsonb_build_object('dependencies',e.dependencies,'artifact_imports',e.artifact_imports,'artifacts',ARRAY(SELECT artifact_id FROM public.domain_references WHERE exploration_id=e.id AND unpinned_at IS NULL),
  'uploads',ARRAY(SELECT id FROM public.task_activities WHERE exploration_id=e.id AND kind='attachments')),
  coalesce((SELECT jsonb_agg(to_jsonb(c)) FROM public.task_constraints c WHERE c.exploration_id=e.id),'[]'::jsonb)
  FROM public.explorations e WHERE id=$1`, id)

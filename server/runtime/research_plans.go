@@ -12,6 +12,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/agentrt"
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
 
 func (le *LiveEngine) meterPeriod(ctx context.Context, rt *expRuntime, id int64, final bool) context.Context {
@@ -46,6 +47,19 @@ func (le *LiveEngine) launchResearch(ctx context.Context, id int64) {
 	}
 }
 
+// Trials and scheduled slots use the same workspace as their runtime.
+func (le *LiveEngine) dispatchResearch(ctx context.Context, project, id, revision int64, key string, now time.Time) (db.ResearchFire, error) {
+	engine := le.engine.Load()
+	sb := engine.Sandbox
+	if sb == nil {
+		sb = sandbox.Default()
+	}
+	b := prepareTaskInputs(ctx, nil, func(task int64) string { return taskWorkspaceRoot(engine.DataDir, sb, task) })
+	fire, err := le.store.DispatchResearchWithInputs(ctx, project, id, revision, key, now, &b.TaskFileBatch)
+	b.finish(err == nil && fire.Task != 0)
+	return fire, err
+}
+
 // Runs only in the server process that owns LiveEngine. Slot and event
 // deduplication are persisted independently of this loop and of its clock.
 func (le *LiveEngine) RunResearchSchedules(ctx context.Context) {
@@ -65,7 +79,7 @@ func (le *LiveEngine) RunResearchSchedules(ctx context.Context) {
 				return
 			}
 			le.lifecycle.RLock()
-			fire, err := le.store.DispatchResearch(ctx, pair[0], pair[1], 0, "", now)
+			fire, err := le.dispatchResearch(ctx, pair[0], pair[1], 0, "", now)
 			if err == nil {
 				le.launchResearch(ctx, fire.Task)
 			} else if ctx.Err() == nil {
@@ -149,7 +163,7 @@ func (a *aegissAPI) planAction(w http.ResponseWriter, r *http.Request) {
 		}
 		a.live.lifecycle.RLock()
 		defer a.live.lifecycle.RUnlock()
-		f, err := a.store.DispatchResearch(r.Context(), project, id, req.Revision, key, time.Now())
+		f, err := a.live.dispatchResearch(r.Context(), project, id, req.Revision, key, time.Now())
 		if err == nil {
 			a.live.launchResearch(a.appCtx, f.Task)
 		}

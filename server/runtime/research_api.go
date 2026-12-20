@@ -1,19 +1,25 @@
 package runtimeapi
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/agentrt"
+	"github.com/wingbywings/Aegiss/llmrec"
 )
 
 func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
 	a.registerResearchPlans(mux)
 	const root = "/api/v1/projects/{project}/"
 	mux.HandleFunc("GET "+root+"research", a.auth(a.listResearch))
+	mux.HandleFunc("POST "+root+"research/draft", a.auth(a.draftResearch))
 	mux.HandleFunc("POST "+root+"research", a.auth(a.createResearch))
 	mux.HandleFunc("GET "+root+"research/{series}", a.auth(a.getResearch))
 	mux.HandleFunc("POST "+root+"research/continue-preview", a.auth(a.previewContinueResearch))
@@ -35,6 +41,8 @@ func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
 
 func (a *aegissAPI) researchError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, db.ErrArtifactKind), errors.Is(err, db.ErrDependencyUnavailable), errors.Is(err, db.ErrDependencyInvalid), errors.Is(err, db.ErrDependencyImport):
+		taskFileError(w, err)
 	case errors.Is(err, db.ErrResearchWithdrawn):
 		aegissError(w, http.StatusConflict, "source_withdrawn")
 	case errors.Is(err, db.ErrResearchConflict):
@@ -59,29 +67,125 @@ func (a *aegissAPI) listResearch(w http.ResponseWriter, r *http.Request) {
 	aegissJSON(w, 200, map[string]any{"items": items})
 }
 
+func (a *aegissAPI) draftResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	var req struct {
+		Message string `json:"message"`
+	}
+	if !aegissDecodeLimit(w, r, &req, 32768) {
+		return
+	}
+	if strings.TrimSpace(req.Message) == "" || utf8.RuneCountInString(req.Message) > 4000 || strings.ContainsRune(req.Message, 0) {
+		a.researchError(w, db.ErrResearch)
+		return
+	}
+	if _, err := a.store.GetProject(r.Context(), project); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			aegissError(w, 404, "not_found")
+		} else {
+			aegissStoreError(w, err)
+		}
+		return
+	}
+	if a.live == nil {
+		aegissError(w, 503, "no_llm_configured")
+		return
+	}
+	engine := a.live.engine.Load()
+	ctx, cancel := context.WithTimeout(r.Context(), engine.ModelCallTimeout())
+	defer cancel()
+	role, err := a.store.GlobalRole(ctx, "research_planner")
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	provider, _ := engine.ResolveLLMPool(ctx, role)
+	if provider == nil {
+		code := "no_llm_configured"
+		if role.Locked {
+			code = "research_planner_locked_model_unavailable"
+		}
+		aegissError(w, 503, code)
+		return
+	}
+	var clean func(string) string
+	if engine.ProjectRedactor != nil {
+		clean, err = engine.ProjectRedactor(ctx, project)
+		if err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+	}
+	ctx = llmrec.WithAttribution(ctx, llmrec.Attribution{ProjectID: project, Worker: role.Key})
+	out, err := agentrt.DraftResearch(ctx, provider, req.Message, requestLocale(r), clean)
+	if errors.Is(err, db.ErrResearch) {
+		a.researchError(w, err)
+		return
+	}
+	if err != nil {
+		aegissError(w, 502, "research_draft_failed")
+		return
+	}
+	aegissJSON(w, 200, out)
+}
+
 func (a *aegissAPI) createResearch(w http.ResponseWriter, r *http.Request) {
 	project, ok := aegissID(w, r, "project")
 	if !ok {
 		return
 	}
 	var req struct {
-		Title             string           `json:"title"`
-		Goal              string           `json:"goal"`
-		Description       string           `json:"description"`
-		Scope             db.ResearchScope `json:"scope"`
-		ExtraRequirements string           `json:"extra_requirements"`
-		MaxWorkers        int              `json:"max_workers"`
-		AutoStart         *bool            `json:"auto_start"`
+		Dependencies      []db.DependencyChoice `json:"dependencies,omitempty"`
+		DraftTimezone     string                `json:"draft_timezone"`
+		Brief             *db.ResearchBrief     `json:"brief"`
+		Title             string                `json:"title"`
+		Goal              string                `json:"goal"`
+		Description       string                `json:"description"`
+		Scope             db.ResearchScope      `json:"scope"`
+		ExtraRequirements string                `json:"extra_requirements"`
+		MaxWorkers        int                   `json:"max_workers"`
+		AutoStart         *bool                 `json:"auto_start"`
 	}
 	if !aegissDecode(w, r, &req) {
 		return
 	}
+	var interval *db.ResearchInterval
+	var weekly *db.ResearchWeek
+	if b := req.Brief; b != nil {
+		if req.Title != "" || req.Goal != "" || req.Description != "" || req.ExtraRequirements != "" || len(req.Scope.Products)+len(req.Scope.Metrics)+len(req.Scope.Sources) != 0 {
+			a.researchError(w, db.ErrResearch)
+			return
+		}
+		scope, err := b.Scope()
+		if err != nil {
+			a.researchError(w, err)
+			return
+		}
+		weekly, interval = b.Weekly, b.Interval
+		req.Title, req.Scope, req.ExtraRequirements = b.Title, scope, b.Instructions
+		req.Description = "先读取 research_context，沿用研究对象和指标编号。采集本期证据回执，用 research_submit 提交结果。" + b.Instructions
+		req.Goal = "完成第一期研究「" + b.Title + "」，逐项核实研究对象的指标，标明来源与证据缺口，提交结构化结果和对比报告。"
+		if requestLocale(r) == "en" {
+			req.Goal = "Research " + b.Title + " for the first period. Verify each subject and metric, cite sources, flag gaps and submit a structured comparison."
+			req.Description = "Read research_context first. Use the frozen object and metric IDs, collect current receipts and submit with research_submit. Treat products as the research subjects. " + b.Instructions
+		}
+	}
+	if req.DraftTimezone != "" && weekly == nil && interval == nil {
+		a.researchError(w, db.ErrResearch)
+		return
+	}
 	paused := req.AutoStart != nil && !*req.AutoStart
+	b := a.taskInputs(r.Context(), nil)
 	series, period, exp, err := a.store.CreateResearch(r.Context(), db.ResearchStart{
-		ProjectID: project, Title: req.Title, Goal: req.Goal, Description: req.Description, Scope: req.Scope,
+		Dependencies: req.Dependencies, Inputs: &b.TaskFileBatch,
+		ProjectID: project, Weekly: weekly, Interval: interval, DraftTimezone: req.DraftTimezone, Title: req.Title, Goal: req.Goal, Description: req.Description, Scope: req.Scope,
 		ExtraRequirements: req.ExtraRequirements, MaxWorkers: req.MaxWorkers, Paused: paused,
 		RequestKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")), Operator: "operator",
 	})
+	b.finish(err == nil)
 	if err != nil {
 		a.researchError(w, err)
 		return
@@ -146,7 +250,10 @@ func (a *aegissAPI) continueResearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.RequestKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	b := a.taskInputs(r.Context(), nil)
+	in.Inputs = &b.TaskFileBatch
 	series, period, exp, err := a.store.ContinueResearch(r.Context(), in)
+	b.finish(err == nil)
 	if err != nil {
 		if errors.Is(err, db.ErrResearchConflict) {
 			current, _ := a.store.ResearchSeries(r.Context(), project, in.SeriesID)

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Download, FileText, Folder, FolderUp, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 
@@ -20,6 +20,7 @@ import { isMarkdownFile, tableRows, viewerType } from "@/lib/file-preview";
 import { useLocale } from "@/lib/locale";
 import {
   deleteWorkspaceFile,
+  type Exploration,
   getWorkspaceFileContent,
   listWorkspaceFiles,
   saveWorkspaceFileContent,
@@ -29,7 +30,7 @@ import {
   workspaceFileDownloadUrl,
 } from "@/lib/runtime-api";
 
-import { PublishArtifact } from "./domain-library";
+import { PublishArtifact, WorkspaceArtifactPicker } from "./domain-library";
 import { MarkdownFileView } from "./markdown-file-view";
 import { MaterialUpload } from "./material-upload";
 import { TaskUpload } from "./task-attachments";
@@ -44,13 +45,22 @@ export function WorkspaceFileExplorer({
   mode,
   project,
   targetId,
-  taskStatus,
+  task,
+  imports,
+  onImported,
+  onFilesChanged,
 }: {
   mode: WorkspaceFileMode;
   project: string;
   targetId: number;
-  taskStatus?: string;
+  task?: Exploration;
+  imports?: number;
+  onImported?: () => void;
+  onFilesChanged?: () => void;
 }) {
+  const taskStatus = task?.status;
+  const revision = task?.revision;
+  const [receipt, setReceipt] = useState("");
   const { locale } = useLocale();
   const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
 
@@ -89,12 +99,27 @@ export function WorkspaceFileExplorer({
 
   useEffect(() => {
     setCurDir("");
+    setReceipt("");
     setSelectedPath("");
     setFileData(null);
     setDraftText("");
     setStatusMsg("");
     void loadDir("", "");
   }, [loadDir]);
+
+  // A task revision can add files while the editor contains unsaved text.
+  const lastImport = useRef(imports);
+  const lastRevision = useRef(revision);
+  const refreshDirectory = useEffectEvent(() => void loadDir(curDir, searchQuery));
+  useEffect(() => {
+    if (lastImport.current !== imports) {
+      lastImport.current = imports;
+      setCurDir("");
+      setSearchQuery("");
+      void loadDir("", "");
+    } else if (lastRevision.current !== revision) refreshDirectory();
+    lastRevision.current = revision;
+  }, [revision, imports, loadDir]);
 
   useEffect(() => {
     return () => {
@@ -149,6 +174,7 @@ export function WorkspaceFileExplorer({
     setStatusMsg("");
     try {
       const saved = await saveWorkspaceFileContent(mode, targetId, selectedPath, draftText);
+      onFilesChanged?.();
       setFileData({ ...fileData, content: draftText, size: saved.size, truncated: false });
       setStatusMsg(t("已保存", "Saved"));
       await loadDir(curDir, searchQuery);
@@ -167,6 +193,7 @@ export function WorkspaceFileExplorer({
     setError("");
     try {
       await saveWorkspaceFileContent(mode, targetId, rel, "");
+      onFilesChanged?.();
       setNewFilePath("");
       setCreating(false);
       await loadDir(curDir, "");
@@ -197,6 +224,7 @@ export function WorkspaceFileExplorer({
     setError("");
     try {
       await deleteWorkspaceFile(mode, targetId, rel);
+      onFilesChanged?.();
       if (selectedPath === rel) {
         setSelectedPath("");
         setFileData(null);
@@ -301,6 +329,17 @@ export function WorkspaceFileExplorer({
               className="h-7 w-40 pl-7 text-xs"
             />
           </div>
+          {mode === "exploration" && task?.id === targetId && onImported && (
+            <WorkspaceArtifactPicker
+              key={targetId}
+              current={task}
+              project={project}
+              onImported={(message) => {
+                setReceipt(message);
+                onImported();
+              }}
+            />
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -329,6 +368,11 @@ export function WorkspaceFileExplorer({
         <MaterialUpload project={project} dir={curDir} refresh={() => void loadDir(curDir, searchQuery)} />
       )}
 
+      {receipt && (
+        <p role="status" className="wrap-anywhere text-sm">
+          {receipt}
+        </p>
+      )}
       {mode === "exploration" && (taskStatus === "open" || taskStatus === "paused") && (
         <TaskUpload
           key={`${targetId}:${curDir}`}
@@ -336,6 +380,7 @@ export function WorkspaceFileExplorer({
           dir={curDir}
           paused={taskStatus === "paused"}
           refresh={() => {
+            onFilesChanged?.();
             setSearchQuery("");
             void loadDir(curDir, "");
           }}

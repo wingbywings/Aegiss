@@ -125,7 +125,19 @@ export type Receipt = {
   http_status?: number;
   started_at: string;
 };
+export type DependencyChoice = { artifact_id: number; import: boolean; inherit: boolean; latest: boolean };
+export type TaskDependency = DependencyChoice & {
+  name: string;
+  source_task?: number;
+  source_path: string;
+  workspace_path?: string;
+  version: number;
+  sha256: string;
+  size: number;
+};
 export type Exploration = {
+  dependencies?: TaskDependency[];
+  research_period?: number;
   revision?: number;
   goals: number;
   met: number;
@@ -642,6 +654,7 @@ export async function listExplorations(projectId?: string | number): Promise<Exp
 }
 
 export function createExploration(payload: {
+  dependencies?: DependencyChoice[];
   acceptance?: Acceptance;
   project_id: number;
   goal: string;

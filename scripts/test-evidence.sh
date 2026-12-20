@@ -15,12 +15,16 @@ tests=(
   TestM3DSTPreview TestM3ConcurrentSlots TestM3TrialsAndWithdraw TestM3BudgetRace
   TestM3UnknownPriceAndInbox TestM3ApprovalRecovery TestM3OutcomesAndRestore
   TestM3HTTPAndCrashRecovery TestM3MeteredPool TestM3DeadlinesAndEdits TestM3ScheduledDispatch
+  TestRelatedReportBoundaries TestDomainLibraryRead TestP15LibraryFailures TestP15DependencyIsolation TestP15DependencyInheritance TestP15DependenciesHTTP TestP15DependencySandbox TestP15DependencyUpgrade
+  TestP15ExistingDependencies TestP15ExistingImportUpgrade TestP15ExistingTaskImportsHTTP TestP15ArtifactResearch TestP15ArtifactKinds
+  TestP15IntervalPreview TestP15IntervalReschedule TestP15ResearchTaskTags
+  TestP15PlannerUpgrade TestP15ResearchBrief TestP15ResearchPlanner TestP15PlanningHTTP TestGlobalRoleModelsWithoutDomains TestGlobalRoleModelMigration TestKnowledgeRecallMigration
   TestValidateResearchSnapshotRejectsBadInput TestWorkerHistoryKeepsArchivedResults TestWorkerHistoryHTTPAfterRevision
 )
 report=$(mktemp)
 trap 'rm -- "$report"' EXIT
 pattern=$(IFS='|'; echo "${tests[*]}")
-go test -race -count=1 -v ./db/runstore ./server/runtime ./internal/execution -run "^($pattern)$" | tee "$report"
+go test -race -count=1 -v ./db/runstore ./server/runtime ./internal/execution ./internal/agentrt -run "^($pattern)$" | tee "$report"
 for name in "${tests[@]}"; do
   grep -q "^--- PASS: $name " "$report" || { echo "Missing or skipped integration test: $name" >&2; exit 1; }
 done

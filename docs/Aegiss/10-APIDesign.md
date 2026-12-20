@@ -92,14 +92,85 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 | `POST /explorations/{id}/goals/{goal}/decision` | 提交 `{"version":3,"approve":true}` 或将 `approve` 设为 `false` 退回。证明已过期或确认时文件已变更返回 409。 |
 | `GET /explorations/{id}/deliveries/{goal}/{fact}` | 下载通过摘要校验的结算快照。工作区的后续编辑不影响该文件。 |
 
-### 每周研究计划
+### 任务依赖
 
-以下路径以 `/api/v1/projects/{project}` 为前缀，使用控制台登录会话。计划绑定同领域已确认版本。创建后需用户确认启用。试跑会实际启动新任务并消耗预算。
+发布成果的 `POST /api/v1/projects/{project}/artifacts` 支持 `kind`。省略或空字符串时按文件名识别。`material` 用于引用资料，`file` 用于复制文件或程序。列表返回实际类型，可用 `?kind=material` 或 `?kind=file` 筛选，筛选在分页前执行。`is_material` 仍表示发布来源。
+
+- `POST /api/v1/projects/{project}/artifacts/{id}/reference` 提交 `{"task":3}` 引用资料。
+- 同路径 `DELETE` 提交 `{"task":3,"revision":2}` 取消引用。普通取消不修改任务修订号。移除运行中或暂停任务的正式依赖须明确传入 `"remove_dependency":true`，成功后产生一次修订并保留本地副本。修订冲突返回 `409 stale_revision`。
+- 资料须传 `import=false`，文件和程序须传 `import=true`。错误组合返回 `422 artifact_kind_mismatch`。升级前已提交的研究版本继续按其冻结策略继承。跟随最新版时也要求成果类型一致。
+
+`POST /api/v1/explorations` 的 JSON 或 multipart 的 `task` 字段，以及 `POST /api/v1/projects/{project}/research` 的顶层请求均接受可选的 `dependencies`。从同领域 `GET /api/v1/projects/{project}/artifacts` 获取候选。下例假设选中了成果版本 ID 3 和 5。
+
+```json
+{
+  "dependencies": [
+    {"artifact_id": 3, "import": true, "inherit": true, "latest": false},
+    {"artifact_id": 5, "import": false, "inherit": true, "latest": true}
+  ]
+}
+```
+
+- `artifact_id` 指向已发布的具体版本。服务端解析文件名、来源、摘要和版本。`import` 为真时将完整原始字节复制为 `dep-<ID>-<文件名>`，否则只登记引用。具体路径见任务返回的 `dependencies[].workspace_path`。
+- `inherit` 表示后续研究沿用，`latest` 需与 `inherit` 同时启用，限同领域、同名、同来源任务、相同资料类型的有效版本，不回退到比上期旧的版本。布尔值省略时为假。`continue-preview` 返回预估依赖，正式创建和调度时重新解析并冻结。重复提交相同幂等键不会重新导入。
+- 同一次请求最多 16 个不同版本，导入合计最多 64 MiB。`422 invalid_dependencies` 表示配置或数量不合法。`409 dependency_unavailable` 表示跨领域、已撤回、缺失或校验失败。`409 dependency_import_failed` 表示文件冲突或写入失败。定时触发时对应记录为 `skipped` 并产生收件箱提示。
+- `domain_library` 的三种模式互斥。`{"source_task":2}` 读取任务请求中明确引用的同领域历史报告，`{"query":"README"}` 搜索已发布的文件，`{"id":5,"offset":0}` 按版本读取。错误前缀分别为 `library_invalid_arguments`、`library_unauthorized`、`library_report_unavailable` 和 `library_artifact_unavailable`。这些错误独立于沙箱工作区越权计数。
+
+#### 已有任务批量导入
+
+工作区选择器使用 `GET /api/v1/projects/{project}/artifacts?task={id}&kind=file&active_only=true`，在分页前排除资料和已撤回版本。已结束任务只接受整批 `import=true` 且 `dependency`、`inherit`、`latest` 均为假或省略的文件复制。复制会记录导入路径和附件活动，保留历史依赖、状态及修订号。此时 `changed=true` 表示有新文件写入。
+
+`POST /api/v1/explorations/{id}/artifacts/import` 接受当前修订号和最多 16 项操作。以下示例对版本 3 导入并设为固定继承的依赖，对版本 5 只复制文件，对版本 8 只添加引用型依赖。
+
+```json
+{
+  "revision": 2,
+  "items": [
+    {"artifact_id": 3, "import": true, "dependency": true, "inherit": true},
+    {"artifact_id": 5, "import": true},
+    {"artifact_id": 8, "dependency": true}
+  ]
+}
+```
+
+- 每项至少启用 `import` 或 `dependency` 之一。`dependency` 为真时添加或更新依赖，资料自动引用，导入的文件不会额外创建引用。未选中的依赖保留。只有研究任务的依赖可开启 `inherit`。单批和任务依赖清单各自受 16 项和 64 MiB 导入上限约束。
+- 成功返回 200，含 `revision`、`changed`、`status`、`files` 和 `dependencies`。`files` 只列出本次实际写入的文件。请求使用最新修订且内容已就绪时 `changed=false`。请求可携带确认时的 `status`。修订号或指定状态发生变化，或在已结束任务上变更依赖时，返回 `409 stale_revision`。文件冲突、无效选择或不可用版本导致整批回滚。
+- `GET /api/v1/projects/{project}/artifacts?task={id}` 的 `referenced_at` 表示已引用。`imported_path` 表示曾导入，路径当前缺失或不是普通文件时 `import_missing=true`。任务依赖以任务详情的 `dependencies` 为准。
+- 独立成果库依据 `research_version_id` 或 `research_report` 显示新任务入口。任务内的成果列表不返回这两个字段。`continue-preview` 和 `continue` 按 `artifact_id` 重新校验。传入的 `version_id` 必须与成果匹配，不能按来源任务直接套用最新版本。
+
+### 研究规划与第一期创建
+
+登录后调用 `POST /api/v1/projects/{project}/research/draft`，提交 `{"message":"每周三跟踪两个编辑器的月付价格和额度"}`。输入长度为 1 至 4000 字符。`X-Aegiss-Locale` 指定界面语言。固定角色 `research_planner` 使用全局模型配置、领域脱敏及调用超时。返回 `reply` 和 `draft`，信息不足时 `draft` 为 null，补充原请求后重新提交。该接口不启动任务，不创建系列或计划。模型不可用返回 503，模型调用失败或格式无效返回 502。规划调用可能计费。
+
+用户核对后，将编辑好的草稿作为 `brief` 提交到 `POST /api/v1/projects/{project}/research`。以下示例创建暂停任务。默认 `auto_start` 为 true。沿用原有 `Idempotency-Key` 机制，重复确认同一请求时复用原键。旧版 `title` 和 `scope` 请求仍受支持，避免与 `brief` 混用。
+
+```json
+{
+  "brief": {
+    "title": "编程助手个人版价格跟踪",
+    "subjects": ["Cursor Pro", "GitHub Copilot Pro"],
+    "metrics": ["月付价格（美元/月）", "月度使用额度"],
+    "sources": [],
+    "instructions": "优先查阅官方定价页并注明采集时间",
+    "weekly": {"weekday": 3, "at": "09:00"}
+  },
+  "draft_timezone": "Asia/Shanghai",
+  "auto_start": false
+}
+```
+
+标题最多 160 字，补充要求最多 2000 字。对象与关注内容各至少一项，分别最多 64 和 32 项，每项最多 96 字。来源选填，最多 128 条，每条最多 512 字。只接受不含登录信息、查询参数和片段的 HTTP(S) 地址。指定的来源标记为必查。`weekly` 可省略，采用周一为 1 的星期编号及当地时间。也可改用 `brief.interval`，两者互斥。两者均省略时仅创建本期。
+
+`draft_timezone` 是与 `brief` 同级的 IANA 时区，仅在指定周期时使用。提供时在创建第一期的同一事务中保存停用计划，默认使用最新确认版、人工验收及下方计划示例的用量上限。省略时保留原有行为，只在第一期冻结输入中记录建议周期。任务列表和详情的 `research_period` 字段为关联期号，普通任务省略。
+
+### 周期研究计划
+
+以下路径以 `/api/v1/projects/{project}` 为前缀，使用控制台登录会话。最新确认版模式可在第一期尚无基准时保存草稿。启用和试跑均要求同领域有效的确认版本。试跑会实际启动新任务并消耗预算。
 
 | 方法 | 相对路径 | 行为 |
 | --- | --- | --- |
 | GET | `/research-plans?before={notice_id}` | 返回 `plans`、最近 100 条 `fires`、最多 100 条 `inbox` 和领域 `unread`。可省略游标，翻页时使用当前页最小消息 ID |
-| POST | `/research-plans` | 创建停用草稿。编辑停用计划时同时提供 `id` 和 `revision`。返回配置、修订和未来三次执行时间 |
+| POST | `/research-plans` | 创建停用草稿。编辑时同时提供 `id`、`revision`、当前 `enabled`、`series_id` 和完整配置。修订或启用状态不符返回冲突。返回配置、修订和未来三次执行时间 |
 | POST | `/research-plans/{plan}/enable` 或 `/pause` | 请求体为 `{"revision":1}`，成功返回新修订。暂停会跳过尚未启动的等待时隙 |
 | POST | `/research-plans/{plan}/trial` | 提供当前 `revision` 和必填的 `Idempotency-Key`。同计划重放相同键返回原记录，繁忙时记为跳过。试跑不改变下次执行时间 |
 | POST | `/research-inbox/{notice}/read` | 将本领域消息标记为已读，可重复调用。该操作不授予工具权限 |
@@ -126,7 +197,14 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 }
 ```
 
-`weekdays` 仅接受一个 1 至 7 的整数，周一为 1。`misfire` 使用 `latest` 补最近一期或 `skip` 跳过过期窗口。`baseline` 选 `fixed` 时须同时指定 `version`。`approval` 选 `review` 时增加独立复核。两种策略都需要人工验收和确认基线。`micros` 为模型价格使用的微单位，0 表示不设金额上限。每次调用按序列化请求字节数加 512 估算输入，按请求输出上限预留输出，未指定时取 4096。实际用量以供应商回报为准。未返回完整用量时保留预留量，费用显示未知。
+每周计划的 `schedule.weekdays` 仅接受一个 1 至 7 的整数，周一为 1。按间隔执行时去掉 `schedule.weekdays` 和 `schedule.at`，保留时区、窗口和错过规则，在 `config` 下与 `schedule` 并列提供以下任一种 `interval`，格式与 `brief.interval` 相同。
+
+- `{"unit":"days","every":3,"at":"09:00"}` 表示每隔 3 个当地日历日在 09:00 执行。间隔为 1 至 3650 的整数。夏令时缺失的时刻跳过，重复时刻执行一次。
+- `{"unit":"hours","every":6}` 表示每隔 6 小时执行，间隔为 1 至 87600 的整数，不填 `at`。
+
+启用、恢复或保存已启用计划时重新计算 `next_slot`，此后按上一计划时刻递推。停用时的间隔预览按现在启用估算。在线修改保留启用状态，跳过旧计划等待中的触发，已启动任务沿用原配置。
+
+`misfire` 使用 `latest` 补最近一期或 `skip` 跳过过期窗口。`baseline` 选 `fixed` 时须同时指定 `version`。`approval` 选 `review` 时增加独立复核。两种策略都需要人工验收和确认基线。`micros` 为模型价格使用的微单位，0 表示不设金额上限。每次调用按序列化请求字节数加 512 估算输入，按请求输出上限预留输出，未指定时取 4096。实际用量以供应商回报为准。未返回完整用量时保留预留量，费用显示未知。
 
 ### 连续研究与知识反馈
 

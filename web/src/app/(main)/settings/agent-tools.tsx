@@ -90,6 +90,7 @@ export function useRoleTitles(): Record<string, string> {
     worker: t("执行者（Worker）", "Worker"),
     auto: t("技术专家（Auto）", "Technical expert"),
     assistant: t("通用助手（Assistant）", "General assistant"),
+    research_planner: t("研究规划助手", "Research planning agent"),
     memory: t("记忆管理助手（Memory）", "Memory agent"),
   };
 }

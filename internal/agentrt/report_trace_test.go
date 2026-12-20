@@ -64,3 +64,31 @@ func TestTraceTailAndCursor(t *testing.T) {
 		t.Fatal("wrong denial classification")
 	}
 }
+
+func TestP15LibraryFailures(t *testing.T) {
+	var failures libraryFailures
+	for _, args := range []string{`{"id":1,"source_task":2}`, `{"id":2,"source_task":2}`, `{"id":3,"source_task":2}`} {
+		failures.observe(db.Activity{Tool: "domain_library", ToolUseID: "one", Kind: "tool_use", Detail: args})
+		if n, _ := failures.observe(db.Activity{Tool: "domain_library", ToolUseID: "one", Kind: "tool_result", IsError: true, Summary: "library_invalid_arguments"}); n != 1 {
+			t.Fatal("distinct lookups", n)
+		}
+	}
+	a := db.Activity{Kind: "tool_result", Tool: "domain_library", IsError: true, Summary: "library_report_unavailable: source_task=2"}
+	if reportAccessDenied(a) {
+		t.Fatal("library failure counted against sandbox")
+	}
+	for i := 1; i <= 3; i++ {
+		if n, why := failures.observe(a); n != i || why != a.Summary {
+			t.Fatal(n, why)
+		}
+	}
+	a.IsError = false
+	failures.observe(a)
+	a.IsError = true
+	if n, _ := failures.observe(a); n != 1 {
+		t.Fatal("stale failure", n)
+	}
+	if !reportAccessDenied(db.Activity{Kind: "tool_result", Tool: "Read", IsError: true, Summary: "outside task workspace"}) {
+		t.Fatal("sandbox guard disabled")
+	}
+}

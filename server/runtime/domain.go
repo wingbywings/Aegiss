@@ -1,8 +1,7 @@
 package runtimeapi
 
 import (
-	db "github.com/wingbywings/Aegiss/db/runstore"
-	"github.com/wingbywings/Aegiss/internal/execution"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -10,6 +9,9 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/execution"
 )
 
 func (a *aegissAPI) registerDomains(mux *http.ServeMux) {
@@ -20,6 +22,7 @@ func (a *aegissAPI) registerDomains(mux *http.ServeMux) {
 	for _, verb := range []string{"GET", "PUT"} {
 		mux.HandleFunc(verb+" "+root+"profile", a.auth(a.domainProfile))
 	}
+	mux.HandleFunc("DELETE "+root+"artifacts/{version}/reference", a.auth(a.withWorkspace(a.unpinArtifact)))
 	for _, route := range []string{"GET " + root + "artifacts", "POST " + root + "artifacts", "GET " + root + "artifacts/{version}", "POST " + root + "artifacts/{version}/reference", "POST " + root + "artifacts/{version}/withdraw"} {
 		mux.HandleFunc(route, a.auth(a.domainArtifacts))
 	}
@@ -69,10 +72,23 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		task, _ := strconv.ParseInt(query.Get("task"), 10, 64)
 		before, _ := strconv.ParseInt(query.Get("before"), 10, 64)
-		items, err := a.store.DomainArtifacts(ctx, project, task, strings.TrimSpace(query.Get("q")), true, before)
+		kind := query.Get("kind")
+		if kind != "" && kind != db.ArtifactMaterial && kind != db.ArtifactFile {
+			aegissError(w, 422, "invalid_artifact_kind")
+			return
+		}
+		items, err := a.store.DomainArtifactsByKind(ctx, project, task, strings.TrimSpace(query.Get("q")), query.Get("active_only") != "true", before, kind)
 		if err != nil {
 			aegissStoreError(w, err)
 			return
+		}
+		if task > 0 {
+			root := a.explorationWorkspaceRoot(task)
+			for i := range items {
+				if path := items[i].ImportedPath; path != "" {
+					items[i].ImportMissing = !importedFilePresent(root, path)
+				}
+			}
 		}
 		aegissJSON(w, 200, map[string]any{"items": items})
 		return
@@ -121,6 +137,10 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, data, err := a.store.ReadDomainArtifact(ctx, project, req.Task, id, true)
+	if errors.Is(err, db.ErrArtifactKind) {
+		taskFileError(w, err)
+		return
+	}
 	if err != nil {
 		aegissStoreError(w, err)
 		return
@@ -135,8 +155,42 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+func (a *aegissAPI) unpinArtifact(w http.ResponseWriter, r *http.Request) {
+	project, id, ok := projectVersion(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Task             int64 `json:"task"`
+		Revision         int64 `json:"revision"`
+		RemoveDependency bool  `json:"remove_dependency"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.Task <= 0 || req.Revision <= 0 {
+		aegissError(w, 422, "invalid_task")
+		return
+	}
+	edit, err := a.store.ReviseExploration(r.Context(), req.Task, db.ExplorationEdit{Expected: req.Revision, Unpin: &db.ArtifactUnpin{ProjectID: project, ArtifactID: id, RemoveDependency: req.RemoveDependency}})
+	switch {
+	case errors.Is(err, db.ErrAegissStale):
+		aegissError(w, 409, "stale_revision")
+	case errors.Is(err, db.ErrExplorationNotFound):
+		aegissError(w, 404, "not_found")
+	case err != nil:
+		taskFileError(w, err)
+	default:
+		if edit.Replaced {
+			a.applyExplorationEdit(edit)
+		}
+		aegissJSON(w, 200, map[string]any{"unreferenced": id, "revision": edit.Task.Revision, "dependency_removed": edit.Replaced})
+	}
+}
+
 func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, project int64) {
 	var req struct {
+		Kind        string `json:"kind"`
 		RequireText bool   `json:"require_text"`
 		Task        *int64 `json:"source_task"`
 		Path        string `json:"source_path"`
@@ -144,6 +198,10 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 		Summary     string `json:"summary"`
 	}
 	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.Kind != "" && req.Kind != db.ArtifactMaterial && req.Kind != db.ArtifactFile {
+		aegissError(w, 422, "invalid_artifact_kind")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -191,7 +249,7 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 		aegissError(w, 422, "invalid_artifact_size")
 		return
 	}
-	item, code := a.publishDocument(r.Context(), project, db.DomainArtifact{Name: req.Name, Summary: req.Summary, Task: req.Task, Path: rel, Material: req.Task == nil}, data, req.RequireText)
+	item, code := a.publishDocument(r.Context(), project, db.DomainArtifact{Kind: req.Kind, Name: req.Name, Summary: req.Summary, Task: req.Task, Path: rel, Material: req.Task == nil}, data, req.RequireText)
 	if code != "" {
 		status := 422
 		if code == "storage_error" {

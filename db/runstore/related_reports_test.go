@@ -11,6 +11,9 @@ func TestRelatedReportBoundaries(t *testing.T) {
 	if !slices.Equal(RelatedTasks("结合任务#2、Task #7 和任务＃2，忽略 #5 和 task #0"), []int64{2, 7}) {
 		t.Fatal("reference parsing")
 	}
+	if ids := RelatedTasks(`source_task=2，任务 #1，source_task: 7，"source_task":8，source_task=2，other_source_task=4，source_task=5x，source_task=-3`); !slices.Equal(ids, []int64{2, 1, 7, 8}) {
+		t.Fatal(ids)
+	}
 	root := t.TempDir()
 	ctx := WithReportDirectory(t.Context(), root)
 	if err := os.Mkdir(filepath.Join(root, "2"), 0700); err != nil {

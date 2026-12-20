@@ -174,7 +174,7 @@ func (s *AegissStore) ResearchDashboard(ctx context.Context, project int64, befo
 		if err != nil {
 			return d, err
 		}
-		if !p.Enabled && p.Next.Before(time.Now()) {
+		if !p.Enabled && (p.Config.Interval != nil || p.Next.Before(time.Now())) {
 			p.Preview, err = p.Config.Preview(time.Now())
 			if err != nil {
 				return d, err

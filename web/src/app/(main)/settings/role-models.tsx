@@ -82,6 +82,7 @@ export function RoleModels() {
     if (!r) return null;
     const invalid = !!r.model && !models.includes(r.model);
     const title = titles[k];
+    const draftsOnly = k === "memory" || k === "research_planner";
     const lockLabel = t("固定使用此模型", "Use only this model");
     return (
       <div key={k} className="space-y-2 border-b py-3 last:border-0">
@@ -124,7 +125,7 @@ export function RoleModels() {
             {lockLabel}
           </label>
           <div className="col-span-2 flex flex-wrap items-center gap-2 xl:col-span-1">
-            {k === "memory" ? (
+            {draftsOnly ? (
               <span className="text-center text-muted-foreground text-xs">{t("无会话工具", "No session tools")}</span>
             ) : (
               <Button
@@ -140,7 +141,7 @@ export function RoleModels() {
               size="sm"
               variant="outline"
               aria-label={title + t(" MCP 服务", " MCP services")}
-              disabled={k === "memory"}
+              disabled={draftsOnly}
               onClick={() => showMCP(k)}
             >
               {t("MCP 服务", "MCP services")}
@@ -149,7 +150,7 @@ export function RoleModels() {
               size="sm"
               variant="outline"
               aria-label={title + t(" 技能", " Skills")}
-              disabled={k === "memory"}
+              disabled={draftsOnly}
               onClick={() => showSkills(k)}
             >
               {t("技能", "Skills")}
