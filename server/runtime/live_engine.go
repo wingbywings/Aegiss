@@ -80,6 +80,7 @@ type liveTurn struct {
 }
 
 type expRuntime struct {
+	periodLimit      chan struct{}
 	ctx              context.Context
 	cancel           context.CancelFunc
 	done             chan struct{}
@@ -608,7 +609,10 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 	le.mu.Unlock()
 
 	ts := le.store.ExplorationGraph(exp.ID)
-	_, resetErr := ts.ResetRunningIntents(ctx)
+	deadline, resetErr := le.store.PrepareResearchRun(ctx, exp.ID)
+	if resetErr == nil {
+		_, resetErr = ts.ResetRunningIntents(ctx)
+	}
 	current, readErr := le.store.GetExploration(ctx, exp.ID)
 	if resetErr != nil || readErr != nil || current == nil || current.Status != "open" {
 		log.Printf("[live-engine] task %d startup deferred: reset=%v read=%v", exp.ID, resetErr, readErr)
@@ -620,6 +624,24 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		return false
 	}
 	exp = current
+	if deadline > 0 {
+		rt.periodLimit = make(chan struct{}, 1)
+		exp.DeadlineUnix = deadline
+		rt.wg.Add(1)
+		go func() {
+			defer rt.wg.Done()
+			timer := time.NewTimer(time.Until(time.Unix(deadline, 0)))
+			defer timer.Stop()
+			select {
+			case <-rt.ctx.Done():
+				return
+			case <-timer.C:
+				if cur, _ := le.store.GetExploration(rt.ctx, exp.ID); cur != nil && cur.Status == "open" {
+					_ = le.Cancel(exp.ID, agentrt.AbortTaskTimeout)
+				}
+			}
+		}()
+	}
 
 	// Workers wait for admission too. Normal starts have no admission delay.
 	admitted := make(chan struct{})
@@ -663,6 +685,9 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		go func() {
 			defer rt.wg.Done()
 			d := time.Until(time.Unix(exp.DeadlineUnix, 0))
+			if deadline > 0 {
+				d -= min(time.Minute, d/10)
+			}
 			if d > 0 {
 				t := time.NewTimer(d)
 				defer t.Stop()
@@ -670,6 +695,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 				case <-rt.ctx.Done():
 					return
 				case <-t.C:
+				case <-rt.periodLimit:
 				}
 			}
 			rt.draining.Store(true)
@@ -688,6 +714,9 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 				}
 			}
 			if current, _ := le.store.GetExploration(rt.ctx, exp.ID); current != nil && current.Status == "paused" {
+				if deadline > 0 {
+					return
+				}
 				if le.Cancel(exp.ID, agentrt.AbortTaskTimeout) == nil {
 					return
 				}
@@ -702,7 +731,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 			case <-rt.finalDone:
 			case <-grace.C:
 			}
-			if cur, _ := le.store.GetExploration(context.Background(), exp.ID); cur != nil && (cur.Status == "open" || cur.Status == "paused") {
+			if cur, _ := le.store.GetExploration(context.Background(), exp.ID); cur != nil && (cur.Status == "open" || (deadline == 0 && cur.Status == "paused")) {
 				le.Cancel(exp.ID, agentrt.AbortTaskTimeout)
 			}
 		}()
@@ -1254,6 +1283,7 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 		)
 
 		execCtx = db.WithExecution(execCtx, exp.Revision, 0)
+		execCtx = le.meterPeriod(execCtx, rt, expID, isFinal)
 		if !decomposed && !isFinal {
 			ts := le.store.ExplorationGraph(expID)
 			nodes, _ := ts.ListNodes(execCtx)
@@ -1432,7 +1462,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		if !ok || res.Provider == nil {
 			break
 		}
-		wCtx := work
+		wCtx := le.meterPeriod(work, rt, exp.ID, false)
 		wCtx = llmrec.WithAttribution(
 			intercept.WithContextInfo(
 				le.wrapSideCtx(agentrt.WithTaskClock(wCtx, agentrt.TaskClock{DeadlineUnix: exp.DeadlineUnix})),

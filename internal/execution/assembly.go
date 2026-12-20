@@ -196,6 +196,9 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		if selection.Allows("domain_library") {
 			base = append(base, cfg.libraryTool())
 		}
+		if cfg.TaskID > 0 {
+			base = append(base, cfg.researchTools()...)
+		}
 		if selection.Allows(knowledgeToolName) {
 			knowledge, err = cfg.assembleKnowledge(ctx)
 			if err != nil {

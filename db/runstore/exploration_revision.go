@@ -67,6 +67,11 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 	if !in.Restart && e.Status != "open" && e.Status != "paused" {
 		return out, ErrAegissStale
 	}
+	if in.Workers != 0 || in.Restart {
+		if err = checkPeriodEdit(ctx, tx, id, in.Workers, in.Restart); err != nil {
+			return out, err
+		}
+	}
 	goal, desc := e.Goal, e.Description
 	if in.Goal != nil {
 		goal = utf8Clean(strings.TrimSpace(*in.Goal))

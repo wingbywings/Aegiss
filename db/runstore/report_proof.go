@@ -207,7 +207,7 @@ func (es *ExplorationStore) ReportsCurrent(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !g.Complete() || g.checkAllDeliveries(ctx, tx, es.expID, false) != nil {
+	if !g.Complete() || scheduledOutcome(ctx, tx, es.expID, false) != nil || g.checkAllDeliveries(ctx, tx, es.expID, false) != nil {
 		return false, nil
 	}
 	_, err = g.checkReports(ctx, tx, es.expID, 0, nil)

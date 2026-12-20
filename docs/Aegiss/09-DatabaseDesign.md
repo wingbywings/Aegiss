@@ -8,6 +8,8 @@
 - **全局工具审批与调用统计**：`approval_rules` 与 `approval_requests` 统一维护全局拦截规则与裁决审计，`approval_judge_attempts` 记录模型复核逐次调用状态与用量。
 - **全局技能与 MCP 授权**：`skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings` 与 `domain_mcp_calls` 管理全局技能、MCP 服务及其按角色/领域 Agent 的授权和调用审计。
 - **长期记忆与知识图**：`knowledge_*` 表家族维护领域实体、关系、记忆版本、适用条件、质量巡检任务及可选 `pgvector` 语义索引。
+- **自动研究**　[schema 70](../../db/runstore/migrations/000070_research_automation.sql) 在 schema 69 上增加周计划、时隙、模型用量和站内收件箱。没有默认启用的计划。恢复备份会停用计划、跳过排队时隙、暂停在途自动任务，并保留未结算的预留量。正常进程重启会恢复开放任务。
+- **连续研究**：schema 69 增加 `research_series`、`research_periods`、`research_versions`、`research_baseline_events` 和 `knowledge_feedback`。期次冻结输入，成果版本保存不可变 JSON 与报告，基线变更写入历史。知识反馈区分召回、引用、过期、冲突和纠正。
 - **静态加密与脱敏**：`project_credentials` 密文、`llm_profiles.api_key` 及 `mcp_servers.env` 均通过应用层 `Vault`（AES-256-GCM + AAD）静态加密存储，`credential_redaction_marks` 记录域内脱敏指纹；Jev 实例密钥独立加密保存于数据目录 `.approval-jev.enc`。
 
 ## 核心逻辑模型
@@ -47,7 +49,11 @@ erDiagram
 | 操作与成果 | `operations`、`operation_receipts`、`artifacts`、`artifact_versions`、`evaluations` | 逻辑动作键、不可变版本、内容摘要、验收口径、判定与证据 |
 | 审批与凭据 | `project_credentials`、`credential_redaction_marks`、`approval_rules`、`approval_requests`、`approval_judge_attempts` | 加密凭据引用与版本、全局规则、裁决审计、逐次模型审查统计 |
 | 能力与 MCP | `skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings`、`domain_mcp_calls` | 全局技能包、审核版本、MCP 服务、加密环境变量、Agent 授权与调用日志 |
-| 知识与记忆 | `knowledge_entities`、`knowledge_relations`、`knowledge_memories`、`knowledge_embeddings`、`knowledge_audit_*` | 实体、关系、记忆版本、适用条件、质量巡检与可重建向量索引 |
+| 知识与记忆 | `knowledge_entities`、`knowledge_relations`、`knowledge_memories`、`knowledge_embeddings`、`knowledge_audit_*`、`knowledge_feedback` | 实体、关系、记忆版本、适用条件、质量巡检、可重建向量索引，以及召回与结论反馈 |
+| 自动调度 | `research_plans`、`research_fires` | 按计划与 UTC 时隙、计划与事件键分别唯一。触发事务冻结修订、输入版本、启动时基线与截止时间，并写入期次和任务 ID。领域事务锁限制自动任务并发 |
+| 模型用量 | `research_call_charges` | 对每次模型尝试保存定价快照。`reserved` 计入可用额度检查，`settled` 按实结算，`unknown` 保留预留值。费用未知返回 null |
+| 站内收件箱 | `research_inbox` | 按触发和事件键去重，审批解决时标记对应提醒已读，无变化汇总不计入未读数 |
+| 连续研究 | `research_series`、`research_periods`、`research_versions`、`research_baseline_events` | 研究基线、冻结期次输入、不可变成果版本、确认/拒绝/返工历史；确认使用行锁和预期旧基线 |
 | 目标与调度 | `objectives`、`triggers`、`trigger_fires`、`subscriptions`、`consumer_offsets` | 时区、next_due、pause_origin、source_key、event_id、消费游标；触发键唯一 |
 | 备份与保护 | `backup_manifests`、`archive_jobs`、`retention_holds` | 数据水位、文件清单、加密版本、引用保护与恢复校验 |
 

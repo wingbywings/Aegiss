@@ -298,7 +298,7 @@ func (e Engine) buildLLMPool(models []PlanningModel) *llmpool.Pool {
 			Active:       m.IsDefault || i == 0,
 			Rank:         rank,
 			WindowTokens: window,
-			Prov:         m.Provider,
+			Prov:         meteredMember{m.Provider, m.Name, m.Price},
 		})
 	}
 	// Synthetic instance IDs must never affect persistent profile health.

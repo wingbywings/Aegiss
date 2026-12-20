@@ -86,6 +86,9 @@ func (s *AegissStore) DeleteExploration(ctx context.Context, id int64, hooks Del
 	if status == "open" {
 		return DeletionBlockers{{Task: id}}
 	}
+	if err := deleteOptionalExplorationResearch(ctx, tx, id); err != nil {
+		return err
+	}
 	for _, query := range []string{
 		"DELETE FROM public.knowledge_uses WHERE exploration_id=$1",
 		// Detaching a dismissed fact must not make an invalid memory eligible for recall.
@@ -235,7 +238,8 @@ func preserveSharedSkills(ctx context.Context, tx *sql.Tx, id int64, hooks Delet
 // workbench tables have restrictive FKs, including two bidirectional links.
 // Keep the list explicit so an unrelated table can never be swept by name.
 const projectDeleteOrder = `
-	knowledge_audit_settings knowledge_uses knowledge_versions domain_references
+	knowledge_feedback knowledge_audit_settings knowledge_uses knowledge_versions domain_references
+	research_baseline_events research_periods research_versions research_series
 	evolution_checks evolution_candidates evolution_observed_events evolution_settings
 	experiment_trials experiment_baselines experiments experiment_datasets
 	memory_rechecks memory_proposals memory_curator_events memory_uses memory_contexts memory_versions memories memory_settings
@@ -292,11 +296,47 @@ func deleteProjectRows(ctx context.Context, tx *sql.Tx, id int64) error {
 			return err
 		}
 	}
+	var researchPresent bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.research_series') IS NOT NULL").Scan(&researchPresent); err != nil {
+		return err
+	}
+	if researchPresent {
+		if _, err := tx.ExecContext(ctx, "UPDATE public.research_series SET baseline_version_id=NULL WHERE project_id=$1", id); err != nil {
+			return err
+		}
+	}
 	for _, table := range strings.Fields(projectDeleteOrder) {
+		var present bool
+		if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", "public."+table).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM public."+table+" WHERE project_id=$1", id); err != nil {
 			return fmt.Errorf("delete %s: %w", table, err)
 		}
 	}
 	_, err := tx.ExecContext(ctx, "DELETE FROM public.projects WHERE id=$1", id)
 	return err
+}
+
+func deleteOptionalExplorationResearch(ctx context.Context, tx *sql.Tx, id int64) error {
+	for _, item := range []struct{ table, query string }{
+		{"knowledge_feedback", "DELETE FROM public.knowledge_feedback WHERE exploration_id=$1"},
+		{"research_periods", "UPDATE public.research_periods SET exploration_id=NULL WHERE exploration_id=$1"},
+		{"research_versions", "UPDATE public.research_versions SET exploration_id=NULL WHERE exploration_id=$1"},
+	} {
+		var present bool
+		if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", "public."+item.table).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, item.query, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

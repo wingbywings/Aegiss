@@ -1,0 +1,475 @@
+package runtimeapi
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	db "github.com/wingbywings/Aegiss/db/runstore"
+)
+
+func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
+	a.registerResearchPlans(mux)
+	const root = "/api/v1/projects/{project}/"
+	mux.HandleFunc("GET "+root+"research", a.auth(a.listResearch))
+	mux.HandleFunc("POST "+root+"research", a.auth(a.createResearch))
+	mux.HandleFunc("GET "+root+"research/{series}", a.auth(a.getResearch))
+	mux.HandleFunc("POST "+root+"research/continue-preview", a.auth(a.previewContinueResearch))
+	mux.HandleFunc("POST "+root+"research/continue", a.auth(a.continueResearch))
+	mux.HandleFunc("GET "+root+"research/versions/{version}", a.auth(a.getResearchVersion))
+	mux.HandleFunc("GET "+root+"research/versions/{version}/data", a.auth(a.downloadResearchData))
+	mux.HandleFunc("GET "+root+"research/versions/{version}/report", a.auth(a.downloadResearchReport))
+	mux.HandleFunc("POST "+root+"research/versions/{version}/accept", a.auth(a.acceptResearchVersion))
+	mux.HandleFunc("POST "+root+"research/{series}/baseline", a.auth(a.confirmResearchBaseline))
+	mux.HandleFunc("POST "+root+"research/{series}/reject", a.auth(a.rejectResearchBaseline))
+	mux.HandleFunc("GET "+root+"research/diff", a.auth(a.diffResearch))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/research", a.auth(a.getTaskResearch))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/research/submit", a.auth(a.submitTaskResearch))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/research/start", a.auth(a.startTaskResearch))
+	mux.HandleFunc("GET "+root+"knowledge/{version}/feedback", a.auth(a.listKnowledgeFeedback))
+	mux.HandleFunc("POST "+root+"knowledge/{version}/feedback", a.auth(a.postKnowledgeFeedback))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/knowledge-citations", a.auth(a.listTaskCitations))
+}
+
+func (a *aegissAPI) researchError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, db.ErrResearchWithdrawn):
+		aegissError(w, http.StatusConflict, "source_withdrawn")
+	case errors.Is(err, db.ErrResearchConflict):
+		aegissError(w, http.StatusConflict, "baseline_conflict")
+	case errors.Is(err, db.ErrResearch), errors.Is(err, db.ErrKnowledge):
+		aegissError(w, http.StatusUnprocessableEntity, "invalid_research")
+	default:
+		aegissStoreError(w, err)
+	}
+}
+
+func (a *aegissAPI) listResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	items, err := a.store.ListResearch(r.Context(), project)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, map[string]any{"items": items})
+}
+
+func (a *aegissAPI) createResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	var req struct {
+		Title             string           `json:"title"`
+		Goal              string           `json:"goal"`
+		Description       string           `json:"description"`
+		Scope             db.ResearchScope `json:"scope"`
+		ExtraRequirements string           `json:"extra_requirements"`
+		MaxWorkers        int              `json:"max_workers"`
+		AutoStart         *bool            `json:"auto_start"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	paused := req.AutoStart != nil && !*req.AutoStart
+	series, period, exp, err := a.store.CreateResearch(r.Context(), db.ResearchStart{
+		ProjectID: project, Title: req.Title, Goal: req.Goal, Description: req.Description, Scope: req.Scope,
+		ExtraRequirements: req.ExtraRequirements, MaxWorkers: req.MaxWorkers, Paused: paused,
+		RequestKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")), Operator: "operator",
+	})
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	if !paused && a.live != nil {
+		a.live.Start(a.appCtx, exp)
+	}
+	aegissJSON(w, http.StatusCreated, map[string]any{"series": series, "period": period, "task": exp})
+}
+
+func (a *aegissAPI) getResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	seriesID, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	series, err := a.store.ResearchSeries(r.Context(), project, seriesID)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	periods, err := a.store.ResearchPeriods(r.Context(), project, seriesID)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	versions, err := a.store.ResearchVersions(r.Context(), project, seriesID)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, map[string]any{"series": series, "periods": periods, "versions": versions})
+}
+
+func (a *aegissAPI) previewContinueResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	in, ok := decodeContinue(w, r, project)
+	if !ok {
+		return
+	}
+	frozen, err := a.store.ContinuePreview(r.Context(), project, in)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, frozen)
+}
+
+func (a *aegissAPI) continueResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	in, ok := decodeContinue(w, r, project)
+	if !ok {
+		return
+	}
+	in.RequestKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	series, period, exp, err := a.store.ContinueResearch(r.Context(), in)
+	if err != nil {
+		if errors.Is(err, db.ErrResearchConflict) {
+			current, _ := a.store.ResearchSeries(r.Context(), project, in.SeriesID)
+			aegissJSON(w, 409, map[string]any{"code": "baseline_conflict", "current": current})
+			return
+		}
+		a.researchError(w, err)
+		return
+	}
+	if err = a.store.RecheckResearchSource(r.Context(), project, period.ID); err != nil {
+		a.researchError(w, err)
+		return
+	}
+	if !in.Paused && a.live != nil && exp != nil {
+		if exp.Status == "paused" {
+			_ = a.live.Resume(exp.ID)
+		}
+		a.live.Start(a.appCtx, exp)
+	}
+	aegissJSON(w, http.StatusCreated, map[string]any{"series": series, "period": period, "task": exp})
+}
+
+func decodeContinue(w http.ResponseWriter, r *http.Request, project int64) (db.ResearchContinue, bool) {
+	var req struct {
+		SeriesID          int64                   `json:"series_id"`
+		VersionID         int64                   `json:"version_id"`
+		ArtifactID        int64                   `json:"artifact_id"`
+		ExplorationID     int64                   `json:"exploration_id"`
+		ExtraRequirements string                  `json:"extra_requirements"`
+		AddProducts       []db.ResearchProductRef `json:"add_products"`
+		RemoveProducts    []db.ResearchProductRef `json:"remove_products"`
+		MetricChanges     []db.ResearchMetricRef  `json:"metric_changes"`
+		MaxWorkers        int                     `json:"max_workers"`
+		AutoStart         *bool                   `json:"auto_start"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return db.ResearchContinue{}, false
+	}
+	for _, p := range req.RemoveProducts {
+		if strings.TrimSpace(p.Reason) == "" {
+			aegissError(w, 422, "remove_reason_required")
+			return db.ResearchContinue{}, false
+		}
+	}
+	return db.ResearchContinue{
+		ProjectID: project, SeriesID: req.SeriesID, VersionID: req.VersionID, ArtifactID: req.ArtifactID, ExplorationID: req.ExplorationID,
+		ExtraRequirements: req.ExtraRequirements, AddProducts: req.AddProducts, RemoveProducts: req.RemoveProducts, MetricChanges: req.MetricChanges,
+		MaxWorkers: req.MaxWorkers, Paused: req.AutoStart != nil && !*req.AutoStart, Operator: "operator",
+	}, true
+}
+
+func (a *aegissAPI) getResearchVersion(w http.ResponseWriter, r *http.Request) {
+	project, version, ok := projectVersion(w, r)
+	if !ok {
+		return
+	}
+	item, err := a.store.ResearchVersion(r.Context(), project, version)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) downloadResearchData(w http.ResponseWriter, r *http.Request) {
+	a.downloadResearch(w, r, true)
+}
+
+func (a *aegissAPI) downloadResearchReport(w http.ResponseWriter, r *http.Request) {
+	a.downloadResearch(w, r, false)
+}
+
+func (a *aegissAPI) downloadResearch(w http.ResponseWriter, r *http.Request, data bool) {
+	project, version, ok := projectVersion(w, r)
+	if !ok {
+		return
+	}
+	item, err := a.store.ResearchVersion(r.Context(), project, version)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if data {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="research.json"`)
+		_, _ = w.Write(item.Data)
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="research.md"`)
+	_, _ = io.WriteString(w, item.Report)
+}
+
+func (a *aegissAPI) acceptResearchVersion(w http.ResponseWriter, r *http.Request) {
+	project, version, ok := projectVersion(w, r)
+	if !ok {
+		return
+	}
+	item, err := a.store.AcceptResearchVersion(r.Context(), project, version)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) confirmResearchBaseline(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	series, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	var req struct {
+		VersionID  int64  `json:"version_id"`
+		ExpectedID *int64 `json:"expected_baseline_version_id"`
+		Reason     string `json:"reason"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	item, err := a.store.ConfirmResearchBaseline(r.Context(), project, series, req.VersionID, req.ExpectedID, "operator", req.Reason)
+	if errors.Is(err, db.ErrResearchConflict) {
+		aegissJSON(w, 409, map[string]any{"code": "baseline_conflict", "current": item, "message": "正式基线已前移，请基于当前基线重新确认或发起新一期"})
+		return
+	}
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) rejectResearchBaseline(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	series, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	var req struct {
+		VersionID int64  `json:"version_id"`
+		Reason    string `json:"reason"`
+		Rework    bool   `json:"rework"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if err := a.store.RejectResearchBaseline(r.Context(), project, series, req.VersionID, "operator", req.Reason, req.Rework); err != nil {
+		a.researchError(w, err)
+		return
+	}
+	item, _ := a.store.ResearchSeries(r.Context(), project, series)
+	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) diffResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+	to, _ := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
+	if from <= 0 || to <= 0 {
+		aegissError(w, 422, "from_and_to_required")
+		return
+	}
+	diff, err := a.store.DiffResearchVersions(r.Context(), project, from, to)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, diff)
+}
+
+func (a *aegissAPI) getTaskResearch(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	period, err := a.store.ResearchPeriodByTask(r.Context(), exp.ProjectID, id)
+	if err != nil {
+		aegissJSON(w, 200, map[string]any{"research": nil})
+		return
+	}
+	series, _ := a.store.ResearchSeries(r.Context(), exp.ProjectID, period.SeriesID)
+	latest, _ := a.store.LatestResearchVersion(r.Context(), exp.ProjectID, period.ID)
+	aegissJSON(w, 200, map[string]any{"series": series, "period": period, "version": latest})
+}
+
+func (a *aegissAPI) submitTaskResearch(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 256<<10+1))
+	if err != nil || len(raw) > 256<<10 {
+		aegissError(w, 413, "payload_too_large")
+		return
+	}
+	version, validation, err := a.store.SubmitResearch(r.Context(), exp.ProjectID, id, raw)
+	if err != nil && version == nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, map[string]any{"version": version, "validation": validation})
+}
+
+func (a *aegissAPI) startTaskResearch(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	period, err := a.store.ResearchPeriodByTask(r.Context(), exp.ProjectID, id)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	if err = a.store.RecheckResearchSource(r.Context(), exp.ProjectID, period.ID); err != nil {
+		a.researchError(w, err)
+		return
+	}
+	if a.live != nil {
+		if exp.Status == "paused" {
+			_ = a.live.Resume(id)
+		}
+		a.live.Start(a.appCtx, exp)
+	}
+	aegissJSON(w, 200, map[string]any{"started": id})
+}
+
+func (a *aegissAPI) listKnowledgeFeedback(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	version, ok := aegissID(w, r, "version")
+	if !ok {
+		return
+	}
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	items, err := a.store.KnowledgeFeedback(r.Context(), project, version, before)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, items)
+}
+
+func (a *aegissAPI) postKnowledgeFeedback(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	version, ok := aegissID(w, r, "version")
+	if !ok {
+		return
+	}
+	var req db.KnowledgeFeedbackInput
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	req.ProjectID, req.VersionID, req.Operator = project, version, "operator"
+	var (
+		item *db.KnowledgeFeedback
+		err  error
+	)
+	if req.Kind == "cited" {
+		item, err = a.store.CiteKnowledge(r.Context(), req)
+	} else {
+		item, err = a.store.RecordKnowledgeFeedback(r.Context(), req)
+	}
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) listTaskCitations(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	raw, err := a.store.KnowledgeCitations(r.Context(), exp.ProjectID, id)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
+}
+
+func projectVersion(w http.ResponseWriter, r *http.Request) (int64, int64, bool) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return 0, 0, false
+	}
+	version, ok := aegissID(w, r, "version")
+	return project, version, ok
+}

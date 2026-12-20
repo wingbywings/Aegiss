@@ -47,8 +47,14 @@ var recoveryTables = strings.Fields(`accounts agent_messages agent_proposals age
 
 // The v37 recovery build excludes later migrations and their tables.
 func init() {
+	if _, err := fs.Stat(migrations, "migrations/000070_research_automation.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "research_plans", "research_fires", "research_call_charges", "research_inbox")
+	}
 	if _, err := fs.Stat(migrations, "migrations/000068_exploration_evidence.sql"); err == nil {
 		recoveryTables = append(recoveryTables, "exploration_revisions", "exploration_attempts", "execution_receipts", "exploration_deliveries")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000069_continuous_research.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "research_series", "research_periods", "research_versions", "research_baseline_events", "knowledge_feedback")
 	}
 	if _, err := fs.Stat(migrations, "migrations/000066_domain_mcp_visibility.sql"); err == nil {
 		auxiliaryRecoveryTables = append(auxiliaryRecoveryTables, "retired_project_files")

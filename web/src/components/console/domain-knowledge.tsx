@@ -44,6 +44,55 @@ import { recallReasons } from "@/lib/knowledge-copy";
 import { useLocale } from "@/lib/locale";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
+function KnowledgeFeedbackPanel({ project, version }: { project: string; version: number }) {
+  const zh = useLocale().locale === "zh";
+  const t = (a: string, b: string) => (zh ? a : b);
+  const [rows, setRows] =
+    useState<{ id: number; kind: string; conclusion?: string; reason?: string; correction?: string }[]>();
+  const [correction, setCorrection] = useState("");
+  useEffect(() => {
+    runtimeFetch<typeof rows>(`/api/v1/projects/${project}/knowledge/${version}/feedback`)
+      .then(setRows)
+      .catch(() => setRows([]));
+  }, [project, version]);
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <strong>{t("结论反馈", "Conclusion feedback")}</strong>
+      <p className="text-muted-foreground">
+        {t(
+          "召回不等于被结论引用。过期、冲突和纠正会保留原版本并进入审阅。",
+          "Recall is not a citation. Expiry, conflict and correction keep the original version for review.",
+        )}
+      </p>
+      {(rows ?? []).map((row) => (
+        <p key={row.id}>
+          {row.kind} · {row.conclusion || row.correction || row.reason}
+        </p>
+      ))}
+      <Textarea
+        value={correction}
+        onChange={(e) => setCorrection(e.target.value)}
+        placeholder={t("提交纠正", "Submit a correction")}
+      />
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() =>
+          runtimeMutate(`/api/v1/projects/${project}/knowledge/${version}/feedback`, {
+            kind: "correction",
+            correction,
+            reason: "user correction",
+          }).then(() =>
+            runtimeFetch<typeof rows>(`/api/v1/projects/${project}/knowledge/${version}/feedback`).then(setRows),
+          )
+        }
+      >
+        {t("提交纠正并生成待审候选", "Submit correction for review")}
+      </Button>
+    </div>
+  );
+}
+
 type Props = { project: string; task?: number; finished?: boolean };
 type RecallReason = {
   hints?: string[];
@@ -714,6 +763,7 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
                 {t("更多记录", "More uses")}
               </Button>
             )}
+            <KnowledgeFeedbackPanel project={project} version={item.id} />
           </div>
         )}
       </article>

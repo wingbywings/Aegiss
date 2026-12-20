@@ -670,6 +670,50 @@ export function getExplorationGraph(id: number) {
   return runtimeFetch<ExplorationGraph>(`/api/v1/explorations/${id}/graph`);
 }
 
+export type WorkerHistoryItem = {
+  intent_id: number;
+  revision: number;
+  attempt_id?: number;
+  owner?: string;
+  state: string;
+  summary?: string;
+  detail?: string;
+  blocked_reason?: string;
+  output?: string;
+  last_error?: string;
+  latest?: string;
+  steps: number;
+  current: boolean;
+  started_at?: string | null;
+  finished_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+};
+
+export type WorkerHistoryPage = { items: WorkerHistoryItem[]; has_more: boolean };
+
+export async function getExplorationWorkerHistory(
+  id: number,
+  {
+    before = 0,
+    limit = 50,
+    q = "",
+    scope = "historical",
+  }: { before?: number; limit?: number; q?: string; scope?: "historical" | "current" | "all" } = {},
+): Promise<WorkerHistoryPage> {
+  const params = new URLSearchParams({
+    before: String(before),
+    limit: String(limit),
+    scope,
+  });
+  const trimmed = q.trim();
+  if (trimmed) params.set("q", trimmed);
+  const res = await runtimeFetch<Partial<WorkerHistoryPage>>(
+    `/api/v1/explorations/${id}/worker-history?${params.toString()}`,
+  );
+  return { items: res.items ?? [], has_more: !!res.has_more };
+}
+
 export type TodoStatus = "pending" | "in_progress" | "completed" | (string & {});
 
 export type TodoItem = {

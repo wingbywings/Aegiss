@@ -475,6 +475,7 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 			log.Printf("[live-engine] recovered %d open exploration(s)", recovered)
 		}
 		manager.auditWG.Go(func() { manager.live.RunKnowledgeAudits(manager.liveCtx) })
+		manager.auditWG.Go(func() { manager.live.RunResearchSchedules(manager.liveCtx) })
 	}
 	if manager.maintenance == nil {
 		manager.maintenance = runtimeapi.NewMaintenanceState()

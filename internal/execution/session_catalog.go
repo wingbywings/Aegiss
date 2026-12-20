@@ -45,6 +45,7 @@ func SessionToolAllowed(selection db.SessionTools, role, name string) bool {
 func hostToolNames(tools []actool.CoreTool) map[string]bool {
 	names := map[string]bool{
 		"playwright_cli": true, "Skill": true, "TodoWrite": true, "Compress": true, "domain_library": true, knowledgeToolName: true,
+		"research_context": true, "research_submit": true, "research_status": true, "knowledge_cite": true,
 		websearch.ToolName: true, actool.SearchExtraToolsName: true, actool.ExecuteExtraToolName: true,
 	}
 	for _, t := range tools {

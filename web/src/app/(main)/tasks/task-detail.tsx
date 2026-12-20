@@ -25,6 +25,7 @@ import { DeleteResource } from "@/components/console/delete-resource";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ArtifactLibrary } from "@/components/console/domain-library";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
+import { ResearchTaskPanel } from "@/components/console/research-continue";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
 import { Button } from "@/components/ui/button";
@@ -342,6 +343,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
             ))}
             {task.summary && <p className="whitespace-pre-wrap wrap-anywhere border-t pt-3">{task.summary}</p>}
           </section>
+          <ResearchTaskPanel project={String(task.project_id)} task={id} />
           <section className="space-y-3 rounded-lg border bg-card p-5">
             <h2 className="font-semibold">
               {t("目标与证据", "Goals and evidence")} · {task.met}/{task.goals}

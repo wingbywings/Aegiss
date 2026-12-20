@@ -343,6 +343,11 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 	if previous != "open" && !(previous == "paused" && (status == "open" || status == "cancelled")) || previous == status {
 		return ErrAegissStale
 	}
+	if status == "open" {
+		if err = checkPeriodEdit(ctx, tx, id, 0, true); err != nil {
+			return err
+		}
+	}
 	if status == "achieved" {
 		if expected := ExecutionRevision(ctx); expected != 0 && expected != rev {
 			return ErrAegissStale
@@ -353,6 +358,9 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 		}
 		if !graph.Complete() {
 			return errors.New("not all goals have verified evidence")
+		}
+		if err = scheduledOutcome(ctx, tx, id, true); err != nil {
+			return err
 		}
 		if err = graph.checkAllDeliveries(ctx, tx, id, true); err != nil {
 			return err
@@ -374,6 +382,13 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
         SET status=$2, summary=CASE WHEN $3='' THEN summary ELSE $3 END, updated_at=now()
         WHERE id=$1`, id, status, utf8Clean(summary)); err != nil {
 		return err
+	}
+	if status == "cancelled" {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO public.research_inbox(project_id,fire_id,category,event_key,detail)
+ SELECT project_id,id,'budget','deadline','deadline' FROM public.research_fires
+ WHERE exploration_id=$1 AND deadline_unix<=extract(epoch FROM clock_timestamp()) ON CONFLICT DO NOTHING`, id); err != nil {
+			return err
+		}
 	}
 	if status == "achieved" || status == "failed" || status == "cancelled" {
 		if _, err = extractKnowledge(ctx, tx, 0, id, true); err != nil {
@@ -406,6 +421,9 @@ func (s *AegissStore) RestartExploration(ctx context.Context, id int64) (*Restar
 	}
 	if previous != "cancelled" && previous != "failed" && previous != "achieved" {
 		return nil, ErrAegissStale
+	}
+	if err = checkPeriodEdit(ctx, tx, id, 0, true); err != nil {
+		return nil, err
 	}
 	hasPendingWork := true
 	if previous == "achieved" {
@@ -449,7 +467,8 @@ func (s *AegissStore) ResizeExploration(ctx context.Context, id int64, workers i
 		return errors.New("invalid worker limit")
 	}
 	result, err := s.pool.ExecContext(ctx, `UPDATE public.explorations SET max_workers=$2,updated_at=now()
-        WHERE id=$1 AND status IN ('open','paused')`, id, workers)
+        WHERE id=$1 AND status IN ('open','paused')
+        AND NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=$1 AND (config->'limits'->>'workers')::int<$2)`, id, workers)
 	if err != nil {
 		return err
 	}

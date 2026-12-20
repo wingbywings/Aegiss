@@ -35,6 +35,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/explorations/{id}/workers", a.auth(a.resizeExploration))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals", a.auth(a.addExplorationGoal))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/graph", a.auth(a.getExplorationGraph))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/worker-history", a.auth(a.listWorkerHistory))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/activities", a.auth(a.listExplorationActivities))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/activity-summary", a.auth(a.getExplorationActivitySummary))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/events", a.auth(a.streamExplorationEvents))
@@ -333,6 +334,56 @@ func activityPageLimit(raw string) int {
 		return 200
 	}
 	return n
+}
+
+func (a *aegissAPI) listWorkerHistory(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	if exp == nil {
+		aegissError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	q := r.URL.Query()
+	before := int64(0)
+	if raw := q.Get("before"); raw != "" {
+		before, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || before < 0 {
+			aegissError(w, http.StatusBadRequest, "invalid_cursor")
+			return
+		}
+	}
+	query := q.Get("q")
+	if utf8.RuneCountInString(query) > 200 {
+		aegissError(w, http.StatusBadRequest, "query_too_long")
+		return
+	}
+	scope, ok := db.NormalizeWorkerHistoryScope(q.Get("scope"))
+	if !ok {
+		aegissError(w, http.StatusBadRequest, "invalid_scope")
+		return
+	}
+	items, more, err := a.store.ExplorationGraph(id).WorkerHistory(r.Context(), db.WorkerHistoryFilter{
+		Before: before,
+		Query:  query,
+		Limit:  activityPageLimit(q.Get("limit")),
+		Scope:  scope,
+	})
+	if errors.Is(err, db.ErrInvalidWorkerHistoryScope) {
+		aegissError(w, http.StatusBadRequest, "invalid_scope")
+		return
+	}
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, http.StatusOK, map[string]any{"items": items, "has_more": more})
 }
 
 func (a *aegissAPI) listExplorationActivities(w http.ResponseWriter, r *http.Request) {

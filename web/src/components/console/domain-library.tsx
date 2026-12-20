@@ -19,6 +19,7 @@ import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api"
 
 import { MarkdownFileView } from "./markdown-file-view";
 import { materialError } from "./material-upload";
+import { ResearchContinue } from "./research-continue";
 
 type Props = { project: string; task?: number };
 type Item = {
@@ -438,6 +439,7 @@ function ArtifactList({ project, task }: Props) {
             <a className="underline" href={`${root}/${a.id}`}>
               {t("下载", "Download")}
             </a>
+            {!a.withdrawn_at && <ResearchContinue project={project} artifactId={a.id} explorationId={a.source_task} />}
             {!task && !a.withdrawn_at && (
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => action(a, "withdraw")}>
                 {t("撤回", "Withdraw")}

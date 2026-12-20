@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Bot,
   CircleHelp,
+  History,
   ListTodo,
   ListTree,
   LoaderCircle,
@@ -41,8 +42,10 @@ import {
   type Exploration,
   type ExplorationGraph,
   getExplorationActivityPage,
+  getExplorationWorkerHistory,
   rerunBlockedExplorationIntents,
   stopExplorationMain,
+  type WorkerHistoryItem,
 } from "@/lib/runtime-api";
 import { isBusyAgentState, statusBadgeClass } from "@/lib/task-status";
 import { cn } from "@/lib/utils";
@@ -104,16 +107,34 @@ export function Sessions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [workerFilter, setWorkerFilter] = useState("");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyDebounced, setHistoryDebounced] = useState("");
   const [page, setPage] = useState<{ items: Activity[]; hasMore: boolean; loading: boolean; error: string }>({
     items: [],
     hasMore: false,
     loading: true,
     error: "",
   });
+  const [history, setHistory] = useState<{
+    items: WorkerHistoryItem[];
+    hasMore: boolean;
+    loading: boolean;
+    error: string;
+  }>({
+    items: [],
+    hasMore: false,
+    loading: true,
+    error: "",
+  });
+  const [pinnedHistory, setPinnedHistory] = useState<WorkerHistoryItem>();
   const [retry, setRetry] = useState(0);
   const gen = useRef(0);
+  const historyGen = useRef(0);
   const intents = graph.nodes.filter((n) => n.kind === "intent");
   const active = intents.find((n) => String(n.id) === session);
+  const historical =
+    history.items.find((item) => String(item.intent_id) === session) ??
+    (pinnedHistory && String(pinnedHistory.intent_id) === session ? pinnedHistory : undefined);
   const approvals = pendingApprovalSessions(summary.approvals, graph.approval_states);
   function modelLabel(key: string, owner?: string) {
     const model = summary.models[key]?.model;
@@ -157,7 +178,10 @@ export function Sessions({
   }));
   const grouped = [...fixedSessions, ...workers];
   const selected = grouped.find((row) => row.key === session);
-  const title = selected?.title;
+  const historicalTitle = historical
+    ? `#${historical.intent_id} ${historical.summary || t("历史执行者", "Historical worker")}`
+    : undefined;
+  const title = selected?.title ?? historicalTitle;
   const sessionTodos = summary.todos;
   const knownTodoKeys = new Set<string>();
   const allTodoGroups: TodoGroup[] = [];
@@ -182,6 +206,12 @@ export function Sessions({
     return () => window.clearTimeout(id);
   }, [query]);
 
+  useEffect(() => {
+    const trimmed = historyQuery.trim();
+    const id = window.setTimeout(() => setHistoryDebounced(trimmed), 300);
+    return () => window.clearTimeout(id);
+  }, [historyQuery]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly retriggers the initial page fetch
   useEffect(() => {
     const n = ++gen.current;
@@ -197,6 +227,31 @@ export function Sessions({
       }
     })();
   }, [task.id, session, debounced, retry]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision changes archive the previous worker graph
+  useEffect(() => {
+    const n = ++historyGen.current;
+    setHistory({ items: [], hasMore: false, loading: true, error: "" });
+    void (async () => {
+      try {
+        const res = await getExplorationWorkerHistory(task.id, {
+          q: historyDebounced,
+          limit: 50,
+          scope: "historical",
+        });
+        if (n !== historyGen.current) return;
+        setHistory({ items: res.items, hasMore: res.has_more, loading: false, error: "" });
+      } catch (e) {
+        if (n !== historyGen.current) return;
+        setHistory({
+          items: [],
+          hasMore: false,
+          loading: false,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    })();
+  }, [task.id, task.revision, historyDebounced]);
 
   const shown = mergeActivities(
     page.items,
@@ -238,11 +293,36 @@ export function Sessions({
     emptyLabel = "";
   }
 
+  async function loadOlderHistory() {
+    const last = history.items.at(-1);
+    if (!last || history.loading || !history.hasMore || history.error) return;
+    const n = historyGen.current;
+    setHistory((prev) => ({ ...prev, loading: true, error: "" }));
+    try {
+      const res = await getExplorationWorkerHistory(task.id, {
+        before: last.intent_id,
+        q: historyDebounced,
+        limit: 50,
+        scope: "historical",
+      });
+      if (n !== historyGen.current) return;
+      setHistory((prev) => ({
+        items: [...prev.items, ...res.items],
+        hasMore: res.has_more,
+        loading: false,
+        error: "",
+      }));
+    } catch (e) {
+      if (n !== historyGen.current) return;
+      setHistory((prev) => ({ ...prev, loading: false, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
   function choose(id: string) {
     setQuery("");
     setDebounced("");
     setSide(false);
     setError("");
+    setPinnedHistory(history.items.find((item) => String(item.intent_id) === id));
     select(id);
   }
   async function act(fn: () => Promise<unknown>) {
@@ -274,6 +354,12 @@ export function Sessions({
               {row.state && `[${stateLabel(row.state, locale)}] `}
               {row.title}
               {row.model && ` · ${row.model}`}
+            </option>
+          ))}
+          {history.items.map((item) => (
+            <option value={String(item.intent_id)} key={`history-${item.intent_id}`}>
+              [{stateLabel(item.state, locale)}] #{item.intent_id}{" "}
+              {item.summary || t("历史执行者", "Historical worker")} · {t("修订", "Rev")} {item.revision}
             </option>
           ))}
         </select>
@@ -392,6 +478,76 @@ export function Sessions({
                 </button>
               );
             })}
+          {((task.revision ?? 1) > 1 || history.items.length > 0 || historyQuery || history.error) && (
+            <>
+              <div className="mt-2 flex items-center justify-between border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs">
+                {t("历史执行者", "Historical workers")}
+                {history.items.length > 0 && <span>{history.items.length}</span>}
+              </div>
+              <Input
+                className="h-8 text-xs"
+                placeholder={t("搜索历史结果", "Search past results")}
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+              />
+              {history.error && (
+                <p role="alert" className="px-2 text-destructive text-xs">
+                  {history.error}
+                </p>
+              )}
+              {history.loading && !history.items.length && (
+                <p className="px-2 py-1 text-muted-foreground text-xs">{t("加载中…", "Loading…")}</p>
+              )}
+              {!history.loading && !history.error && !history.items.length && (
+                <p className="px-2 py-1 text-muted-foreground text-xs">
+                  {historyDebounced
+                    ? t("没有匹配的历史执行者", "No matching historical workers")
+                    : t("暂无历史执行者", "No historical workers")}
+                </p>
+              )}
+              {history.items.map((item) => {
+                const key = String(item.intent_id);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={key === session}
+                    className={cn(
+                      "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-accent",
+                      key === session && "bg-accent font-medium",
+                    )}
+                    onClick={() => choose(key)}
+                  >
+                    <History className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="wrap-anywhere line-clamp-2">
+                        #{item.intent_id} {item.summary || t("历史执行者", "Historical worker")}
+                      </span>
+                      <span className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+                        {t("修订", "Rev")} {item.revision} · {taskAgentLabel(locale, item.owner)} ·{" "}
+                        <AgentStatus state={item.state} />
+                      </span>
+                      {(item.output || item.last_error || item.latest) && (
+                        <span className="mt-1 line-clamp-2 text-muted-foreground text-xs">
+                          {item.last_error || item.output || item.latest}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+              {history.hasMore && (
+                <button
+                  type="button"
+                  className="w-full rounded-md px-2 py-1.5 text-left text-muted-foreground text-xs hover:bg-accent"
+                  disabled={history.loading}
+                  onClick={() => void loadOlderHistory()}
+                >
+                  {history.loading ? t("加载中…", "Loading…") : t("加载更多历史执行者", "Load more historical workers")}
+                </button>
+              )}
+            </>
+          )}
         </div>
       </aside>
       <div className="flex h-[68dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-lg border bg-card lg:h-full lg:min-h-0">
@@ -403,7 +559,9 @@ export function Sessions({
               </h2>
               {selected?.model && <p className="wrap-anywhere text-muted-foreground text-xs">{selected.model}</p>}
             </div>
-            {selected?.state && <AgentStatus state={selected.state} />}
+            {(selected?.state || historical?.state) && (
+              <AgentStatus state={selected?.state || historical?.state || ""} />
+            )}
           </div>
           <div className="relative max-sm:flex-1">
             <Search className="absolute top-2 left-2 size-3.5 text-muted-foreground" />
@@ -442,6 +600,22 @@ export function Sessions({
             {task.status === "open" && (
               <IntentControls key={active.id} node={active} explorationId={task.id} onReload={reload} />
             )}
+          </div>
+        )}
+        {historical && (
+          <div className="space-y-2 border-b bg-muted/25 p-3 text-xs">
+            <p className="text-muted-foreground">
+              {t("历史执行结果", "Historical result")} · {t("修订", "Rev")} {historical.revision}
+              {historical.steps > 0 ? ` · ${historical.steps} ${t("步", "steps")}` : ""}
+            </p>
+            <p className="wrap-anywhere max-h-24 overflow-auto whitespace-pre-wrap">
+              {historical.detail || historical.summary}
+            </p>
+            {historical.output && (
+              <p className="wrap-anywhere max-h-32 overflow-auto whitespace-pre-wrap">{historical.output}</p>
+            )}
+            {historical.last_error && <p className="text-destructive">{historical.last_error}</p>}
+            {historical.blocked_reason && <p className="text-destructive">{historical.blocked_reason}</p>}
           </div>
         )}
         <div ref={ref} onScroll={onScroll} className="wrap-anywhere min-h-0 flex-1 overflow-auto p-3">
@@ -525,7 +699,7 @@ export function Sessions({
             key={session}
             mode="exploration"
             targetId={task.id}
-            intentId={active?.id}
+            intentId={active?.id ?? historical?.intent_id}
             role={session}
           />
           <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">

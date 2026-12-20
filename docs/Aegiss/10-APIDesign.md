@@ -87,9 +87,66 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 | --- | --- |
 | `GET /explorations/{id}/graph` | `goal_checks` 按目标 ID 给出当前证明状态，`deliveries` 列出已结算快照。MCP 的 `get_task_graph` 也提供这两项。最终结算会再次校验文件和来源。 |
 | `GET /explorations/{id}/revisions` | 只读历史修订，含旧节点与证明边。每页最多 10 版，用 `before` 传上页末尾的修订号。 |
+| `GET /explorations/{id}/worker-history` | 列出执行者及结果。默认 `scope=historical` 只返回旧修订；`current` 为当前修订，`all` 为全部。支持 `q` 搜索意图摘要、输出、错误、状态和编号，`before` 取上一页最后一项 `intent_id`，每页最多 200 条。修订后当前图不再包含旧执行者，仍可用本接口和 `activities?session=<intent>` 查看其轨迹。 |
 | `GET /explorations/{id}/attempts` 和 `GET /explorations/{id}/receipts` | 按 ID 倒序，每页最多 100 条，`before` 取上页最后一项 ID。状态为 `pending`、`failed` 或 `unknown` 的回执不可用于验收。 |
 | `POST /explorations/{id}/goals/{goal}/decision` | 提交 `{"version":3,"approve":true}` 或将 `approve` 设为 `false` 退回。证明已过期或确认时文件已变更返回 409。 |
 | `GET /explorations/{id}/deliveries/{goal}/{fact}` | 下载通过摘要校验的结算快照。工作区的后续编辑不影响该文件。 |
+
+### 每周研究计划
+
+以下路径以 `/api/v1/projects/{project}` 为前缀，使用控制台登录会话。计划绑定同领域已确认版本。创建后需用户确认启用。试跑会实际启动新任务并消耗预算。
+
+| 方法 | 相对路径 | 行为 |
+| --- | --- | --- |
+| GET | `/research-plans?before={notice_id}` | 返回 `plans`、最近 100 条 `fires`、最多 100 条 `inbox` 和领域 `unread`。可省略游标，翻页时使用当前页最小消息 ID |
+| POST | `/research-plans` | 创建停用草稿。编辑停用计划时同时提供 `id` 和 `revision`。返回配置、修订和未来三次执行时间 |
+| POST | `/research-plans/{plan}/enable` 或 `/pause` | 请求体为 `{"revision":1}`，成功返回新修订。暂停会跳过尚未启动的等待时隙 |
+| POST | `/research-plans/{plan}/trial` | 提供当前 `revision` 和必填的 `Idempotency-Key`。同计划重放相同键返回原记录，繁忙时记为跳过。试跑不改变下次执行时间 |
+| POST | `/research-inbox/{notice}/read` | 将本领域消息标记为已读，可重复调用。该操作不授予工具权限 |
+
+创建每周一上海时间上午九点执行的草稿时，将示例中的 `series_id` 换为实际研究编号。
+
+```json
+{
+  "series_id": 1,
+  "config": {
+    "template": "competitor_tracking_v1",
+    "instructions": "重新核查产品价格与功能",
+    "baseline": "latest",
+    "approval": "manual",
+    "schedule": {
+      "timezone": "Asia/Shanghai", "at": "09:00",
+      "weekdays": [1], "window_minutes": 60, "misfire": "latest"
+    },
+    "limits": {
+      "calls": 80, "tokens": 500000, "micros": 0,
+      "workers": 2, "concurrent": 1, "minutes": 60
+    }
+  }
+}
+```
+
+`weekdays` 仅接受一个 1 至 7 的整数，周一为 1。`misfire` 使用 `latest` 补最近一期或 `skip` 跳过过期窗口。`baseline` 选 `fixed` 时须同时指定 `version`。`approval` 选 `review` 时增加独立复核。两种策略都需要人工验收和确认基线。`micros` 为模型价格使用的微单位，0 表示不设金额上限。每次调用按序列化请求字节数加 512 估算输入，按请求输出上限预留输出，未指定时取 4096。实际用量以供应商回报为准。未返回完整用量时保留预留量，费用显示未知。
+
+### 连续研究与知识反馈
+
+连续研究沿用领域鉴权。创建和继续请求可带 `Idempotency-Key`。同一键重复提交返回原期次和任务。正式基线确认需要已验收版本、已达成任务和完整必需证据。冲突返回 409 及当前基线。模型工具只能提交和读取，不能确认基线。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET/POST P/research` | 列出研究，或创建第一期并启动独立 ReAct 任务。创建需提交标题、产品和指标稳定 ID。 |
+| `GET P/research/{series}` | 返回研究、期次时间线和成果版本。 |
+| `POST P/research/continue-preview` 与 `POST P/research/continue` | 预览或创建下一期。可指定成果版本、任务或成果库版本，并补充本期要求、新增或移除对象。来源撤回返回 409。 |
+| `GET /explorations/{id}/research` | 读取该任务所属期次、冻结来源和最新成果。 |
+| `POST /explorations/{id}/research/submit` | 提交 `competitor_tracking_v1` JSON。服务端核验结构、回执归属、修订和尝试。 |
+| `POST P/research/versions/{version}/accept` | 在任务达成且校验通过后验收不可变快照。 |
+| `POST P/research/{series}/baseline` 与 `POST P/research/{series}/reject` | 确认正式基线，或拒绝/要求返工并保留原基线。确认需携带预期旧基线。 |
+| `GET P/research/diff?from=&to=` | 按稳定 ID 返回确定性差异、检查记录和回执编号。 |
+| `GET P/research/versions/{version}/data` 与 `…/report` | 下载机器可读 JSON 或 Markdown 报告。 |
+| `GET/POST P/knowledge/{version}/feedback` | 读取反馈，或提交过期、冲突和纠正。纠正会生成待审候选，不覆盖原版本。 |
+| `GET /explorations/{id}/knowledge-citations` | 反查该任务结论实际引用的知识版本。 |
+
+Agent 在连续研究任务中使用 `research_context`、`research_submit`、`research_status` 和 `knowledge_cite`。召回记录由知识使用写入，不等于结论引用。
 
 ### 领域资料与正文检索
 
