@@ -14,19 +14,16 @@ import (
 )
 
 type mainControlArgs struct {
-	Goal        *string  `json:"goal"`
-	Description *string  `json:"description"`
-	Summary     string   `json:"summary"`
-	MaxWorkers  int      `json:"max_workers"`
-	IntentID    int64    `json:"intent_id"`
-	Action      string   `json:"action"`
-	Message     string   `json:"message"`
-	Goals       []string `json:"goals"`
-	Hints       []string `json:"hints"`
-	Constraints []struct {
-		Mode string `json:"mode"`
-		Rule string `json:"rule"`
-	} `json:"constraints"`
+	Goal        *string             `json:"goal"`
+	Description *string             `json:"description"`
+	Summary     string              `json:"summary"`
+	MaxWorkers  int                 `json:"max_workers"`
+	IntentID    int64               `json:"intent_id"`
+	Action      string              `json:"action"`
+	Message     string              `json:"message"`
+	Goals       []string            `json:"goals"`
+	Hints       []string            `json:"hints"`
+	Constraints []db.ConstraintEdit `json:"constraints"`
 }
 
 // mainControlTools lets the task Main session manage this exploration.
@@ -93,7 +90,7 @@ func (a *aegissAPI) mainControlTools(expID int64) []actool.CoreTool {
 		"action":    map[string]any{"type": "string", "enum": []string{"pause", "resume", "retry", "steer"}},
 		"message":   str,
 	}, "intent_id", "action")
-	add("revise_and_restart", "Revise this task and hand it back to the Planner. Restarts achieved, failed, or cancelled tasks first, then updates details, adds goals/hints/constraints, resumes if paused, and wakes the Planner.", false, map[string]any{
+	add("revise_and_restart", "Revise this task and hand it back to the Planner. Applies all edits atomically before waking the Planner. Replacing the goal, description or constraints starts a new revision and requires fresh evidence.", false, map[string]any{
 		"goal":        str,
 		"description": str,
 		"goals":       map[string]any{"type": "array", "items": str, "maxItems": 16},
@@ -134,12 +131,12 @@ func (a *aegissAPI) runMainControlTool(ctx context.Context, expID int64, name st
 		if in.Description != nil && *in.Description != "" && !boundedText(*in.Description, 24000) {
 			return nil, errors.New("invalid description")
 		}
-		updated, err := a.store.UpdateExplorationDetails(ctx, expID, in.Goal, in.Description)
+		res, err := a.store.ReviseExploration(ctx, expID, db.ExplorationEdit{Expected: exp.Revision, Goal: in.Goal, Description: in.Description})
 		if err != nil {
 			return nil, err
 		}
-		a.wakeMainPlanner(expID, "MainAgent updated task details")
-		return a.mainTaskStatus(updated), nil
+		a.applyExplorationEdit(res)
+		return a.mainTaskStatus(res.Task), nil
 	case "pause_task":
 		if exp.Status != "open" {
 			return nil, errors.New("open task required")
@@ -179,7 +176,7 @@ func (a *aegissAPI) runMainControlTool(ctx context.Context, expID int64, name st
 
 func (a *aegissAPI) mainTaskStatus(exp *db.Exploration) map[string]any {
 	out := map[string]any{
-		"task_id": exp.ID, "status": exp.Status, "goal": exp.Goal, "description": exp.Description,
+		"revision": exp.Revision, "task_id": exp.ID, "status": exp.Status, "goal": exp.Goal, "description": exp.Description,
 		"max_workers": exp.MaxWorkers, "goals": exp.Goals, "met": exp.Met, "running": exp.Running, "blocked": exp.Blocked,
 	}
 	if a.live != nil {
@@ -256,91 +253,53 @@ func (a *aegissAPI) mainReviseAndRestart(ctx context.Context, exp *db.Exploratio
 		}
 	}
 
-	restarted := false
-	var reopen *db.RestartResult
-	switch exp.Status {
-	case "achieved", "failed", "cancelled":
-		if a.live == nil {
-			return nil, errors.New("engine unavailable")
-		}
-		res, err := a.live.reopenWithoutStart(ctx, exp.ID)
-		if err != nil {
-			return nil, err
-		}
-		reopen = res
-		exp = res.Exploration
-		restarted = true
-	case "open", "paused":
-	default:
-		return nil, fmt.Errorf("task is %s", exp.Status)
+	res, err := a.store.ReviseExploration(ctx, exp.ID, db.ExplorationEdit{Expected: exp.Revision, Restart: true, Goal: in.Goal, Description: in.Description, Workers: in.MaxWorkers, Goals: in.Goals, Hints: in.Hints, Constraints: in.Constraints})
+	if err != nil {
+		return nil, err
 	}
-
-	if in.Goal != nil || in.Description != nil {
-		updated, err := a.store.UpdateExplorationDetails(ctx, exp.ID, in.Goal, in.Description)
-		if err != nil {
-			return nil, err
-		}
-		exp = updated
-	}
-	if in.MaxWorkers > 0 {
-		if err := a.live.ResizeWorkers(ctx, exp.ID, in.MaxWorkers); err != nil {
-			return nil, err
-		}
-	}
-
-	graph := a.store.ExplorationGraph(exp.ID)
-	goalIDs := make([]int64, 0, len(in.Goals))
-	for _, summary := range in.Goals {
-		id, err := graph.AddNode(ctx, db.NodeKindGoal, map[string]any{"summary": strings.TrimSpace(summary)}, 0, db.StateGoalOpen, "mainagent")
-		if err != nil {
-			return nil, err
-		}
-		goalIDs = append(goalIDs, id)
-	}
-	hintIDs := make([]int64, 0, len(in.Hints))
-	for _, summary := range in.Hints {
-		id, err := graph.AddNode(ctx, db.NodeKindHint, map[string]any{"summary": strings.TrimSpace(summary)}, 0, "active", "mainagent")
-		if err != nil {
-			return nil, err
-		}
-		hintIDs = append(hintIDs, id)
-	}
-	constraintIDs := make([]int64, 0, len(in.Constraints))
-	for _, c := range in.Constraints {
-		id, err := graph.AddConstraint(ctx, c.Mode, strings.TrimSpace(c.Rule))
-		if err != nil {
-			return nil, err
-		}
-		constraintIDs = append(constraintIDs, id)
-	}
-
-	if updated, err := a.store.GetExploration(ctx, exp.ID); err != nil || updated == nil {
-		return nil, fmt.Errorf("revision accepted, refresh task #%d to verify status", exp.ID)
-	} else {
-		exp = updated
-	}
-	if restarted {
-		reopen.Exploration = exp
-		if a.beforeRuntimeStart != nil {
-			a.beforeRuntimeStart()
-		}
-		a.live.startRestarted(a.appCtx, reopen, true)
-	} else if exp.Status == "paused" {
-		if err := a.live.Resume(exp.ID); err != nil {
-			return nil, err
-		}
-		a.live.Start(a.appCtx, exp)
-	}
-	a.wakeMainPlanner(exp.ID, "MainAgent revised task")
-	updated, err := a.store.GetExploration(ctx, exp.ID)
-	if err != nil || updated == nil {
-		return nil, fmt.Errorf("revision accepted, refresh task #%d to verify status", exp.ID)
-	}
-	out := a.mainTaskStatus(updated)
-	out["restarted"] = restarted
-	out["goal_ids"] = goalIDs
-	out["hint_ids"] = hintIDs
-	out["constraint_ids"] = constraintIDs
+	a.applyExplorationEdit(res)
+	out := a.mainTaskStatus(res.Task)
+	out["restarted"] = exp.Status != "open" && exp.Status != "paused"
+	out["goal_ids"] = res.Goals
+	out["hint_ids"] = res.Hints
+	out["constraint_ids"] = res.Constraints
 	out["planner"] = "awakened"
 	return out, nil
+}
+
+func (a *aegissAPI) applyExplorationEdit(result db.EditResult) {
+	e := result.Task
+	if a.live == nil {
+		return
+	}
+	if result.Replaced || result.PreviousStatus != e.Status {
+		_ = a.live.waitCancelledRuntime(context.Background(), e.ID, true)
+		if e.Status == "open" {
+			if a.beforeRuntimeStart != nil {
+				a.beforeRuntimeStart()
+			}
+			if result.PreviousStatus == "achieved" && !result.Replaced {
+				a.live.startRestarted(a.appCtx, &db.RestartResult{PreviousStatus: "achieved", Exploration: e}, true)
+			} else {
+				a.live.Start(a.appCtx, e)
+			}
+		}
+	} else {
+		a.live.mu.Lock()
+		rt := a.live.runtimes[e.ID]
+		a.live.mu.Unlock()
+		if rt != nil {
+			rt.slotsMu.Lock()
+			rt.workerLimit = e.MaxWorkers
+			rt.slotsMu.Unlock()
+			a.live.wakeWorkers(rt)
+		}
+	}
+	if e.Status == "open" {
+		a.live.Wake(e.ID, agentrt.TriggerEvent{Kind: "hint", Detail: "Task updated. Check the current requirements."})
+	}
+	if a.broadcaster != nil {
+		a.broadcaster.PublishStatus(expStreamKey(e.ID), StreamStatus{Status: e.Status})
+		a.broadcaster.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: e.ID, Status: e.Status})
+	}
 }

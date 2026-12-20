@@ -36,7 +36,7 @@ func (g *EvidenceGraph) reportReads(ctx context.Context, tx *sql.Tx, task int64)
 	// preview or a different worker's access cannot validate an earlier claim.
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT f.id,a.detail FROM public.task_activities a
  JOIN public.exploration_edges e ON e.exploration_id=a.exploration_id AND e.src_id=a.intent_id AND e.rel='yields'
- JOIN public.exploration_nodes f ON f.exploration_id=e.exploration_id AND f.id=e.dst_id AND f.created_at>=a.created_at
+ JOIN public.exploration_nodes f ON f.exploration_id=e.exploration_id AND f.id=e.dst_id AND f.attempt_id=a.attempt_id AND f.created_at>=a.created_at
  WHERE a.exploration_id=$1 AND a.kind='report_read' AND a.worker='system' AND NOT a.is_error`, task)
 	if err != nil {
 		return nil, err
@@ -206,6 +206,9 @@ func (es *ExplorationStore) ReportsCurrent(ctx context.Context) (bool, error) {
 	g, err := evidenceTx(ctx, tx, es.expID)
 	if err != nil {
 		return false, err
+	}
+	if !g.Complete() || g.checkAllDeliveries(ctx, tx, es.expID, false) != nil {
+		return false, nil
 	}
 	_, err = g.checkReports(ctx, tx, es.expID, 0, nil)
 	return err == nil, nil

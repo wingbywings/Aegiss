@@ -64,7 +64,7 @@ func TestExplorationSettlementAndControls(t *testing.T) {
 	if claimed == nil || claimed.ID != id {
 		t.Fatal("did not resume")
 	}
-	must(es.SetIntentState(ctx, id, []string{"running"}, "exhausted", "max_turns"))
+	must(es.SetIntentState(WithExecution(ctx, claimed.Revision, claimed.AttemptID), id, []string{"running"}, "exhausted", "max_turns"))
 	n, err := es.GetNode(ctx, id)
 	must(err)
 	if n.BlockedReason != "max_turns" {
@@ -116,7 +116,7 @@ func TestReviewRequiresSeparateCompletedIntent(t *testing.T) {
 	exp, err := s.CreateExploration(ctx, p.ID, nil, "", "Review delivery", 1, 0)
 	must(err)
 	es := s.ExplorationGraph(exp.ID)
-	goal, err := es.AddNode(ctx, "goal", map[string]any{"summary": "check patch"}, 0, "open", "planner")
+	goal, err := es.AddNode(ctx, "goal", map[string]any{"summary": "check patch", "acceptance": Acceptance{Review: true}}, 0, "open", "planner")
 	must(err)
 	dispatch := func(payload map[string]any) int64 {
 		t.Helper()
@@ -127,6 +127,7 @@ func TestReviewRequiresSeparateCompletedIntent(t *testing.T) {
 		if n == nil || n.ID != id {
 			t.Fatal("missing intent")
 		}
+		ctx = WithExecution(ctx, n.Revision, n.AttemptID)
 		return id
 	}
 	original := dispatch(map[string]any{"summary": "implement"})
@@ -141,6 +142,9 @@ func TestReviewRequiresSeparateCompletedIntent(t *testing.T) {
 		t.Fatal("unfinished worker")
 	}
 	must(es.SetIntentState(ctx, original, []string{"running"}, "done", "ok"))
+	if prove(first) == nil {
+		t.Fatal("mandatory review never dispatched")
+	}
 	for _, outcome := range []string{"failed", "blocked", "passed"} {
 		spec := map[string]any{"summary": "verify", "review_goal_id": goal, "review_of": first}
 		check := dispatch(spec)
@@ -187,12 +191,14 @@ func TestRestartTerminatedExploration(t *testing.T) {
 	}
 
 	expiredDeadline := time.Now().Add(-time.Minute).Unix()
-	cancelledExp, err := s.CreateExploration(ctx, p.ID, nil, "", "cancelled goal", 2, expiredDeadline)
+	cancelledExp, err := s.CreateExploration(ctx, p.ID, nil, "", "cancelled goal", 2, 0)
 	must(err)
 	es := s.ExplorationGraph(cancelledExp.ID)
 	goalID, err := es.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "done goal"}, 0, StateGoalOpen, "planner")
 	must(err)
 	must(es.UpdateGoalState(ctx, goalID, StateGoalMet, "verified earlier"))
+	_, err = s.pool.ExecContext(ctx, "UPDATE public.explorations SET deadline_unix=$1 WHERE id=$2", expiredDeadline, cancelledExp.ID)
+	must(err)
 
 	if _, err := s.RestartExploration(ctx, cancelledExp.ID); !errors.Is(err, ErrAegissStale) {
 		t.Fatalf("open restart got %v, want ErrAegissStale", err)
@@ -242,6 +248,7 @@ func TestRestartTerminatedExploration(t *testing.T) {
 	if claimed == nil || claimed.ID != w {
 		t.Fatal("missing claimed intent")
 	}
+	ctx = WithExecution(ctx, claimed.Revision, claimed.AttemptID)
 	f, err := achievedGraph.RecordWorkerFact(ctx, w, "work#1", map[string]any{"summary": "done", "confidence": "observed", "evidence": "ok.txt"})
 	must(err)
 	must(achievedGraph.SetIntentState(ctx, w, []string{StateIntentRunning}, StateIntentDone, "ok"))
@@ -265,6 +272,7 @@ func TestRestartTerminatedExploration(t *testing.T) {
 	if claimedExtra == nil || claimedExtra.ID != wExtra {
 		t.Fatal("missing follow-up claimed intent")
 	}
+	ctx = WithExecution(ctx, claimedExtra.Revision, claimedExtra.AttemptID)
 	fExtra, err := achievedGraph.RecordWorkerFact(ctx, wExtra, "work#1", map[string]any{"summary": "extra done", "confidence": "observed", "evidence": "extra.txt"})
 	must(err)
 	must(achievedGraph.SetIntentState(ctx, wExtra, []string{StateIntentRunning}, StateIntentDone, "ok"))
@@ -295,8 +303,11 @@ func TestRestartTerminatedExploration(t *testing.T) {
 	if goal != nextGoal || desc != nextDesc {
 		t.Fatalf("root details = %q %q", goal, desc)
 	}
-	must(s.SetExplorationStatus(ctx, achievedExp.ID, "achieved", "closed"))
+	if s.SetExplorationStatus(ctx, achievedExp.ID, "achieved", "closed") == nil {
+		t.Fatal("stale evidence accepted")
+	}
+	must(s.SetExplorationStatus(ctx, achievedExp.ID, "cancelled", "closed"))
 	if _, err := s.UpdateExplorationDetails(ctx, achievedExp.ID, &nextGoal, nil); !errors.Is(err, ErrAegissStale) {
-		t.Fatalf("achieved update = %v", err)
+		t.Fatalf("closed update = %v", err)
 	}
 }

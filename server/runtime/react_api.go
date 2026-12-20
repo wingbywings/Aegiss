@@ -21,6 +21,11 @@ import (
 )
 
 func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/explorations/{id}/attempts", a.auth(a.listAttempts))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/receipts", a.auth(a.listReceipts))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/revisions", a.auth(a.listRevisions))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/deliveries/{goal}/{fact}", a.auth(a.downloadDelivery))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/goals/{goal}/decision", a.auth(a.decideGoal))
 	mux.HandleFunc("GET /api/v1/explorations", a.auth(a.listExplorations))
 	mux.HandleFunc("POST /api/v1/explorations", a.auth(a.withWorkspace(a.createExploration)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/files/upload", a.auth(a.withWorkspace(a.uploadTaskFiles)))
@@ -71,6 +76,7 @@ func (a *aegissAPI) listExplorations(w http.ResponseWriter, r *http.Request) {
 }
 
 type explorationRequest struct {
+	Acceptance   db.Acceptance `json:"acceptance,omitempty"`
 	upload       *taskUpload
 	ProjectID    int64  `json:"project_id"`
 	TaskID       *int64 `json:"task_id"`
@@ -134,7 +140,10 @@ func (a *aegissAPI) launchExploration(ctx context.Context, req explorationReques
 	if req.upload != nil {
 		batch = &req.upload.TaskFileBatch
 	}
-	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, batch, agentrt.NormalizeLocale(req.OutputLocale))
+	if err := validateAcceptance(req.Acceptance); err != nil {
+		return nil, err
+	}
+	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, batch, agentrt.NormalizeLocale(req.OutputLocale), req.Acceptance)
 	if req.upload != nil {
 		req.upload.finish(err == nil)
 	}
@@ -176,6 +185,7 @@ func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Revision    int64   `json:"revision"`
 		Goal        *string `json:"goal"`
 		Description *string `json:"description"`
 	}
@@ -194,7 +204,16 @@ func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, http.StatusUnprocessableEntity, "invalid_description")
 		return
 	}
-	exp, err := a.store.UpdateExplorationDetails(r.Context(), id, req.Goal, req.Description)
+	if req.Revision < 1 {
+		aegissError(w, 422, "revision_required")
+		return
+	}
+	edit, err := a.store.ReviseExploration(r.Context(), id, db.ExplorationEdit{Goal: req.Goal, Description: req.Description, Expected: req.Revision})
+	if errors.Is(err, db.ErrAegissStale) {
+		current, _ := a.store.GetExploration(r.Context(), id)
+		aegissJSON(w, 409, map[string]any{"error": "stale_revision", "current": current})
+		return
+	}
 	if errors.Is(err, db.ErrExplorationNotFound) {
 		aegissError(w, http.StatusNotFound, "not_found")
 		return
@@ -203,13 +222,8 @@ func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
 		aegissStoreError(w, err)
 		return
 	}
-	if a.live != nil {
-		a.live.Wake(id, agentrt.TriggerEvent{Kind: "hint", Detail: "Operator updated task details"})
-	}
-	if a.broadcaster != nil {
-		a.broadcaster.PublishStatus(expStreamKey(id), StreamStatus{Status: exp.Status})
-	}
-	aegissJSON(w, http.StatusOK, exp)
+	a.applyExplorationEdit(edit)
+	aegissJSON(w, http.StatusOK, edit.Task)
 }
 
 func (a *aegissAPI) resizeExploration(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +254,8 @@ func (a *aegissAPI) addExplorationGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Summary string `json:"summary"`
+		Acceptance db.Acceptance `json:"acceptance"`
+		Summary    string        `json:"summary"`
 	}
 	if !aegissDecode(w, r, &req) {
 		return
@@ -250,7 +265,15 @@ func (a *aegissAPI) addExplorationGoal(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, 422, "invalid_goal")
 		return
 	}
-	node, err := a.store.ExplorationGraph(id).AddNode(r.Context(), db.NodeKindGoal, map[string]any{"summary": goal}, 0, db.StateGoalOpen, "user")
+	payload := map[string]any{"summary": goal}
+	if req.Acceptance != (db.Acceptance{}) {
+		if err := validateAcceptance(req.Acceptance); err != nil {
+			aegissError(w, 422, "invalid_acceptance")
+			return
+		}
+		payload["acceptance"] = req.Acceptance
+	}
+	node, err := a.store.ExplorationGraph(id).AddNode(r.Context(), db.NodeKindGoal, payload, 0, db.StateGoalOpen, "user")
 	if err != nil {
 		aegissError(w, 409, "active_exploration_required")
 		return
@@ -286,7 +309,14 @@ func (a *aegissAPI) getExplorationGraph(w http.ResponseWriter, r *http.Request) 
 		aegissStoreError(w, err)
 		return
 	}
+	deliveries, err := ts.DeliveryList(r.Context())
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
 	aegissJSON(w, http.StatusOK, map[string]any{
+		"deliveries":      deliveries,
+		"goal_checks":     db.IndexEvidence(nodes, edges).GoalChecks(),
 		"nodes":           nodes,
 		"edges":           edges,
 		"constraints":     constraints,

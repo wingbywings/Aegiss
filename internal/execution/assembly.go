@@ -305,6 +305,20 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		base = append(base, &boundSkillTool{CoreTool: reg.Tool(), cfg: cfg, granted: granted})
 	}
 
+	if cfg.AgentRole == "worker" && cfg.Store != nil && cfg.IntentID > 0 && db.ExecutionAttempt(ctx) > 0 {
+		graph := cfg.Store.ExplorationGraph(cfg.TaskID)
+		for i, t := range base {
+			_, mcp := t.(*boundMCPTool)
+			switch t.Name() {
+			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", "playwright_cli":
+			default:
+				if !mcp {
+					continue
+				}
+			}
+			base[i] = receiptTool{t, graph, cfg.IntentID}
+		}
+	}
 	var finalTools []actool.CoreTool
 	if len(deferredNames) > 0 {
 		toolReg := actool.NewRegistry(base...)

@@ -250,18 +250,31 @@ func (le *LiveEngine) RecoverOpen(ctx context.Context) int {
 	if le == nil || le.store == nil {
 		return 0
 	}
-	exps, err := le.store.ListExplorations(ctx, 0)
-	if err != nil {
-		log.Printf("[live-engine] recover scan failed: %v", err)
-		return 0
-	}
-	count := 0
-	for _, exp := range exps {
-		if exp != nil && exp.Status == "open" {
-			le.Start(ctx, exp)
-			count++
+	var after int64
+	// Limit the initial burst of decomposition, planning and worker claims.
+	recovery := make(chan struct{}, 4)
+	count, scanned := 0, 0
+	for ctx.Err() == nil {
+		page, err := le.store.OpenExplorationsAfter(ctx, after)
+		if err != nil {
+			log.Printf("[live-engine] recovery cursor=%d: %v", after, err)
+			break
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, exp := range page {
+			if ctx.Err() != nil {
+				return count
+			}
+			scanned++
+			if le.startRuntime(ctx, exp, startOptions{recovery: recovery, trigger: agentrt.TriggerEvent{Kind: "start", Detail: "Task recovered"}, wakeNow: true}) {
+				count++
+			}
+			after = exp.ID
 		}
 	}
+	log.Printf("[live-engine] recovery scanned=%d started=%d deferred_or_active=%d", scanned, count, scanned-count)
 	return count
 }
 
@@ -546,6 +559,7 @@ func (le *LiveEngine) wrapSideCtx(ctx context.Context) context.Context {
 }
 
 type startOptions struct {
+	recovery         chan struct{}
 	trigger          agentrt.TriggerEvent
 	holdAutoComplete bool
 	wakeNow          bool
@@ -559,9 +573,9 @@ func (le *LiveEngine) Start(rootCtx context.Context, exp *db.Exploration) {
 	})
 }
 
-func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration, opts startOptions) {
+func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration, opts startOptions) bool {
 	if le == nil || exp == nil || le.store == nil {
-		return
+		return false
 	}
 	if rootCtx == nil {
 		rootCtx = context.Background()
@@ -569,7 +583,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 	le.mu.Lock()
 	if _, exists := le.runtimes[exp.ID]; exists {
 		le.mu.Unlock()
-		return
+		return false
 	}
 	ctx, cancel := context.WithCancel(rootCtx)
 	rt := &expRuntime{
@@ -594,13 +608,36 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 	le.mu.Unlock()
 
 	ts := le.store.ExplorationGraph(exp.ID)
-	_, _ = ts.ResetRunningIntents(ctx)
+	_, resetErr := ts.ResetRunningIntents(ctx)
+	current, readErr := le.store.GetExploration(ctx, exp.ID)
+	if resetErr != nil || readErr != nil || current == nil || current.Status != "open" {
+		log.Printf("[live-engine] task %d startup deferred: reset=%v read=%v", exp.ID, resetErr, readErr)
+		cancel()
+		le.mu.Lock()
+		delete(le.runtimes, exp.ID)
+		le.mu.Unlock()
+		close(rt.done)
+		return false
+	}
+	exp = current
 
-	// Start planner loop
+	// Workers wait for admission too. Normal starts have no admission delay.
+	admitted := make(chan struct{})
 	rt.wg.Add(1)
 	go func() {
 		defer rt.wg.Done()
-		le.runPlannerLoop(rt, exp.ID)
+		release := func() {}
+		if opts.recovery != nil {
+			select {
+			case opts.recovery <- struct{}{}:
+				release = sync.OnceFunc(func() { <-opts.recovery })
+				defer release()
+			case <-rt.ctx.Done():
+				return
+			}
+		}
+		close(admitted)
+		le.runPlannerLoop(rt, exp.ID, release)
 	}()
 
 	// Park unused slots without polling. Shrinking the pool only affects
@@ -610,7 +647,11 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		rt.wg.Add(1)
 		go func() {
 			defer rt.wg.Done()
-			le.runWorkerSlot(rt, exp, slot)
+			select {
+			case <-admitted:
+				le.runWorkerSlot(rt, exp, slot)
+			case <-rt.ctx.Done():
+			}
 			drained <- struct{}{}
 		}()
 	}
@@ -684,6 +725,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 	if opts.wakeNow {
 		le.Wake(exp.ID, opts.trigger)
 	}
+	return true
 }
 
 func (rt *expRuntime) renewExec() {
@@ -1123,11 +1165,14 @@ func isHeartbeatOnly(batch []agentrt.TriggerEvent) bool {
 	return true
 }
 
-func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
+func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()) {
 	decomposed := false
 	todos := actool.NewTodoStore()
 	plannerMaxTurns, plannerMaxDur := plannerRunLimits()
-	for {
+	for first := true; ; first = false {
+		if !first {
+			release()
+		}
 		le.setPlannerPhase(rt, expID, "waiting")
 		batch := waitPlannerBatch(rt.ctx, rt.wakeCh, plannerHeartbeat)
 		if len(batch) == 0 {
@@ -1208,6 +1253,7 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
 			llmrec.Attribution{ProjectID: exp.ProjectID, Worker: "planner"},
 		)
 
+		execCtx = db.WithExecution(execCtx, exp.Revision, 0)
 		if !decomposed && !isFinal {
 			ts := le.store.ExplorationGraph(expID)
 			nodes, _ := ts.ListNodes(execCtx)
@@ -1299,7 +1345,7 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
 		}
 		if goalMet {
 			engine := le.engine.Load()
-			if err := le.store.SetExplorationStatus(execution.WithTaskReports(execCtx, engine.DataDir, engine.Sandbox), expID, "achieved", summary); err != nil {
+			if err := le.store.SetExplorationStatus(execution.WithTaskReports(db.WithExecution(execCtx, exp.Revision, 0), engine.DataDir, engine.Sandbox), expID, "achieved", summary); err != nil {
 				log.Printf("[live-engine] planner exp=%d completion: %v", expID, err)
 				continue
 			}
@@ -1333,7 +1379,7 @@ func (le *LiveEngine) runWorkerSlot(rt *expRuntime, exp *db.Exploration, slot in
 		rt.execMu.Unlock()
 		var intent *db.ExplorationNode
 		if enabled && !paused {
-			intent, _ = ts.ClaimNextIntent(rt.ctx, name)
+			intent, _ = ts.ClaimNextIntent(db.WithExecution(rt.ctx, exp.Revision, 0), name)
 		}
 		rt.slotsMu.RUnlock()
 		if intent != nil {
@@ -1396,6 +1442,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 					IntentID:      intent.ID,
 					Worker:        workerName,
 					EmitActivity: func(act db.Activity) {
+						act.AttemptID = intent.AttemptID
 						le.emitExpActivity(context.Background(), exp.ID, act)
 					},
 				},
@@ -1424,6 +1471,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		})
 
 		summary, _, reason, runErr := worker.Execute(wCtx, exp, intent, workerName, func(a db.Activity) {
+			a.AttemptID = intent.AttemptID
 			le.emitExpActivity(context.Background(), exp.ID, a)
 		})
 		if work.Err() != nil {
@@ -1441,7 +1489,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		_, _, detail, _ = agentrt.AbortReason(work)
 		event = "cancelled"
 	}
-	if err := ts.SetIntentState(context.Background(), intent.ID, []string{db.StateIntentRunning}, state, detail); err != nil {
+	if err := ts.SetIntentState(db.WithExecution(context.Background(), intent.Revision, intent.AttemptID), intent.ID, []string{db.StateIntentRunning}, state, detail); err != nil {
 		log.Printf("[live-engine] exp=%d intent=%d settle: %v", exp.ID, intent.ID, err)
 		return
 	}

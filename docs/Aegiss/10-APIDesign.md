@@ -58,10 +58,38 @@ Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 
 ### 任务附件
 
 - `POST /explorations` 保留 JSON 创建方式。带附件时使用 `multipart/form-data`，`task` 字段为原创建参数的 JSON 字符串，每个原件使用一个 `files` 字段。保存成功返回 201 和任务对象。`auto_start=false` 时任务保持暂停。
-- `PATCH /explorations/{id}` 可在任务为 `open` 或 `paused` 时更新 `goal` 和/或 `description`。已结束的任务需先 `POST /explorations/{id}/restart`。更新成功后会唤醒规划者。
+- `PATCH /explorations/{id}` 可在任务为 `open` 或 `paused` 时更新 `goal` 和/或 `description`。已结束的任务需先 `POST /explorations/{id}/restart`。请求体须带上读取任务时的 `revision`。缺少修订号返回 422，版本冲突返回 409 和 `current`。替换总目标、描述或追加附件都会建立新修订。运行中的任务会按新要求重新规划。
 - `POST /explorations/{id}/files/upload?path=inputs` 使用相同的 `files` 字段，省略 `task`。路径为已存在的任务相对目录，默认根目录。201 响应含 `status` 和 `files`，每项包含 `path`、`size`、`type` 及可选的 `text_path`、`warning`。成功写入的批次会生成 `attachments` 活动，运行中的任务会唤醒规划者。
 - 任务、领域资料和独立对话分别使用 `/explorations/{id}/files*`、`P/files*` 与 `/conversations/{id}/files*` 浏览工作区。`GET .../files/download?path=` 下载单个文件；路径指向目录或省略时打包为 ZIP。会话工作区与任务工作区相互隔离。
 - 每批 1–16 份，单份最多 32 MiB，总计最多 64 MiB。超限返回 413，非法路径返回 422，重名或任务已结束返回 409。附件不会自动发布到领域。模型请求附带最近 16 批、最多 32 份附件的元数据，文件内容由 Agent 按现有权限读取。
+
+### ReAct 验收、历史与回执
+
+`POST /explorations` 和 `POST /explorations/{id}/goals` 可携带 `acceptance`。以下是追加目标的请求体示例。
+
+```json
+{
+  "summary": "交付可解析的源数据并复核",
+  "acceptance": {
+    "file": "prices.json",
+    "url": "https://example.org/prices",
+    "review": true,
+    "confirm": true
+  }
+}
+```
+
+所有指定条件都必须满足。`file` 是相对任务根目录的非空文件，最大 32 MiB，扩展名为 `.json` 时检查语法。`command` 精确匹配前台 Bash 命令并要求退出码 0。`url` 匹配重定向后的最终 HTTP(S) 地址和 2xx 响应，配置时不能带凭据、查询或片段。`artifact_id` 指定同领域仍有效的成果版本。命令、路径和网址会出现在目标要求中，请勿填入密钥。系统回执只保留命令摘要及来源主机和地址摘要，抓取成功仅证明访问结果。
+
+Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执。要求独立复核时，被复核的原始事实须包含所有指定回执。用户确认按照目标的 `content_version` 生效。驳回后需要新的观测。未设置条件的普通探索仍可使用已完成工作的观测说明。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /explorations/{id}/graph` | `goal_checks` 按目标 ID 给出当前证明状态，`deliveries` 列出已结算快照。MCP 的 `get_task_graph` 也提供这两项。最终结算会再次校验文件和来源。 |
+| `GET /explorations/{id}/revisions` | 只读历史修订，含旧节点与证明边。每页最多 10 版，用 `before` 传上页末尾的修订号。 |
+| `GET /explorations/{id}/attempts` 和 `GET /explorations/{id}/receipts` | 按 ID 倒序，每页最多 100 条，`before` 取上页最后一项 ID。状态为 `pending`、`failed` 或 `unknown` 的回执不可用于验收。 |
+| `POST /explorations/{id}/goals/{goal}/decision` | 提交 `{"version":3,"approve":true}` 或将 `approve` 设为 `false` 退回。证明已过期或确认时文件已变更返回 409。 |
+| `GET /explorations/{id}/deliveries/{goal}/{fact}` | 下载通过摘要校验的结算快照。工作区的后续编辑不影响该文件。 |
 
 ### 领域资料与正文检索
 

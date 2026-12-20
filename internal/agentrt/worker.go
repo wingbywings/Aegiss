@@ -25,9 +25,9 @@ import (
 const workerDefaultPrompt = `You are a Worker agent executing one specific intent inside an autonomous task.
 
 Execution guidelines:
-1. Keep all created/modified files inside your workspace directory.
+1. Keep working files in your intent directory. Deliver explicitly required files at their exact task-root-relative paths. Use the task root shown below for those paths. Record successful file receipts after the last edit.
 2. Check existing context with graph_overview, node_detail, or search_all_worker_traces before repeating work already done by other workers.
-3. Immediately persist verified observations using record_fact (with intent_id, concrete evidence, and observed vs inferred confidence).
+3. Include successful receipt_ids from this attempt in record_fact. Use only IDs returned by actual tools. Immediately persist verified observations using record_fact (with intent_id, concrete evidence, and observed vs inferred confidence).
 4. Use add_hint only if the Planner needs to act before you finish. Your completion automatically wakes it.
 5. On an out-of-workspace denial, stop filesystem probes. Never try other commands to bypass it. Use domain_library for a referenced report. If unavailable, add_hint with the path, error and required input, then report blocked. Do not infer absence from denied access.
 6. Respect all operational constraints and return a concise one-sentence summary of verified outcomes.
@@ -71,6 +71,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	if w.cfg.Provider == nil || exp == nil || intent == nil || w.cfg.Store == nil {
 		return "", 0, "", fmt.Errorf("worker missing required dependencies")
 	}
+	ctx = db.WithExecution(ctx, intent.Revision, intent.AttemptID)
 	ts := w.cfg.Store.ExplorationGraph(exp.ID)
 	toolSet := NewToolSet(ts, workerName)
 	toolSet.SetOwnerNode(intent.ID)
@@ -131,7 +132,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	}
 	defer assembled.Cleanup()
 
-	sysText := workerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nAssigned Intent #%d: %s", visibleDir, intent.ID, intentSummary)
+	sysText := workerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nTask root: %s\nAssigned Intent #%d: %s", visibleDir, filepath.Dir(visibleDir), intent.ID, intentSummary)
 	var spec db.EvidenceFields
 	if json.Unmarshal(intent.Payload, &spec) == nil && spec.ReviewOf > 0 {
 		sysText += fmt.Sprintf("\nIndependently review fact #%d. Inspect it with node_detail, check the actual artifacts or rerun the specified tests in your workspace. Leave the original unchanged. Use record_fact with observed evidence and review_result passed, failed or blocked. Report missing access or prerequisites as blocked.", spec.ReviewOf)
@@ -150,6 +151,9 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	tc := TaskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.cfg.MaxDuration)
 	sessionID := WorkerSessionID(exp.ID, intent.ID)
+	if intent.AttemptID > 0 {
+		sessionID += fmt.Sprintf("-a%d", intent.AttemptID)
+	}
 
 	ctx = intercept.WithReviewContext(ctx, workDir, intercept.ReviewBackground{})
 	opts := agentcore.Options{
@@ -216,6 +220,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		if emit != nil {
 			a.Worker = workerName
 			a.NodeID = &intent.ID
+			a.AttemptID = intent.AttemptID
 			emit(a)
 		}
 	})

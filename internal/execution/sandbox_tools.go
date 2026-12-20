@@ -12,6 +12,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 // WrapSandboxFileTools confines norma's built-in filesystem tools (Read, Write,
@@ -85,6 +86,20 @@ func (s *sandboxFileTool) Call(ctx context.Context, in json.RawMessage, tc *acto
 	res, err := s.CoreTool.Call(ctx, rewritten, subTC)
 	if err != nil {
 		return res, err
+	}
+	if r := toolreceipt.Current(ctx); r != nil && !res.IsError {
+		var file struct {
+			Path string `json:"file_path"`
+		}
+		if json.Unmarshal(rewritten, &file) == nil && file.Path != "" {
+			base, baseErr := filepath.EvalSymlinks(s.hostRoot)
+			if rel, e := filepath.Rel(base, file.Path); baseErr == nil && e == nil && filepath.IsLocal(rel) {
+				r.Target = filepath.ToSlash(rel)
+				if data, e := toolreceipt.ReadFile(s.hostRoot, r.Target); e == nil {
+					r.Data(data)
+				}
+			}
+		}
 	}
 	if !s.rewriteToContainer {
 		return res, nil

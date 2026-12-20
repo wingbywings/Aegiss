@@ -45,6 +45,7 @@ import {
   resizeExploration,
 } from "@/lib/runtime-api";
 
+import { AcceptanceFields, acceptanceFrom, EvidenceDetails, ExecutionHistory, GoalCheckLabel } from "./acceptance";
 import { Sessions } from "./sessions";
 import { field, TaskControls, TaskStatus } from "./task-controls";
 
@@ -323,7 +324,22 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                 {task.deadline_unix ? new Date(task.deadline_unix * 1000).toLocaleString(locale) : t("不限时", "None")}
               </span>
               <span>Token {summary.tokens.toLocaleString()}</span>
+              <span>
+                {t("修订", "Revision")} {task.revision ?? 1}
+              </span>
             </div>
+            <ExecutionHistory key={id} task={id} />
+            {graph.deliveries?.map((file) => (
+              <a
+                key={file.goal_id + "-" + file.fact_id}
+                className="block text-sm underline wrap-anywhere"
+                download
+                href={`/api/v1/explorations/${id}/deliveries/${file.goal_id}/${file.fact_id}`}
+                title={file.sha256}
+              >
+                {t("已验收快照", "Accepted snapshot")} · R{file.revision} · {file.name}
+              </a>
+            ))}
             {task.summary && <p className="whitespace-pre-wrap wrap-anywhere border-t pt-3">{task.summary}</p>}
           </section>
           <section className="space-y-3 rounded-lg border bg-card p-5">
@@ -346,11 +362,12 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                       <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     )}
                     <span className="min-w-0 flex-1 wrap-anywhere">
-                      #{n.id} {field(n)}
+                      #{n.id} {field(n)} <GoalCheckLabel state={graph.goal_checks?.[n.id]} />
                     </span>
                     <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
                   </summary>
                   <div className="mt-2 ml-6 space-y-2 wrap-anywhere text-xs">
+                    <EvidenceDetails task={id} node={n} reload={reload} />
                     {resolution && <p className="text-muted-foreground">{resolution}</p>}
                     {!resolution && !evidence.length && (
                       <p className="text-muted-foreground">{t("暂无证据", "No evidence yet")}</p>
@@ -360,12 +377,22 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                         <p className="mb-1 text-muted-foreground">
                           {field(f, "review_result") === "passed"
                             ? t("独立复核通过", "Independent review passed")
-                            : t("执行证据", "Execution evidence")}
+                            : (f.payload as { receipts?: unknown[] })?.receipts?.length
+                              ? t("已关联回执", "Linked receipts")
+                              : t("Agent 说明", "Agent report")}
                           {evidenceSources.has(f.id) &&
                             " · " + t("工作项", "Intent") + " #" + evidenceSources.get(f.id)}
                         </p>
+                        {f.attempt_id ? (
+                          <p>
+                            {t("执行尝试", "Attempt")} #{f.attempt_id}
+                          </p>
+                        ) : (
+                          <p>{t("历史证据", "Legacy evidence")}</p>
+                        )}
                         #{f.id} · {field(f)}
                         <p className="mt-1 whitespace-pre-wrap">{field(f, "evidence") || field(f, "detail")}</p>
+                        <EvidenceDetails task={id} node={f} reload={reload} />
                       </div>
                     ))}
                   </div>
@@ -381,7 +408,9 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                   setBusy(true);
                   setGoalError("");
                   try {
-                    await addExplorationGoal(id, goal.trim());
+                    const form = e.currentTarget;
+                    await addExplorationGoal(id, goal.trim(), acceptanceFrom(new FormData(form)));
+                    form.reset();
                     setGoal("");
                     await reload();
                   } catch (e) {
@@ -391,12 +420,15 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                   }
                 }}
               >
-                <Input
-                  maxLength={3000}
-                  placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
-                  value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
-                />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <Input
+                    maxLength={3000}
+                    placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
+                    value={goal}
+                    onChange={(e) => setGoal(e.target.value)}
+                  />
+                  <AcceptanceFields />
+                </div>
                 <Button type="submit" disabled={!goal.trim() || busy}>
                   <Plus />
                   {t("新增目标", "Add goal")}

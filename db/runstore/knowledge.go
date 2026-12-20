@@ -290,8 +290,8 @@ func extractKnowledge(ctx context.Context, tx *sql.Tx, p, task int64, automatic 
 	res, err := tx.ExecContext(ctx, `INSERT INTO public.knowledge_versions(project_id,source_task,source_node,category,body,evidence,state)
  SELECT e.project_id,e.id,n.id,CASE WHEN e.status='achieved' THEN 'fact' ELSE 'warning' END,
  left(n.payload->>'summary',1600),left(n.payload->>'evidence',800),'pending'
- FROM public.explorations e JOIN public.exploration_nodes n ON n.exploration_id=e.id
- WHERE e.id=$2 AND ($1::bigint=0 OR e.project_id=$1) AND e.status IN ('achieved','failed','cancelled')
+ FROM public.explorations e JOIN public.exploration_nodes n ON n.exploration_id=e.id AND n.revision=e.revision
+ WHERE (n.attempt_id=0 OR EXISTS(SELECT FROM public.exploration_attempts a WHERE a.id=n.attempt_id AND a.state='done')) AND e.id=$2 AND ($1::bigint=0 OR e.project_id=$1) AND e.status IN ('achieved','failed','cancelled')
  AND (NOT $3 OR EXISTS(SELECT 1 FROM public.knowledge_settings WHERE project_id=e.project_id AND recall AND extract FOR SHARE))
  AND n.kind='fact' AND n.state='confirmed' AND coalesce(n.payload->>'confidence','observed') IN ('observed','')
  AND btrim(n.payload->>'summary')<>'' AND btrim(n.payload->>'evidence')<>''

@@ -102,6 +102,7 @@ func TestRelatedReportSkyDive(t *testing.T) {
 	if w == nil || w.ID != intent {
 		t.Fatal("claim")
 	}
+	run = db.WithExecution(run, w.Revision, w.AttemptID)
 	record := func(text string) int64 {
 		payload := map[string]any{"summary": "compared", "evidence": "read report", "confidence": "observed"}
 		if text != "" {
@@ -118,7 +119,7 @@ func TestRelatedReportSkyDive(t *testing.T) {
 	library(cfg)
 	source := record("")
 	bad := record(wrong)
-	check(g.SetIntentState(ctx, intent, []string{"running"}, "done", ""))
+	check(g.SetIntentState(run, intent, []string{"running"}, "done", ""))
 	if err := g.ProveGoal(run, retrieve, []int64{fake}, "rebuilt missing report"); err == nil {
 		t.Fatal("planner preview or later read counted as prior worker read")
 	} else {
@@ -142,11 +143,12 @@ func TestRelatedReportSkyDive(t *testing.T) {
 	if w == nil || w.ID != intent {
 		t.Fatal("claim repair")
 	}
+	run = db.WithExecution(run, w.Revision, w.AttemptID)
 	cfg.IntentID = intent
 	library(cfg)
 	good := old + "\n## SkyDive 补充评估\n| 产品 | 能力 | 订阅价格 |\n|---|---|---|\n| SkyDive | 语音操作 | 待核验 |\n"
 	corrected := record(good)
-	check(g.SetIntentState(ctx, intent, []string{"running"}, "done", ""))
+	check(g.SetIntentState(run, intent, []string{"running"}, "done", ""))
 	check(g.ProveGoal(run, deliver, []int64{corrected}, "extended original"))
 	check(os.WriteFile(filepath.Join(target, "updated.md"), []byte(wrong), 0600))
 	if s.SetExplorationStatus(run, current.ID, "achieved", "changed") == nil {

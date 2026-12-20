@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
-	"github.com/wingbywings/Aegiss/internal/agentrt"
+
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/material"
 )
@@ -297,15 +297,17 @@ func (a *aegissAPI) uploadTaskFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	// Match publication lock order: workspace before the existing task row.
 	batch.unlock = execution.LockWorkspace(a.explorationWorkspaceRoot(id))
-	status, err := a.store.ExplorationGraph(id).AppendFiles(r.Context(), &batch.TaskFileBatch)
+	edit, err := a.store.ReviseExploration(r.Context(), id, db.ExplorationEdit{Expected: exp.Revision, Files: &batch.TaskFileBatch})
 	batch.finish(err == nil)
+	if errors.Is(err, db.ErrAegissStale) {
+		aegissError(w, 409, "stale_revision")
+		return
+	}
 	if err != nil {
 		taskFileError(w, err)
 		return
 	}
 	a.broadcaster.Publish(expStreamKey(id), batch.Activity)
-	if status == "open" {
-		a.live.Wake(id, agentrt.TriggerEvent{Kind: "attachments", Detail: "New task files are available. Check recent task attachments and account for relevant changes."})
-	}
-	aegissJSON(w, 201, map[string]any{"files": batch.Files, "status": status})
+	a.applyExplorationEdit(edit)
+	aegissJSON(w, 201, map[string]any{"files": batch.Files, "status": edit.Task.Status, "revision": edit.Task.Revision})
 }

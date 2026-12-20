@@ -244,6 +244,16 @@ func BuildGraphOverview(ctx context.Context, ts graphStore, maxChars int) (strin
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		s, _ := p["summary"].(string)
+		if checks, ok := p["acceptance"]; ok {
+			raw, _ := json.Marshal(checks)
+			s = string(raw) + " " + s
+			if p["pending_confirmation"] == true {
+				s = "Awaiting operator confirmation. Do not resubmit. " + s
+			}
+			if p["confirmed"] == false {
+				s = "Operator requested rework. Obtain fresh evidence. " + s
+			}
+		}
 		return b.take(s, limit)
 	}
 
@@ -530,6 +540,9 @@ func (t *ToolSet) proveGoalTool() actool.CoreTool {
 			if err := t.ts.ProveGoal(ctx, args.GoalID, args.FactIDs, strings.TrimSpace(args.Summary)); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			if n, e := t.ts.GetNode(ctx, args.GoalID); e == nil && n != nil && n.State == db.StateGoalOpen {
+				return jsonText(map[string]any{"goal_id": args.GoalID, "state": "awaiting_user_confirmation", "all_goals_met": false})
+			}
 			var err error
 			t.GoalMet, err = allGoalsProved(ctx, t.ts)
 			if err != nil {
@@ -604,6 +617,7 @@ func (t *ToolSet) recordFactTool() actool.CoreTool {
 			"summary":       map[string]any{"type": "string"},
 			"detail":        map[string]any{"type": "string"},
 			"evidence":      map[string]any{"type": "string"},
+			"receipt_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "maxItems": 32, "description": "Cite successful system receipt IDs from this attempt."},
 			"delivery":      map[string]any{"type": "string", "description": "Updated report filename in the task root (.md/.txt)."},
 			"review_result": map[string]any{"type": "string", "enum": []string{"passed", "failed", "blocked"}},
 			"confidence":    map[string]any{"type": "string", "enum": []string{"observed", "inferred"}},
@@ -612,13 +626,14 @@ func (t *ToolSet) recordFactTool() actool.CoreTool {
 		Permissions: allowAll,
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var args struct {
-				Summary      string `json:"summary"`
-				Detail       string `json:"detail"`
-				Evidence     string `json:"evidence"`
-				Delivery     string `json:"delivery"`
-				ReviewResult string `json:"review_result"`
-				Confidence   string `json:"confidence"`
-				IntentID     int64  `json:"intent_id"`
+				Summary      string  `json:"summary"`
+				Detail       string  `json:"detail"`
+				Evidence     string  `json:"evidence"`
+				Delivery     string  `json:"delivery"`
+				ReceiptIDs   []int64 `json:"receipt_ids"`
+				ReviewResult string  `json:"review_result"`
+				Confidence   string  `json:"confidence"`
+				IntentID     int64   `json:"intent_id"`
 			}
 			if err := json.Unmarshal(in, &args); err != nil || strings.TrimSpace(args.Summary) == "" {
 				return actool.Errorf("summary is required"), nil
@@ -656,6 +671,9 @@ func (t *ToolSet) recordFactTool() actool.CoreTool {
 				}
 				payload["review_result"] = args.ReviewResult
 				payload["review_of"] = spec.ReviewOf
+			}
+			if len(args.ReceiptIDs) > 0 {
+				payload["receipt_ids"] = args.ReceiptIDs
 			}
 			if args.Delivery != "" {
 				payload["delivery"] = args.Delivery

@@ -16,6 +16,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 // NewBash keeps the SDK permission floor but runs commands through Aegiss's guard.
@@ -99,6 +100,7 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 		}
 	}
 	res := Run(cctx, cfg, cmd)
+	toolreceipt.Command(ctx, in.Command, res.ExitCode, res.Output)
 	out := actool.Capture(tc, res.Output)
 	if res.OutputTruncated {
 		out += outputLimitNote
@@ -180,6 +182,7 @@ func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool
 		MaxOutput:   cfg.MaxOutputBytes,
 		KillOnAbort: true,
 	})
+	toolreceipt.Command(ctx, command, res.ExitCode, res.Output)
 	out := rewriteSandboxPaths(actool.Capture(tc, res.Output), localRoot)
 	if res.OutputTruncated {
 		out += outputLimitNote

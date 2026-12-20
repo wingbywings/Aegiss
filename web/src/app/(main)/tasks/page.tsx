@@ -19,6 +19,7 @@ import { useLocale } from "@/lib/locale";
 import { type Exploration, listExplorations } from "@/lib/runtime-api";
 import { createTaskWithFiles } from "@/lib/task-files";
 
+import { AcceptanceFields, acceptanceFrom } from "./acceptance";
 import { stateLabel, TaskControls, TaskStatus } from "./task-controls";
 import { TaskDetail } from "./task-detail";
 
@@ -81,6 +82,7 @@ function TaskIndex({ project }: { project: string }) {
           max_workers: Number(data.get("workers")),
           deadline_unix: minutes ? Math.floor(Date.now() / 1000) + minutes * 60 : 0,
           auto_start: true,
+          acceptance: acceptanceFrom(data),
         },
         attachments,
       );
@@ -279,6 +281,7 @@ function TaskIndex({ project }: { project: string }) {
                   placeholder={consoleCopy[locale].tasks.newGoalPlaceholder}
                 />
               </label>
+              <AcceptanceFields />
               <TaskFilePicker
                 error={invalid}
                 files={attachments}

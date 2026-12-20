@@ -104,7 +104,29 @@ export type ProjectSummary = {
   mcp_visible: boolean;
 };
 
+export type Acceptance = {
+  file?: string;
+  command?: string;
+  url?: string;
+  artifact_id?: number;
+  review?: boolean;
+  confirm?: boolean;
+};
+export type Receipt = {
+  id: number;
+  revision: number;
+  attempt_id: number;
+  tool: string;
+  state: string;
+  target: string;
+  size_bytes: number;
+  sha256: string;
+  exit_code?: number;
+  http_status?: number;
+  started_at: string;
+};
 export type Exploration = {
+  revision?: number;
   goals: number;
   met: number;
   running: number;
@@ -127,6 +149,8 @@ export type Exploration = {
 };
 
 export type ExplorationNode = {
+  revision?: number;
+  attempt_id?: number;
   id: number;
   exploration_id: number;
   kind: string;
@@ -161,6 +185,8 @@ export type TaskConstraint = {
 };
 
 export type ExplorationGraph = {
+  goal_checks?: Record<number, string>;
+  deliveries?: { goal_id: number; fact_id: number; revision: number; name: string; sha256: string }[];
   approval_states?: Record<number, string>;
   nodes: ExplorationNode[];
   edges: ExplorationEdge[];
@@ -616,6 +642,7 @@ export async function listExplorations(projectId?: string | number): Promise<Exp
 }
 
 export function createExploration(payload: {
+  acceptance?: Acceptance;
   project_id: number;
   goal: string;
   description?: string;
@@ -631,8 +658,8 @@ export function resizeExploration(id: number, limit: number) {
   return runtimeMutate<{ max_workers: number }>(`/api/v1/explorations/${id}/workers`, { max_workers: limit }, "PATCH");
 }
 
-export function addExplorationGoal(id: number, summary: string) {
-  return runtimeMutate<{ id: number }>(`/api/v1/explorations/${id}/goals`, { summary });
+export function addExplorationGoal(id: number, summary: string, acceptance?: Acceptance) {
+  return runtimeMutate<{ id: number }>(`/api/v1/explorations/${id}/goals`, { summary, acceptance });
 }
 
 export function getExploration(id: number) {

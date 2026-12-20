@@ -47,6 +47,9 @@ var recoveryTables = strings.Fields(`accounts agent_messages agent_proposals age
 
 // The v37 recovery build excludes later migrations and their tables.
 func init() {
+	if _, err := fs.Stat(migrations, "migrations/000068_exploration_evidence.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "exploration_revisions", "exploration_attempts", "execution_receipts", "exploration_deliveries")
+	}
 	if _, err := fs.Stat(migrations, "migrations/000066_domain_mcp_visibility.sql"); err == nil {
 		auxiliaryRecoveryTables = append(auxiliaryRecoveryTables, "retired_project_files")
 	} else {
@@ -316,7 +319,7 @@ func recoveryProjection(table string, project bool) (selection, where string) {
 	case "run_takeovers":
 		selection += ` || jsonb_build_object('holder','\x'||encode(sha256(gen_random_uuid()::text::bytea),'hex'),
 		  'released_at',coalesce(t.released_at,clock_timestamp()))`
-	case "exploration_nodes", "exploration_edges", "task_constraints", "task_activities":
+	case "exploration_revisions", "exploration_attempts", "execution_receipts", "exploration_deliveries", "exploration_nodes", "exploration_edges", "task_constraints", "task_activities":
 		where = ` WHERE EXISTS (SELECT 1 FROM public.explorations e WHERE e.id=t.exploration_id AND e.project_id=$1)`
 	case "conversations", "chat_agents":
 		selection += ` || jsonb_build_object('llm_profile_id',NULL)`

@@ -27,6 +27,29 @@ jobs:
       - name: Run Go unit tests
         run: go test -race -count=1 ./...
 
+  evidence-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      AEGISS_INTEGRATION_DSN: postgresql://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test task revisions, execution evidence and recovery
+        run: bash scripts/test-evidence.sh
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

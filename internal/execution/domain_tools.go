@@ -19,6 +19,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 func WithTaskReports(ctx context.Context, dataDir string, sb *sandbox.Manager) context.Context {
@@ -336,6 +337,11 @@ func (c AssemblyConfig) libraryTool() actool.CoreTool {
 						r.Items[i] = redact(r.Items[i])
 					}
 				}
+				if receipt := toolreceipt.Current(ctx); receipt != nil {
+					receipt.Target = fmt.Sprintf("task:%d", r.Task)
+					receipt.Digest = r.Digest
+					receipt.Size = int64(len(r.Content))
+				}
 				raw, _ := json.Marshal(r)
 				return actool.Text(string(raw)), nil
 			}
@@ -353,6 +359,11 @@ func (c AssemblyConfig) libraryTool() actool.CoreTool {
 			a, part, err := c.Store.ReadDomainChunk(ctx, c.ProjectID, c.TaskID, q.ID, false, q.Offset, 16384)
 			if err != nil {
 				return actool.Errorf("Version unavailable or invalid offset"), nil
+			}
+			if receipt := toolreceipt.Current(ctx); receipt != nil {
+				receipt.Target = fmt.Sprintf("artifact:%d", a.ID)
+				receipt.Digest = a.Digest
+				receipt.Size = int64(a.Size)
 			}
 			size := a.Size
 			if a.TextSize != nil {

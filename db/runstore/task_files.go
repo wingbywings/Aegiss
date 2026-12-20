@@ -44,22 +44,14 @@ func (b *TaskFileBatch) install(ctx context.Context, tx *sql.Tx, id int64) error
 }
 
 func (es *ExplorationStore) AppendFiles(ctx context.Context, b *TaskFileBatch) (string, error) {
-	tx, err := es.store.pool.BeginTx(ctx, nil)
+	edit, err := es.store.ReviseExploration(ctx, es.expID, ExplorationEdit{Files: b})
+	if errors.Is(err, ErrAegissStale) {
+		return "", ErrTaskClosed
+	}
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
-	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM public.explorations WHERE id=$1 FOR UPDATE`, es.expID).Scan(&status); err != nil {
-		return "", err
-	}
-	if status != "open" && status != "paused" {
-		return "", ErrTaskClosed
-	}
-	if err := b.install(ctx, tx, es.expID); err != nil {
-		return "", err
-	}
-	return status, tx.Commit()
+	return edit.Task.Status, nil
 }
 
 // RecentFiles is bounded independently of normal trace volume, and survives

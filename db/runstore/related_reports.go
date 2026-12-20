@@ -46,6 +46,7 @@ func WithReportDirectory(ctx context.Context, parent string) context.Context {
 
 type TaskReport struct {
 	modified time.Time
+	Revision int64    `json:"revision,omitempty"`
 	Version  int64    `json:"artifact_id,omitempty"`
 	Task     int64    `json:"source_task"`
 	Name     string   `json:"name"`
@@ -109,8 +110,36 @@ func readReport(ctx context.Context, task int64, name string) (TaskReport, error
 var writtenFile = regexp.MustCompile(`^(?:Created|Wrote|Updated|Overwrote) (.+) \([0-9]+ bytes\)$`)
 
 func findDelivery(ctx context.Context, tx *sql.Tx, task int64, summary string) (TaskReport, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT summary FROM public.task_activities
- WHERE exploration_id=$1 AND kind='tool_result' AND tool='Write' AND NOT is_error ORDER BY id DESC LIMIT 100`, task)
+	// Prefer execution receipts. A workspace path alone cannot establish that
+	// the current revision produced the bytes now stored there.
+	rows, err := tx.QueryContext(ctx, `SELECT r.target,r.digest FROM public.execution_receipts r
+ JOIN public.explorations e ON e.id=r.exploration_id AND e.revision=r.revision
+ JOIN public.exploration_attempts a ON a.id=r.attempt_id AND a.state='done'
+ JOIN public.exploration_nodes n ON n.id=a.intent_id AND n.state='done' AND n.attempt_id=a.id
+ WHERE e.id=$1 AND r.state='ok' AND r.tool IN ('Write','Edit','MultiEdit') ORDER BY r.id DESC LIMIT 100`, task)
+	if err != nil {
+		return TaskReport{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, digest string
+		if err = rows.Scan(&name, &digest); err != nil {
+			return TaskReport{}, err
+		}
+		if reportName(name) && containsItem(summary, name) {
+			r, err := readReport(ctx, task, name)
+			if err != nil || r.Digest != digest {
+				return TaskReport{}, errReport
+			}
+			return r, nil
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return TaskReport{}, err
+	}
+	// The textual fallback applies only to pre-migration activity.
+	rows, err = tx.QueryContext(ctx, `SELECT a.summary FROM public.task_activities a JOIN public.explorations e ON e.id=a.exploration_id
+ WHERE e.id=$1 AND e.revision=1 AND a.attempt_id=0 AND a.kind='tool_result' AND a.tool='Write' AND NOT a.is_error ORDER BY a.id DESC LIMIT 100`, task)
 	if err != nil {
 		return TaskReport{}, err
 	}
@@ -142,12 +171,17 @@ func findDelivery(ctx context.Context, tx *sql.Tx, task int64, summary string) (
 
 func logReport(ctx context.Context, tx *sql.Tx, task, intent int64, kind string, r TaskReport) error {
 	r.Content = ""
+	if kind == "report_index" {
+		if err := tx.QueryRowContext(ctx, `SELECT revision FROM public.explorations WHERE id=$1`, task).Scan(&r.Revision); err != nil {
+			return err
+		}
+	}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO public.task_activities(exploration_id,intent_id,worker,kind,summary,detail)
- VALUES($1,NULLIF($2::bigint,0),'system',$3,$4,$5)`, task, intent, kind, fmt.Sprintf("Task #%d %s sha256=%s", r.Task, r.Name, r.Digest), string(raw))
+	_, err = tx.ExecContext(ctx, `INSERT INTO public.task_activities(exploration_id,intent_id,worker,kind,summary,detail,attempt_id)
+ VALUES($1,NULLIF($2::bigint,0),'system',$3,$4,$5,$6)`, task, intent, kind, fmt.Sprintf("Task #%d %s sha256=%s", r.Task, r.Name, r.Digest), string(raw), ExecutionAttempt(ctx))
 	return err
 }
 
@@ -174,10 +208,11 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 	defer tx.Rollback()
 	var request, goal, summary string
 	var completed time.Time
-	err = tx.QueryRowContext(ctx, `SELECT c.goal||E'\n'||c.description, p.goal,p.summary,p.updated_at
+	var sourceRevision int64
+	err = tx.QueryRowContext(ctx, `SELECT c.goal||E'\n'||c.description, p.goal,p.summary,p.updated_at,p.revision
  FROM public.explorations c JOIN public.explorations p ON p.project_id=c.project_id
  WHERE c.project_id=$1 AND c.id=$2 AND c.status='open' AND p.id=$3 AND p.id<c.id AND p.status='achieved'
- AND ($4::bigint=0 OR EXISTS (SELECT 1 FROM public.exploration_nodes WHERE exploration_id=c.id AND id=$4 AND kind='intent' AND state='running'))`, project, current, source, intent).Scan(&request, &goal, &summary, &completed)
+ AND ($4::bigint=0 OR EXISTS (SELECT 1 FROM public.exploration_nodes WHERE exploration_id=c.id AND id=$4 AND revision=c.revision AND attempt_id=$5 AND kind='intent' AND state='running'))`, project, current, source, intent, ExecutionAttempt(ctx)).Scan(&request, &goal, &summary, &completed, &sourceRevision)
 	if err != nil || !slices.Contains(RelatedTasks(request), source) {
 		return empty, errReport
 	}
@@ -194,7 +229,7 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 		}
 	case err == nil:
 		var index TaskReport
-		if json.Unmarshal(raw, &index) != nil || index.Task != source {
+		if json.Unmarshal(raw, &index) != nil || index.Task != source || max(index.Revision, 1) != sourceRevision {
 			return empty, errReport
 		}
 		r, err = readReport(ctx, source, index.Name)

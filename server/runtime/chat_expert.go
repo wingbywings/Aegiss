@@ -169,7 +169,25 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project, convID int64, na
 	case "get_task_graph":
 		overview, err := agentrt.BuildGraphOverview(ctx, graph, 12000)
 		result := expertTaskResult(exp)
+		result["revision"] = exp.Revision
 		result["graph"] = overview
+		if err == nil {
+			nodes, readErr := graph.ListNodes(ctx)
+			if readErr != nil {
+				return nil, readErr
+			}
+			edges, readErr := graph.ListEdges(ctx)
+			if readErr != nil {
+				return nil, readErr
+			}
+			result["goal_checks"] = db.IndexEvidence(nodes, edges).GoalChecks()
+		}
+		if err == nil {
+			result["deliveries"], err = graph.DeliveryList(ctx)
+		}
+		if err == nil {
+			result["receipts"], err = graph.Receipts(ctx, 0)
+		}
 		result["summary"] = exp.Summary
 		return result, err
 	case "pause_task":
