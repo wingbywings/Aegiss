@@ -271,6 +271,52 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 	return exp, nil
 }
 
+// UpdateExplorationDetails revises the task goal and/or description while the
+// exploration is open or paused. A changed goal also updates the origin fact.
+func (s *AegissStore) UpdateExplorationDetails(ctx context.Context, id int64, goal, description *string) (*Exploration, error) {
+	if goal == nil && description == nil {
+		return nil, errors.New("goal or description required")
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var status, currentGoal, currentDesc string
+	if err := tx.QueryRowContext(ctx, `SELECT status, goal, description FROM public.explorations WHERE id=$1 FOR UPDATE`, id).Scan(&status, &currentGoal, &currentDesc); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrExplorationNotFound
+		}
+		return nil, err
+	}
+	if status != "open" && status != "paused" {
+		return nil, ErrAegissStale
+	}
+	nextGoal, nextDesc := currentGoal, currentDesc
+	if goal != nil {
+		nextGoal = utf8Clean(strings.TrimSpace(*goal))
+		if nextGoal == "" {
+			return nil, errors.New("goal required")
+		}
+	}
+	if description != nil {
+		nextDesc = utf8Clean(*description)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE public.explorations SET goal=$2, description=$3, updated_at=now() WHERE id=$1`, id, nextGoal, nextDesc); err != nil {
+		return nil, err
+	}
+	if goal != nil && nextGoal != currentGoal {
+		payload, _ := json.Marshal(map[string]any{"summary": nextGoal})
+		if _, err := tx.ExecContext(ctx, `UPDATE public.exploration_nodes SET payload=$2::jsonb WHERE exploration_id=$1 AND kind='fact' AND state='origin'`, id, string(jsonbClean(payload))); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetExploration(ctx, id)
+}
+
 func (s *AegissStore) GetExploration(ctx context.Context, id int64) (*Exploration, error) {
 	e, err := scanExploration(s.pool.QueryRowContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {

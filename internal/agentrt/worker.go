@@ -176,7 +176,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		opts.Transcript = w.cfg.Transcripts
 		opts.SessionID = sessionID
 	}
-	configureSessionExtras(&opts, assembled.Selection, nil, w.cfg.NoaEnabled, w.cfg.DataDir, sessionID)
+	configureSessionExtras(&opts, assembled.Selection, "worker", nil, w.cfg.NoaEnabled, w.cfg.DataDir, sessionID)
 	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, IntentID: intent.ID}, w.cfg.Model, w.cfg.WindowTokens)
 
 	s := agentcore.NewSession(opts)

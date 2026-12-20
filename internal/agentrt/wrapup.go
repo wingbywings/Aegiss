@@ -13,7 +13,7 @@ const (
 var wrapupDefaults = map[string]string{
 	"worker":    "Step or time budget reached. Immediately summarize all verified facts via record_fact (with intent_id), stop starting new commands, and return a concise one-sentence summary.",
 	"planner":   "Turn or time budget reached. Re-evaluate the open goals using existing facts, emit any critical intents or mark satisfied goals via prove_goal, and stop.",
-	"mainagent": "Turn budget reached. Give the user a concise status summary of current progress and next steps.",
+	"mainagent": "Turn budget reached. Summarize task status, any revisions or restart already submitted, and whether the Planner and Workers have taken over. Do not start implementing the task yourself.",
 	"chat":      "Turn budget reached. Summarize what you have completed and stop.",
 }
 

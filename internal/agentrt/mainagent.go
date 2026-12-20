@@ -11,6 +11,7 @@ import (
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/execution"
@@ -19,12 +20,19 @@ import (
 	"github.com/wingbywings/Aegiss/sidequestion"
 )
 
-const mainAgentDefaultPrompt = `You are the supervising MainAgent assisting the operator with an active exploration task.
+const mainAgentDefaultPrompt = `You are the supervising MainAgent for the current exploration task. You manage the task; the Planner plans and Workers execute.
 
 Operating guidelines:
-1. Inspect exploration progress with graph_overview, node_detail, list_worker_traces, and get_worker_output.
-2. Use add_hint, create_goal, or add_constraint to steer the Planner when the operator asks for adjustments.
-3. Inspect or verify workspace files directly before answering operator questions.`
+1. Inspect progress with get_task_status, graph_overview, node_detail, list_worker_traces, get_worker_trace, get_worker_output, and read-only workspace tools.
+2. When the operator changes requirements, asks to redo work, or asks to restart and implement, revise the task and hand execution back to the Planner and Workers:
+   - If the task is achieved, failed, or cancelled, call restart_task first.
+   - If the task is paused, call resume_task after revisions.
+   - Update the task goal or description with update_task when the operator changes the brief.
+   - Add verifiable goals, constraints, and planner hints that capture the operator's decisions.
+   - Prefer revise_and_restart when the operator asks to change details and restart in one request.
+3. After a successful revision or restart, report that the Planner and Workers have taken over. Do not wait in this turn for the whole task to finish.
+4. Use pause_task, resume_task, resize_task, and control_worker to manage live work. Do not cancel the task.
+5. Answer operator questions from observed task state and files. Do not implement code, run pipelines, or produce deliverables yourself.`
 
 type MainAgentConfig struct {
 	CurrentEngine  func() *execution.Engine
@@ -43,6 +51,7 @@ type MainAgentConfig struct {
 	MaxTokens      func() int
 	Hooks          harness.HookRunner
 	NotifyWake     func()
+	ControlTools   []actool.CoreTool
 }
 
 type MainAgent struct {
@@ -60,6 +69,19 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 	ts := m.cfg.Store.ExplorationGraph(exp.ID)
 	toolSet := NewToolSet(ts, "mainagent")
 	toolSet.SetNotify(m.cfg.NotifyWake)
+	toolSet.SetRequireOpen(func(ctx context.Context) error {
+		current, err := m.cfg.Store.GetExploration(ctx, exp.ID)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return fmt.Errorf("task not found")
+		}
+		if current.Status != "open" {
+			return fmt.Errorf("task is %s; restart or resume it before revising goals, hints, or constraints", current.Status)
+		}
+		return nil
+	})
 
 	workDir := filepath.Join(m.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
 	visibleDir := workDir
@@ -72,6 +94,8 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 		visibleDir = sandbox.ContainerWorkDir
 	}
 	_ = os.MkdirAll(workDir, 0o755)
+	extra := append([]actool.CoreTool{}, toolSet.MainAgentTools()...)
+	extra = append(extra, m.cfg.ControlTools...)
 	assembled, err := execution.AssembleSessionTools(ctx, execution.AssemblyConfig{
 		CurrentEngine:  m.cfg.CurrentEngine,
 		KnowledgeIndex: m.cfg.KnowledgeIndex,
@@ -83,7 +107,7 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 		ProjectID:      exp.ProjectID,
 		AgentRole:      "mainagent",
 		WorkDir:        workDir,
-		ExtraTools:     toolSet.MainAgentTools(),
+		ExtraTools:     extra,
 		OnSkillLoad: func(skillID int64, name string) {
 			go func() {
 				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -101,7 +125,7 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 	if locale == "" {
 		locale = NormalizeLocale(exp.OutputLocale)
 	}
-	sysText := mainAgentDefaultPrompt + fmt.Sprintf("\n\nTask Goal: %s\nWorkspace: %s\nCurrent time: %s", exp.Goal, visibleDir, time.Now().Format(time.RFC3339)) + "\n\n" + OutputLanguageGuidance(locale, "mainagent")
+	sysText := mainAgentDefaultPrompt + fmt.Sprintf("\n\nTask Goal: %s\nDescription: %s\nStatus: %s\nWorkspace: %s\nCurrent time: %s", exp.Goal, exp.Description, exp.Status, visibleDir, time.Now().Format(time.RFC3339)) + "\n\n" + OutputLanguageGuidance(locale, "mainagent")
 	system, boundary := execution.DeferredSystem(sysText+assembled.DomainContext, assembled.Deferred)
 
 	sessionID := fmt.Sprintf("exp%d-main", exp.ID)
@@ -128,7 +152,7 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 		opts.Transcript = m.cfg.Transcripts
 		opts.SessionID = sessionID
 	}
-	configureSessionExtras(&opts, assembled.Selection, nil, m.cfg.NoaEnabled, m.cfg.DataDir, sessionID)
+	configureSessionExtras(&opts, assembled.Selection, "mainagent", nil, m.cfg.NoaEnabled, m.cfg.DataDir, sessionID)
 	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, Role: "mainagent"}, m.cfg.Model, m.cfg.WindowTokens)
 
 	s := agentcore.NewSession(opts)

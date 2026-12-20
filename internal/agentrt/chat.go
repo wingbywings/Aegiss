@@ -141,7 +141,7 @@ func (c *ChatAgent) Chat(ctx context.Context, projectID, convID int64, agentKey,
 		opts.Transcript = c.cfg.Transcripts
 		opts.SessionID = sessionID
 	}
-	configureSessionExtras(&opts, assembled.Selection, nil, c.cfg.NoaEnabled, c.cfg.DataDir, sessionID)
+	configureSessionExtras(&opts, assembled.Selection, agentKey, nil, c.cfg.NoaEnabled, c.cfg.DataDir, sessionID)
 	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{ConversationID: convID}, c.cfg.Model, c.cfg.WindowTokens)
 
 	s := agentcore.NewSession(opts)

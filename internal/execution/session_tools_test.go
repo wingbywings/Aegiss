@@ -66,6 +66,17 @@ func TestSessionToolSelection(t *testing.T) {
 	if !has(assemble(cfg), "Write") {
 		t.Fatal("reset failed")
 	}
+	cfg.AgentRole = "mainagent"
+	mainDefaults := assemble(cfg)
+	if !has(mainDefaults, "Read") || !has(mainDefaults, "Grep") || has(mainDefaults, "Write") || has(mainDefaults, "Edit") || has(mainDefaults, "Bash") || has(mainDefaults, "WebFetch") {
+		t.Fatal("mainagent defaults should stay read-only")
+	}
+	check(s.SaveGlobalTools(ctx, "mainagent", 1, db.SessionTools{"Read", "Bash", "Write"}))
+	granted := assemble(cfg)
+	if !has(granted, "Bash") || !has(granted, "Write") || has(granted, "Grep") {
+		t.Fatal("explicit mainagent grants ignored")
+	}
+	check(s.SaveGlobalTools(ctx, "mainagent", 2, nil))
 	_, err = s.SaveChatAgent(ctx, p.ID, db.ChatAgent{Key: "reviewer", Name: "Reviewer", Prompt: "Read files."}, true)
 	check(err)
 	conv, err := s.CreateConversation(ctx, &p.ID, "reviewer", "review", nil)

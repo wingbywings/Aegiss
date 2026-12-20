@@ -58,6 +58,7 @@ Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 
 ### 任务附件
 
 - `POST /explorations` 保留 JSON 创建方式。带附件时使用 `multipart/form-data`，`task` 字段为原创建参数的 JSON 字符串，每个原件使用一个 `files` 字段。保存成功返回 201 和任务对象。`auto_start=false` 时任务保持暂停。
+- `PATCH /explorations/{id}` 可在任务为 `open` 或 `paused` 时更新 `goal` 和/或 `description`。已结束的任务需先 `POST /explorations/{id}/restart`。更新成功后会唤醒规划者。
 - `POST /explorations/{id}/files/upload?path=inputs` 使用相同的 `files` 字段，省略 `task`。路径为已存在的任务相对目录，默认根目录。201 响应含 `status` 和 `files`，每项包含 `path`、`size`、`type` 及可选的 `text_path`、`warning`。成功写入的批次会生成 `attachments` 活动，运行中的任务会唤醒规划者。
 - 任务、领域资料和独立对话分别使用 `/explorations/{id}/files*`、`P/files*` 与 `/conversations/{id}/files*` 浏览工作区。`GET .../files/download?path=` 下载单个文件；路径指向目录或省略时打包为 ZIP。会话工作区与任务工作区相互隔离。
 - 每批 1–16 份，单份最多 32 MiB，总计最多 64 MiB。超限返回 413，非法路径返回 422，重名或任务已结束返回 409。附件不会自动发布到领域。模型请求附带最近 16 批、最多 32 份附件的元数据，文件内容由 Agent 按现有权限读取。

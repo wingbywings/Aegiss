@@ -180,7 +180,9 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 	// An MCP tool must not hide or replace a host operation.
 	hostNames := hostToolNames(base)
 	// Keep a non-nil empty slice: Norma treats nil as a request for default tools.
-	base = slices.DeleteFunc(base, func(t actool.CoreTool) bool { return !selection.Allows(t.Name()) })
+	base = slices.DeleteFunc(base, func(t actool.CoreTool) bool {
+		return !SessionToolAllowed(selection, cfg.AgentRole, t.Name())
+	})
 	if selection != nil {
 		domain += "\nUse only tools provided in this session. If a required tool is unavailable, explain the limitation."
 	}

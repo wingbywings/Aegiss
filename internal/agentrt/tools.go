@@ -10,6 +10,7 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/execution"
 )
 
 const (
@@ -18,14 +19,14 @@ const (
 )
 
 // Norma adds these tools after assembly, so the same selection must apply here.
-func configureSessionExtras(opts *agentcore.Options, selection db.SessionTools, todos *actool.TodoStore, noa func() bool, root, session string) {
-	if selection.Allows("TodoWrite") {
+func configureSessionExtras(opts *agentcore.Options, selection db.SessionTools, role string, todos *actool.TodoStore, noa func() bool, root, session string) {
+	if execution.SessionToolAllowed(selection, role, "TodoWrite") {
 		if todos == nil {
 			todos = actool.NewTodoStore()
 		}
 		opts.Todos = todos
 	}
-	if selection.Allows("Compress") {
+	if execution.SessionToolAllowed(selection, role, "Compress") {
 		enableNoa(opts, noa, root, session, noaWarn(session))
 	}
 }
@@ -58,9 +59,10 @@ type ToolSet struct {
 	FactsWritten int
 	IntentsAdded int
 
-	killWork   func(intentID int64) error
-	steerWork  func(intentID int64, msg string) error
-	notifyWake func()
+	killWork    func(intentID int64) error
+	steerWork   func(intentID int64, msg string) error
+	notifyWake  func()
+	requireOpen func(context.Context) error
 }
 
 func NewToolSet(ts graphStore, worker string) *ToolSet {
@@ -71,6 +73,16 @@ func (t *ToolSet) SetOwnerNode(id int64)                     { t.ownerNode = id 
 func (t *ToolSet) SetKillWork(fn func(int64) error)          { t.killWork = fn }
 func (t *ToolSet) SetSteerWork(fn func(int64, string) error) { t.steerWork = fn }
 func (t *ToolSet) SetNotify(fn func())                       { t.notifyWake = fn }
+func (t *ToolSet) SetRequireOpen(fn func(context.Context) error) {
+	t.requireOpen = fn
+}
+
+func (t *ToolSet) checkOpen(ctx context.Context) error {
+	if t.requireOpen == nil {
+		return nil
+	}
+	return t.requireOpen(ctx)
+}
 
 func (t *ToolSet) wake() {
 	if t.notifyWake != nil {
@@ -125,6 +137,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.addConstraintTool(),
 		t.listWorkerTracesTool(),
 		t.getWorkerOutputTool(),
+		t.getWorkerTraceTool(),
 	}
 }
 
@@ -474,6 +487,9 @@ func (t *ToolSet) createGoalTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil || strings.TrimSpace(args.Summary) == "" {
 				return actool.Errorf("summary is required"), nil
 			}
+			if err := t.checkOpen(ctx); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			id, err := t.ts.AddNode(ctx, db.NodeKindGoal, map[string]any{"summary": strings.TrimSpace(args.Summary)}, 0, db.StateGoalOpen, t.worker)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -672,6 +688,9 @@ func (t *ToolSet) addHintTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil || strings.TrimSpace(args.Summary) == "" {
 				return actool.Errorf("summary is required"), nil
 			}
+			if err := t.checkOpen(ctx); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			id, err := t.ts.AddNode(ctx, db.NodeKindHint, map[string]any{"summary": strings.TrimSpace(args.Summary)}, 0, "active", t.worker)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -698,6 +717,9 @@ func (t *ToolSet) addConstraintTool() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &args); err != nil || strings.TrimSpace(args.Rule) == "" {
 				return actool.Errorf("mode and rule required"), nil
+			}
+			if err := t.checkOpen(ctx); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			id, err := t.ts.AddConstraint(ctx, args.Mode, strings.TrimSpace(args.Rule))
 			if err != nil {
