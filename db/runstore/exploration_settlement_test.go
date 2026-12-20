@@ -280,4 +280,23 @@ func TestRestartTerminatedExploration(t *testing.T) {
 	if restartedWithHint.PreviousStatus != "achieved" || !restartedWithHint.HasPendingWork || restartedWithHint.Exploration.Status != "open" {
 		t.Fatalf("expected pending work for post-completion hint: %+v", restartedWithHint)
 	}
+
+	nextGoal, nextDesc := "revised goal", "revised description"
+	if _, err := s.UpdateExplorationDetails(ctx, achievedExp.ID, &nextGoal, &nextDesc); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.GetExploration(ctx, achievedExp.ID)
+	must(err)
+	if updated.Goal != nextGoal || updated.Description != nextDesc {
+		t.Fatalf("details not updated: %+v", updated)
+	}
+	desc, goal, err := achievedGraph.Root(ctx)
+	must(err)
+	if goal != nextGoal || desc != nextDesc {
+		t.Fatalf("root details = %q %q", goal, desc)
+	}
+	must(s.SetExplorationStatus(ctx, achievedExp.ID, "achieved", "closed"))
+	if _, err := s.UpdateExplorationDetails(ctx, achievedExp.ID, &nextGoal, nil); !errors.Is(err, ErrAegissStale) {
+		t.Fatalf("achieved update = %v", err)
+	}
 }

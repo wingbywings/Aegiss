@@ -13,7 +13,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 	var reference []string
 	for _, tc := range []struct{ agent, allowed, denied string }{
 		{"goals", "set_goals", "Bash"},
-		{"mainagent", "add_constraint", "prove_goal"},
+		{"mainagent", "revise_and_restart", "prove_goal"},
 		{"planner", "steer_worker", "record_fact"},
 		{"worker", "record_fact", "create_intent"},
 		{"auto", "spawn_task", "prove_goal"},
@@ -27,7 +27,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 				t.Fatalf("duplicate tool %q", c.Key)
 			}
 			keys = append(keys, c.Key)
-			if c.Key == "get_worker_trace" && !slices.Equal(c.SupportedBy, []string{"planner", "auto"}) {
+			if c.Key == "get_worker_trace" && !slices.Equal(c.SupportedBy, []string{"mainagent", "planner", "auto"}) {
 				t.Fatalf("missing shared tool roles: %+v", c)
 			}
 			if tc.agent == "goals" && c.Unavailable == "" && c.Key != "set_constraints" && c.Key != "set_goals" {

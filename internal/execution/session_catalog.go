@@ -2,6 +2,7 @@ package execution
 
 import (
 	actool "github.com/Autumn-27/norma/tool"
+	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"github.com/wingbywings/Aegiss/internal/websearch"
 )
@@ -15,6 +16,30 @@ type SessionToolChoice struct {
 	Description string   `json:"description,omitempty"`
 	Unavailable string   `json:"unavailable,omitempty"`
 	SupportedBy []string `json:"supported_by,omitempty"`
+	DefaultOff  bool     `json:"default_off,omitempty"`
+}
+
+// MainAgentDefaultOff reports workspace tools that stay available for explicit
+// grants but are excluded from the Main session defaults.
+func MainAgentDefaultOff(name string) bool {
+	switch name {
+	case "Write", "Edit", "MultiEdit", "Bash", "sleep", "WebFetch", "web_search", "TodoWrite":
+		return true
+	default:
+		return false
+	}
+}
+
+// SessionToolAllowed applies a saved selection, or the role defaults when the
+// selection is nil.
+func SessionToolAllowed(selection db.SessionTools, role, name string) bool {
+	if selection != nil {
+		return selection.Allows(name)
+	}
+	if role == "mainagent" && MainAgentDefaultOff(name) {
+		return false
+	}
+	return true
 }
 
 func hostToolNames(tools []actool.CoreTool) map[string]bool {
@@ -71,14 +96,19 @@ func SessionToolCatalog(role string, roles []RoleTools) []SessionToolChoice {
 	}
 	add := func(group string, tools ...actool.CoreTool) {
 		for _, tool := range tools {
-			out = append(out, SessionToolChoice{Key: tool.Name(), Name: tool.Name(), Group: group, Description: tool.Description(), Unavailable: common})
+			choice := SessionToolChoice{Key: tool.Name(), Name: tool.Name(), Group: group, Description: tool.Description(), Unavailable: common}
+			if role == "mainagent" && MainAgentDefaultOff(tool.Name()) {
+				choice.DefaultOff = true
+			}
+			out = append(out, choice)
 		}
 	}
 	base := append(actool.DefaultTools(), webfetch.New(actool.WebFetchConfig{}), websearch.New(nil), actool.NewTodoStore().Tool())
 	add("workspace", base...)
 	cfg := AssemblyConfig{}
 	add("domain", cfg.libraryTool(), cfg.knowledgeTool())
-	out = append(out, SessionToolChoice{Key: "Compress", Name: "Compress", Group: "workspace", Unavailable: common})
+	compress := SessionToolChoice{Key: "Compress", Name: "Compress", Group: "workspace", Unavailable: common}
+	out = append(out, compress)
 	// These two entry points appear as a pair when a deferred tool is loaded.
 	for _, tool := range []actool.CoreTool{actool.NewSearchExtraTools(nil, nil), actool.NewExecuteExtraTool(nil, nil)} {
 		out = append(out, SessionToolChoice{Key: tool.Name(), Name: tool.Name(), Description: tool.Description(), Group: "automatic", Unavailable: "automatic"})

@@ -52,6 +52,8 @@ func OutputLanguageGuidance(locale, role string) string {
 			return "Output language: The user's UI language is Simplified Chinese. Internal reasoning and tool calls may use whichever language is most effective, but write all intermediate graph nodes (create_goal, create_intent summary/detail, add_hint), prove_goal summaries, round status updates, and final summaries in Simplified Chinese unless the task explicitly requires another language. " + preserve
 		case "worker":
 			return "Output language: The user's UI language is Simplified Chinese. Internal reasoning and tool calls may use whichever language is most effective, but write record_fact summary/detail, add_hint, user-facing deliverable prose, and your final outcome summary in Simplified Chinese unless the task explicitly requires another language. " + preserve
+		case "mainagent":
+			return "Output language: The user's UI language is Simplified Chinese. Internal reasoning and tool calls may use whichever language is most effective, but write task revisions (update_task, create_goal, add_hint, add_constraint, revise_and_restart) and your user-facing final response in Simplified Chinese unless the user explicitly asks for another language. " + preserve
 		default:
 			return "Output language: The user's UI language is Simplified Chinese. Internal reasoning and tool calls may use whichever language is most effective, but write your user-facing final response in Simplified Chinese unless the user explicitly asks for another language. " + preserve
 		}
@@ -63,6 +65,8 @@ func OutputLanguageGuidance(locale, role string) string {
 		return "Output language: Match the language of the task goal and description for all intermediate graph nodes (create_goal, create_intent summary/detail, add_hint), prove_goal summaries, round status updates, and final summaries unless the task explicitly requires another language. Internal reasoning and tool calls may use whichever language is most effective. " + preserve
 	case "worker":
 		return "Output language: Match the language of the task and assigned intent for record_fact summary/detail, add_hint, user-facing deliverable prose, and your final outcome summary unless the task explicitly requires another language. Internal reasoning and tool calls may use whichever language is most effective. " + preserve
+	case "mainagent":
+		return "Output language: Match the language of the user's input for task revisions (update_task, create_goal, add_hint, add_constraint, revise_and_restart) and your user-facing final response unless the user explicitly asks for another language. Internal reasoning and tool calls may use whichever language is most effective. " + preserve
 	default:
 		return "Output language: Match the language of the user's input for your user-facing final response unless the user explicitly asks for another language. Internal reasoning and tool calls may use whichever language is most effective. " + preserve
 	}

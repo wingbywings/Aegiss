@@ -26,6 +26,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/explorations/{id}/files/upload", a.auth(a.withWorkspace(a.uploadTaskFiles)))
 	mux.HandleFunc("DELETE /api/v1/explorations/{id}", a.auth(a.deleteExploration))
 	mux.HandleFunc("GET /api/v1/explorations/{id}", a.auth(a.getExploration))
+	mux.HandleFunc("PATCH /api/v1/explorations/{id}", a.auth(a.updateExploration))
 	mux.HandleFunc("PATCH /api/v1/explorations/{id}/workers", a.auth(a.resizeExploration))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals", a.auth(a.addExplorationGoal))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/graph", a.auth(a.getExplorationGraph))
@@ -165,6 +166,48 @@ func (a *aegissAPI) getExploration(w http.ResponseWriter, r *http.Request) {
 	if exp == nil {
 		aegissError(w, http.StatusNotFound, "not_found")
 		return
+	}
+	aegissJSON(w, http.StatusOK, exp)
+}
+
+func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Goal        *string `json:"goal"`
+		Description *string `json:"description"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.Goal == nil && req.Description == nil {
+		aegissError(w, http.StatusUnprocessableEntity, "goal_or_description_required")
+		return
+	}
+	if req.Goal != nil && !boundedText(strings.TrimSpace(*req.Goal), 12000) {
+		aegissError(w, http.StatusUnprocessableEntity, "invalid_goal")
+		return
+	}
+	if req.Description != nil && *req.Description != "" && !boundedText(*req.Description, 24000) {
+		aegissError(w, http.StatusUnprocessableEntity, "invalid_description")
+		return
+	}
+	exp, err := a.store.UpdateExplorationDetails(r.Context(), id, req.Goal, req.Description)
+	if errors.Is(err, db.ErrExplorationNotFound) {
+		aegissError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	if a.live != nil {
+		a.live.Wake(id, agentrt.TriggerEvent{Kind: "hint", Detail: "Operator updated task details"})
+	}
+	if a.broadcaster != nil {
+		a.broadcaster.PublishStatus(expStreamKey(id), StreamStatus{Status: exp.Status})
 	}
 	aegissJSON(w, http.StatusOK, exp)
 }
@@ -591,12 +634,13 @@ func (a *aegissAPI) chatExplorationMain(w http.ResponseWriter, r *http.Request) 
 		DataDir:        a.dataDir,
 		Transcripts:    a.live.Transcripts(),
 		WindowTokens:   res.WindowTokens,
-		MaxTurns:       envIntOr("AEGISS_PLANNER_MAX_TURNS", 16),
+		MaxTurns:       envIntOr("AEGISS_MAIN_MAX_TURNS", 12),
 		NonStreaming:   func() bool { return !res.Streaming },
 		NoaEnabled:     noaEnabled,
 		MaxTokens:      func() int { return res.MaxTokens },
 		Hooks:          guard.New(a.live.coordinator, nil),
 		NotifyWake:     func() { a.live.Wake(id, agentrt.TriggerEvent{Kind: "hint", Detail: "MainAgent updated exploration"}) },
+		ControlTools:   a.mainControlTools(id),
 	})
 	started := a.live.StartMainAgentTurn(a.appCtx, id, func(runCtx context.Context) {
 		a.broadcaster.PublishStatus(expStreamKey(id), StreamStatus{Status: exp.Status, Running: true})

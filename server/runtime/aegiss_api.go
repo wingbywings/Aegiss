@@ -34,24 +34,25 @@ import (
 const aegissSessionCookie = "aegiss_session"
 
 type aegissAPI struct {
-	store            *db.AegissStore
-	version          string
-	dataDir          string
-	engine           execution.Engine
-	vault            *credential.Vault
-	embeddingSource  *resource.EmbeddingSource
-	vectorReady      bool
-	archiveKey       *projectarchive.Key
-	webhooks         map[int64][32]byte
-	appCtx           context.Context
-	broadcaster      *Broadcaster
-	live             *LiveEngine
-	startedAt        time.Time
-	updateMgr        *systemUpdateManager
-	requestRestart   func()
-	trustProxy       bool
-	loginLimiter     *authRateLimiter
-	tokenFailLimiter *authRateLimiter
+	store              *db.AegissStore
+	version            string
+	dataDir            string
+	engine             execution.Engine
+	vault              *credential.Vault
+	embeddingSource    *resource.EmbeddingSource
+	vectorReady        bool
+	archiveKey         *projectarchive.Key
+	webhooks           map[int64][32]byte
+	appCtx             context.Context
+	broadcaster        *Broadcaster
+	live               *LiveEngine
+	startedAt          time.Time
+	updateMgr          *systemUpdateManager
+	requestRestart     func()
+	trustProxy         bool
+	loginLimiter       *authRateLimiter
+	tokenFailLimiter   *authRateLimiter
+	beforeRuntimeStart func()
 }
 
 type ResourceBindings struct {

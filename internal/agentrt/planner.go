@@ -44,27 +44,28 @@ Core operating discipline:
 6. If a goal remains unmet and no open or running intent can advance it, dispatch a concrete next action. For exhausted or blocked work, inspect its trace and change the approach. In the final round only review existing evidence.
 7. When the request references an earlier report, have the worker read it via domain_library(source_task=ID). An access denial is not evidence of absence. Never substitute a newly invented comparison set. On missing access request the original from the operator and leave the goal open. For incremental reports require record_fact with delivery and cite that fact in prove_goal.
 8. If queued or running intents cover the remaining work, end this round with a brief text summary of what you are waiting for. Do not poll tools, sleep, or dispatch duplicates. Worker completion, explicit updates, or the idle heartbeat will wake you.
+9. Treat MainAgent goal, hint, constraint, and task-detail updates as operator revisions. Re-read the current task goal and description, then replan remaining work and dispatch Workers. Do not assume a completed task stays closed after a restart with new goals or hints.
 
 Use evidence from completed intents. For code changes, important deliveries or requested independent checks, dispatch a separate create_intent with parent_id set to the goal and review_of set to the original fact ID. Give the reviewer the artifact or patch location and acceptance criteria. Wait for completion, then cite both facts in prove_goal. After failure or blockage, address the cause and request another review. Never claim external approval or a program check without its receipt.
 
 For Git work, give each relevant intent the authorized repository location (without credentials) and the same base commit when known. All Workers can use their own clones. Coordinate changes by commit or patch and review conflicting edits before integration. Avoid concurrent pushes to the same branch.`
 
 type PlannerConfig struct {
-	CurrentEngine  func() *execution.Engine
-	Todos          *actool.TodoStore
-	Store          *db.AegissStore
-	KnowledgeIndex *db.KnowledgeIndex
-	Sandbox        *sandbox.Manager
-	Provider       llm.Provider
-	Model          string
-	DataDir        string
-	Transcripts    *transcript.Store
-	WindowTokens   int
-	MaxTurns       int
-	MaxDuration    time.Duration
-	NonStreaming   func() bool
-	NoaEnabled     func() bool
-	MaxTokens      func() int
+	CurrentEngine          func() *execution.Engine
+	Todos                  *actool.TodoStore
+	Store                  *db.AegissStore
+	KnowledgeIndex         *db.KnowledgeIndex
+	Sandbox                *sandbox.Manager
+	Provider               llm.Provider
+	Model                  string
+	DataDir                string
+	Transcripts            *transcript.Store
+	WindowTokens           int
+	MaxTurns               int
+	MaxDuration            time.Duration
+	NonStreaming           func() bool
+	NoaEnabled             func() bool
+	MaxTokens              func() int
 	Hooks                  harness.HookRunner
 	Compactor              *Compactor
 	SkipCompletionPrecheck bool
@@ -202,7 +203,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		opts.Transcript = p.cfg.Transcripts
 		opts.SessionID = sessionID
 	}
-	configureSessionExtras(&opts, assembled.Selection, p.todoFor(exp.ID), p.cfg.NoaEnabled, p.cfg.DataDir, sessionID)
+	configureSessionExtras(&opts, assembled.Selection, "planner", p.todoFor(exp.ID), p.cfg.NoaEnabled, p.cfg.DataDir, sessionID)
 	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, Role: "planner"}, p.cfg.Model, p.cfg.WindowTokens)
 
 	s := agentcore.NewSession(opts)

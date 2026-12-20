@@ -19,6 +19,7 @@ type Choice = {
   group: string;
   supported_by?: string[];
   unavailable?: "role" | "automatic";
+  default_off?: boolean;
 };
 type Catalog = {
   revision: number;
@@ -56,6 +57,9 @@ const labels: Record<string, string> = {
   add_constraint: "添加约束",
   get_worker_output: "查看执行结果",
   get_worker_trace: "查看执行轨迹",
+  get_task_status: "查看任务状态",
+  update_task: "修改任务目标或描述",
+  revise_and_restart: "修订并重启任务",
   list_worker_traces: "列出执行轨迹",
   search_all_worker_traces: "搜索执行轨迹",
   kill_worker: "终止执行者",
@@ -149,8 +153,9 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
   }
   if (!data) return panel(status);
   const all = data.catalog.filter((c) => !c.unavailable).map((c) => c.key);
+  const defaults = data.catalog.filter((c) => !c.unavailable && !c.default_off).map((c) => c.key);
   const selection = (draft ?? data).tools;
-  const selected = new Set(selection ?? all);
+  const selected = new Set(selection ?? defaults);
   const current = all.filter((key) => selected.has(key));
   function checked(c: Choice) {
     return !c.unavailable && selected.has(c.key);
