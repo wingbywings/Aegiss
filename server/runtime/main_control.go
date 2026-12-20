@@ -257,13 +257,18 @@ func (a *aegissAPI) mainReviseAndRestart(ctx context.Context, exp *db.Exploratio
 	}
 
 	restarted := false
+	var reopen *db.RestartResult
 	switch exp.Status {
 	case "achieved", "failed", "cancelled":
-		restartedExp, err := a.live.Restart(ctx, a.appCtx, exp.ID)
+		if a.live == nil {
+			return nil, errors.New("engine unavailable")
+		}
+		res, err := a.live.reopenWithoutStart(ctx, exp.ID)
 		if err != nil {
 			return nil, err
 		}
-		exp = restartedExp
+		reopen = res
+		exp = res.Exploration
 		restarted = true
 	case "open", "paused":
 	default:
@@ -309,7 +314,18 @@ func (a *aegissAPI) mainReviseAndRestart(ctx context.Context, exp *db.Exploratio
 		constraintIDs = append(constraintIDs, id)
 	}
 
-	if exp.Status == "paused" {
+	if updated, err := a.store.GetExploration(ctx, exp.ID); err != nil || updated == nil {
+		return nil, fmt.Errorf("revision accepted, refresh task #%d to verify status", exp.ID)
+	} else {
+		exp = updated
+	}
+	if restarted {
+		reopen.Exploration = exp
+		if a.beforeRuntimeStart != nil {
+			a.beforeRuntimeStart()
+		}
+		a.live.startRestarted(a.appCtx, reopen, true)
+	} else if exp.Status == "paused" {
 		if err := a.live.Resume(exp.ID); err != nil {
 			return nil, err
 		}

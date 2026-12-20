@@ -849,7 +849,9 @@ func (le *LiveEngine) waitCancelledRuntime(ctx context.Context, expID int64, for
 	}
 }
 
-func (le *LiveEngine) Restart(ctx, rootCtx context.Context, expID int64) (*db.Exploration, error) {
+// reopenWithoutStart reopens a terminal task without launching Planner or Workers.
+// Callers that still need to persist revisions must do so before startRestarted.
+func (le *LiveEngine) reopenWithoutStart(ctx context.Context, expID int64) (*db.RestartResult, error) {
 	if le == nil || le.store == nil {
 		return nil, errors.New("engine unavailable")
 	}
@@ -861,14 +863,29 @@ func (le *LiveEngine) Restart(ctx, rootCtx context.Context, expID int64) (*db.Ex
 		return nil, err
 	}
 	_ = le.waitCancelledRuntime(context.Background(), expID, true)
+	return res, nil
+}
+
+func (le *LiveEngine) startRestarted(rootCtx context.Context, res *db.RestartResult, wakeNow bool) {
+	if le == nil || res == nil || res.Exploration == nil {
+		return
+	}
 	fromAchieved := res.PreviousStatus == "achieved"
 	le.startRuntime(rootCtx, res.Exploration, startOptions{
 		trigger:          agentrt.TriggerEvent{Kind: "restart", Detail: "Operator restarted task"},
 		holdAutoComplete: fromAchieved,
-		wakeNow:          !fromAchieved || res.HasPendingWork,
+		wakeNow:          wakeNow,
 	})
-	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "open"})
-	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "open"})
+	le.bc.PublishStatus(expStreamKey(res.Exploration.ID), StreamStatus{Status: "open"})
+	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: res.Exploration.ID, Status: "open"})
+}
+
+func (le *LiveEngine) Restart(ctx, rootCtx context.Context, expID int64) (*db.Exploration, error) {
+	res, err := le.reopenWithoutStart(ctx, expID)
+	if err != nil {
+		return nil, err
+	}
+	le.startRestarted(rootCtx, res, res.PreviousStatus != "achieved" || res.HasPendingWork)
 	return res.Exploration, nil
 }
 
@@ -1241,21 +1258,21 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64) {
 		}
 		le.compactor.SetProvider(res.Provider, res.Model)
 		planner := agentrt.NewPlanner(agentrt.PlannerConfig{
-			CurrentEngine:  le.engine.Load,
-			KnowledgeIndex: le.engine.Load().KnowledgeIndex(exp.ProjectID),
-			Todos:          todos,
-			Store:          le.store,
-			Sandbox:        le.engine.Load().Sandbox,
-			Provider:       res.Provider,
-			Model:          res.Model,
-			DataDir:        le.engine.Load().DataDir,
-			Transcripts:    le.transcripts,
-			WindowTokens:   res.WindowTokens,
-			MaxTurns:       plannerMaxTurns,
-			MaxDuration:    plannerMaxDur,
-			NonStreaming:   func() bool { return !res.Streaming },
-			NoaEnabled:     noaEnabled,
-			MaxTokens:      func() int { return res.MaxTokens },
+			CurrentEngine:          le.engine.Load,
+			KnowledgeIndex:         le.engine.Load().KnowledgeIndex(exp.ProjectID),
+			Todos:                  todos,
+			Store:                  le.store,
+			Sandbox:                le.engine.Load().Sandbox,
+			Provider:               res.Provider,
+			Model:                  res.Model,
+			DataDir:                le.engine.Load().DataDir,
+			Transcripts:            le.transcripts,
+			WindowTokens:           res.WindowTokens,
+			MaxTurns:               plannerMaxTurns,
+			MaxDuration:            plannerMaxDur,
+			NonStreaming:           func() bool { return !res.Streaming },
+			NoaEnabled:             noaEnabled,
+			MaxTokens:              func() int { return res.MaxTokens },
 			Hooks:                  guard.New(le.coordinator, &steerHook{}),
 			Compactor:              le.compactor,
 			SkipCompletionPrecheck: rt.holdAutoComplete.Load(),

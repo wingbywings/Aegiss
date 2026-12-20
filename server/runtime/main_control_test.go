@@ -79,6 +79,75 @@ func TestMainReviseAndRestartHandsWorkBackToPlanner(t *testing.T) {
 	}
 }
 
+func TestMainReviseAndRestartPersistsConstraintsBeforeRuntime(t *testing.T) {
+	ctx, store := openRuntimeTestStore(t)
+	if err := store.SetInitialPassword(ctx, []byte("fixture-password")); err != nil {
+		t.Fatal(err)
+	}
+	project, err := store.CreateProject(ctx, "main-revise-order", "main-revise-order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, err := store.CreateExploration(ctx, project.ID, nil, "old brief", "old goal", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := store.ExplorationGraph(exp.ID)
+	if _, err := graph.AddNode(ctx, db.NodeKindGoal, map[string]any{"summary": "keep queued work"}, 0, db.StateGoalOpen, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	intentID, err := graph.AddNode(ctx, db.NodeKindIntent, map[string]any{"summary": "resume later"}, 0, db.StateIntentOpen, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetExplorationStatus(ctx, exp.ID, "cancelled", "stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	live := NewLiveEngine(store, execution.Engine{Store: store, DataDir: t.TempDir()}, NewBroadcaster())
+	t.Cleanup(live.Shutdown)
+	api := &aegissAPI{store: store, live: live, appCtx: context.Background(), broadcaster: live.bc, dataDir: t.TempDir()}
+	goal := "revised goal"
+	api.beforeRuntimeStart = func() {
+		live.mu.Lock()
+		_, running := live.runtimes[exp.ID]
+		live.mu.Unlock()
+		if running {
+			t.Fatal("runtime started before revisions were persisted")
+		}
+		current, err := store.GetExploration(ctx, exp.ID)
+		if err != nil || current == nil || current.Goal != goal || current.Status != "open" {
+			t.Fatalf("details not persisted before runtime start: %+v %v", current, err)
+		}
+		intent, err := graph.GetNode(ctx, intentID)
+		if err != nil || intent == nil || intent.State != db.StateIntentOpen {
+			t.Fatalf("queued intent claimed before revisions: %+v %v", intent, err)
+		}
+		constraints, err := graph.ListConstraints(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(constraints) != 1 || constraints[0].Mode != "deny" || constraints[0].Rule != "do not run bash" {
+			t.Fatalf("constraint missing before runtime start: %+v", constraints)
+		}
+	}
+
+	out, err := api.runMainControlTool(ctx, exp.ID, "revise_and_restart", mainControlArgs{
+		Goal: &goal,
+		Constraints: []struct {
+			Mode string `json:"mode"`
+			Rule string `json:"rule"`
+		}{{Mode: "deny", Rule: "do not run bash"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, _ := out.(map[string]any)
+	if result["status"] != "open" || result["restarted"] != true || result["goal"] != goal {
+		t.Fatalf("unexpected revise result: %#v", result)
+	}
+}
+
 func TestMainAgentDefaultAssemblyIsManager(t *testing.T) {
 	ctx, store := openRuntimeTestStore(t)
 	if err := store.SetInitialPassword(ctx, []byte("fixture-password")); err != nil {
