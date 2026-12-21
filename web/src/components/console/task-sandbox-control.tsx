@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import Link from "next/link";
 
+import { ModuleBlock } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/locale";
@@ -53,28 +54,30 @@ export function TaskSandboxControl({ taskId }: { taskId: number }) {
   const ready = docker?.enabled && docker.available && !docker.error;
 
   return (
-    <section className="space-y-4 rounded-xl border bg-card p-4 text-sm" aria-busy={busy}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">{t("执行模式", "Execution mode")}</span>
-        {status && (
-          <Badge variant="secondary">{local ? t("本地模式", "Local") : t("Docker 沙箱", "Docker sandbox")}</Badge>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          <Button asChild size="sm" variant="outline">
-            <Link href="/settings/?tab=sandbox">{t("实例沙箱设置", "Instance sandbox settings")}</Link>
-          </Button>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={load}>
-            {busy ? t("处理中…", "Working…") : t("刷新", "Refresh")}
-          </Button>
+    <section className="space-y-3 text-sm" aria-busy={busy}>
+      <ModuleBlock>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{t("执行模式", "Execution mode")}</span>
+          {status && (
+            <Badge variant="secondary">{local ? t("本地模式", "Local") : t("Docker 沙箱", "Docker sandbox")}</Badge>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <Button asChild size="sm" variant="outline">
+              <Link href="/settings/?tab=sandbox">{t("实例沙箱设置", "Instance sandbox settings")}</Link>
+            </Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={load}>
+              {busy ? t("处理中…", "Working…") : t("刷新", "Refresh")}
+            </Button>
+          </div>
         </div>
-      </div>
+      </ModuleBlock>
       {err && (
         <p role="alert" className="break-words text-destructive">
           {err}
         </p>
       )}
       {local && (
-        <>
+        <ModuleBlock title={t("本地执行", "Local execution")}>
           {(status?.available === false || Boolean(status?.error)) && (
             <p role="alert" className="break-words text-destructive">
               {t(
@@ -107,7 +110,7 @@ export function TaskSandboxControl({ taskId }: { taskId: number }) {
               )}
             </dd>
           </dl>
-        </>
+        </ModuleBlock>
       )}
       {docker && !ready && (
         <p role="alert" className="break-words text-destructive">
@@ -115,7 +118,7 @@ export function TaskSandboxControl({ taskId }: { taskId: number }) {
         </p>
       )}
       {docker && ready && (
-        <>
+        <ModuleBlock title={t("容器状态", "Container")}>
           <p className="break-all text-muted-foreground">
             {[container?.image || docker.image, container?.network || docker.network].filter(Boolean).join(" · ")}
           </p>
@@ -150,7 +153,7 @@ export function TaskSandboxControl({ taskId }: { taskId: number }) {
               )}
             </div>
           </div>
-        </>
+        </ModuleBlock>
       )}
     </section>
   );

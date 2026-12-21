@@ -30,6 +30,8 @@ import {
   MessageSquare,
   Moon,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   Settings2,
   ShieldAlert,
@@ -44,6 +46,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { consoleCopy } from "@/lib/console-i18n";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { useLocale } from "@/lib/locale";
@@ -65,6 +68,7 @@ import { resolveSettings } from "@/lib/settings-sections";
 import { Connectivity } from "./connectivity";
 
 const PROJECT_STORAGE_KEY = "aegiss.console.project_id";
+const SIDEBAR_COLLAPSED_KEY = "aegiss.console.sidebar_collapsed";
 
 type ConsoleContextValue = {
   projects: ProjectSummary[];
@@ -145,6 +149,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [eventTick, setEventTick] = useState(0);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [projectError, setProjectError] = useState("");
@@ -214,8 +219,28 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     const darkMode = getLocalStorageValue("desk-dark") === "true";
     document.documentElement.classList.toggle("dark", darkMode);
     setDark(darkMode);
+    setCollapsed(getLocalStorageValue(SIDEBAR_COLLAPSED_KEY) === "true");
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((value) => {
+      const next = !value;
+      setLocalStorageValue(SIDEBAR_COLLAPSED_KEY, String(next));
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "b") return;
+      if (window.matchMedia("(max-width: 1023px)").matches) return;
+      event.preventDefault();
+      toggleCollapsed();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleCollapsed]);
 
   useEffect(() => {
     const syncProject = (id: string | null) => {
@@ -419,30 +444,53 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     );
   }
 
+  const railLabel = collapsed ? "lg:hidden" : "";
   const sidebarBody = (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto overscroll-contain bg-sidebar p-3">
-      <div className="flex items-center justify-between px-1">
+    <div
+      className={`flex h-full flex-col gap-3 overflow-y-auto overscroll-contain bg-sidebar p-3 ${
+        collapsed ? "lg:items-center lg:px-1.5" : ""
+      }`}
+    >
+      <div className={`flex items-center justify-between px-1 ${collapsed ? "lg:flex-col lg:gap-2 lg:px-0" : ""}`}>
         <Link
           href="/tasks/"
           onClick={() => setMobileOpen(false)}
           className="flex items-center gap-2.5 font-semibold text-sm"
+          title={copy.brand}
         >
           <img src="/aegiss-icon-192.png" alt="" className="size-7 rounded-md" />
-          <span>{copy.brand}</span>
+          <span className={railLabel}>{copy.brand}</span>
         </Link>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="lg:hidden"
-          aria-label={copy.closeMenu}
-          onClick={() => setMobileOpen(false)}
-        >
-          <X className="size-4" />
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="hidden lg:inline-flex"
+            aria-label={collapsed ? copy.expandSidebar : copy.collapseSidebar}
+            title={collapsed ? copy.expandSidebar : copy.collapseSidebar}
+            aria-pressed={collapsed}
+            onClick={toggleCollapsed}
+          >
+            {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="lg:hidden"
+            aria-label={copy.closeMenu}
+            onClick={() => setMobileOpen(false)}
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
       </div>
 
-      <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50 p-2 text-blue-800 dark:border-blue-400/30 dark:bg-blue-500/10 dark:text-blue-200">
-        <div className="flex items-center gap-1">
+      <div
+        className={`space-y-1.5 rounded-xl border border-blue-200 bg-blue-50 p-2 text-blue-800 dark:border-blue-400/30 dark:bg-blue-500/10 dark:text-blue-200 ${
+          collapsed ? "lg:w-full lg:border-0 lg:bg-transparent lg:p-0 dark:lg:bg-transparent" : ""
+        }`}
+      >
+        <div className={`flex items-center gap-1 ${collapsed ? "lg:hidden" : ""}`}>
           <label htmlFor="project-id" className="mr-auto flex items-center gap-1.5 pl-1 font-semibold text-xs">
             <Layers className="size-4" />
             {copy.projectLabel}
@@ -464,7 +512,25 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             </Button>
           )}
         </div>
-        <div className="relative">
+        {collapsed && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon"
+                className="mx-auto hidden size-9 lg:inline-flex"
+                aria-label={copy.projectLabel}
+                onClick={toggleCollapsed}
+              >
+                <Layers className="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {projects.find((p) => String(p.id) === projectId)?.name ?? copy.projectLabel}
+            </TooltipContent>
+          </Tooltip>
+        )}
+        <div className={`relative ${collapsed ? "lg:hidden" : ""}`}>
           <select
             id="project-id"
             value={projectId}
@@ -490,8 +556,12 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
 
       <nav className="min-h-0 flex-1 space-y-3 overflow-y-auto [@media(max-height:480px)]:flex-none">
         {NAV_GROUPS.map(({ label, items }) => (
-          <section key={label} aria-label={copy[label]} className="space-y-1 not-first:border-t not-first:pt-3">
-            <h2 className="px-2.5 pb-1 font-medium text-muted-foreground text-xs">{copy[label]}</h2>
+          <section
+            key={label}
+            aria-label={copy[label]}
+            className={`space-y-1 not-first:border-t not-first:pt-3 ${collapsed ? "lg:w-full" : ""}`}
+          >
+            <h2 className={`px-2.5 pb-1 font-medium text-muted-foreground text-xs ${railLabel}`}>{copy[label]}</h2>
             {items.map(({ href, key, icon: Icon }) => {
               const active = settingsKey
                 ? key === settingsKey
@@ -499,52 +569,69 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               const separator = href.includes("?") ? "&" : "?";
               const projectQuery =
                 projectId && key !== "navApprovals" && key !== "navDomains" ? `${separator}project=${projectId}` : "";
-              return (
+              const link = (
                 <Link
                   key={href}
                   href={href + projectQuery}
                   aria-current={active ? "page" : undefined}
+                  title={copy[key]}
                   onClick={() => setMobileOpen(false)}
-                  className={`flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
+                  className={`relative flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
+                    collapsed ? "lg:justify-center lg:px-0" : ""
+                  } ${
                     active
                       ? "bg-sidebar-primary/10 font-medium text-sidebar-accent-foreground"
                       : "text-sidebar-foreground/80 hover:bg-sidebar-accent"
                   }`}
                 >
                   <Icon className="size-4 shrink-0" />
-                  <span>{copy[key]}</span>
+                  <span className={railLabel}>{copy[key]}</span>
                   {key === "navApprovals" && pendingApprovals > 0 && (
-                    <Badge variant="destructive" className="ml-auto h-5 px-1.5 text-[11px]">
+                    <Badge
+                      variant="destructive"
+                      className={`ml-auto h-5 px-1.5 text-[11px] ${
+                        collapsed ? "lg:absolute lg:top-0.5 lg:right-0.5 lg:ml-0 lg:h-4 lg:min-w-4 lg:px-1" : ""
+                      }`}
+                    >
                       {pendingApprovals}
                     </Badge>
                   )}
                 </Link>
+              );
+              if (!collapsed) return link;
+              return (
+                <Tooltip key={href}>
+                  <TooltipTrigger asChild>{link}</TooltipTrigger>
+                  <TooltipContent side="right">{copy[key]}</TooltipContent>
+                </Tooltip>
               );
             })}
           </section>
         ))}
       </nav>
 
-      <div className="space-y-1.5 border-t pt-3">
+      <div className={`space-y-1.5 border-t pt-3 ${collapsed ? "lg:w-full" : ""}`}>
         <Button
           variant="ghost"
           size="sm"
-          className="w-full justify-start gap-2 text-xs"
+          className={`w-full justify-start gap-2 text-xs ${collapsed ? "lg:justify-center lg:px-0" : ""}`}
+          title={locale === "zh" ? "个人偏好" : "Preferences"}
           onClick={() => showPreferences(true)}
         >
           <SlidersHorizontal />
-          {locale === "zh" ? "个人偏好" : "Preferences"}
+          <span className={railLabel}>{locale === "zh" ? "个人偏好" : "Preferences"}</span>
         </Button>
-        <div className="flex items-center gap-1.5">
+        <div className={`flex items-center gap-1.5 ${collapsed ? "lg:flex-col" : ""}`}>
           <Button
             variant="outline"
             size="sm"
-            className="flex-1 justify-start gap-2 text-xs"
+            className={`flex-1 justify-start gap-2 text-xs ${collapsed ? "lg:size-8 lg:flex-none lg:justify-center lg:px-0" : ""}`}
             onClick={() => changeLocale(locale === "zh" ? "en" : "zh")}
             aria-label={copy.localeLabel}
+            title={copy.localeLabel}
           >
             <Languages className="size-3.5" />
-            <span>{locale === "zh" ? "中文 / EN" : "EN / 中文"}</span>
+            <span className={railLabel}>{locale === "zh" ? "中文 / EN" : "EN / 中文"}</span>
           </Button>
           <Button variant="outline" size="icon" className="size-8" onClick={toggleTheme} aria-label={copy.themeToggle}>
             {dark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
@@ -553,7 +640,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             <LogOut className="size-3.5" />
           </Button>
         </div>
-        <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-muted-foreground">
+        <div className={`flex items-center justify-between px-1 pt-1 text-[11px] text-muted-foreground ${railLabel}`}>
           <span>{copy.legalCopyright}</span>
           <span className="flex items-center gap-1.5">
             <a
@@ -612,7 +699,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             </select>
             {locale === "zh" ? "Shift + Enter 换行" : "Shift + Enter for a new line"}
           </label>
-          <div className="space-y-1 border-t pt-3 text-xs text-muted-foreground">
+          <div className="space-y-1 border-t pt-3 text-muted-foreground text-xs">
             <p className="font-medium text-foreground">{copy.legalNoticeLabel}</p>
             <p>{copy.legalCopyright}</p>
             <p>{copy.legalLicense}</p>
@@ -679,54 +766,58 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           </form>
         </DialogContent>
       </Dialog>
-      <div className="react-console flex min-h-screen bg-background text-foreground">
-        {mobileOpen && (
-          <button
-            type="button"
-            aria-label={copy.closeMenu}
-            className="fixed inset-0 z-40 bg-black/40 lg:hidden"
-            onClick={() => setMobileOpen(false)}
-          />
-        )}
-        <aside
-          id="console-sidebar"
-          className={`fixed top-0 left-0 z-40 h-dvh w-64 shrink-0 border-r shadow-lg lg:sticky lg:z-auto lg:block lg:w-60 lg:shadow-none ${mobileOpen ? "block" : "hidden"}`}
-        >
-          {sidebarBody}
-        </aside>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-12 items-center justify-between border-b px-4 lg:hidden">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={copy.openMenu}
-              aria-controls="console-sidebar"
-              aria-expanded={mobileOpen}
-              onClick={() => setMobileOpen(true)}
-            >
-              <Menu className="size-4" />
-            </Button>
-            <span className="font-semibold text-sm">{copy.brand}</span>
-            <Link href="/approvals/">
-              {pendingApprovals > 0 && <Badge variant="destructive">{pendingApprovals}</Badge>}
-            </Link>
-          </header>
-          <main
-            key={settingsKey ?? (pathname.startsWith("/approvals") ? "approvals" : projectId)}
-            className="min-w-0 flex-1 p-4 md:p-6"
+      <TooltipProvider>
+        <div className="react-console flex min-h-screen bg-background text-foreground">
+          {mobileOpen && (
+            <button
+              type="button"
+              aria-label={copy.closeMenu}
+              className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+              onClick={() => setMobileOpen(false)}
+            />
+          )}
+          <aside
+            id="console-sidebar"
+            className={`fixed top-0 left-0 z-40 h-dvh w-64 shrink-0 border-r shadow-lg transition-[width] duration-200 lg:sticky lg:z-auto lg:block lg:shadow-none ${
+              collapsed ? "lg:w-14" : "lg:w-60"
+            } ${mobileOpen ? "block" : "hidden"}`}
           >
-            <Connectivity locale={locale} />
-            {!settingsKey && <RecordingControl compact />}
-            {authError ? (
-              <div role="alert">
-                {authError} <Button onClick={() => void loadWorkspace()}>{copy.refresh}</Button>
-              </div>
-            ) : (
-              children
-            )}
-          </main>
+            {sidebarBody}
+          </aside>
+          <div className="flex min-w-0 flex-1 flex-col">
+            <header className="flex h-12 items-center justify-between border-b px-4 lg:hidden">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={copy.openMenu}
+                aria-controls="console-sidebar"
+                aria-expanded={mobileOpen}
+                onClick={() => setMobileOpen(true)}
+              >
+                <Menu className="size-4" />
+              </Button>
+              <span className="font-semibold text-sm">{copy.brand}</span>
+              <Link href="/approvals/">
+                {pendingApprovals > 0 && <Badge variant="destructive">{pendingApprovals}</Badge>}
+              </Link>
+            </header>
+            <main
+              key={settingsKey ?? (pathname.startsWith("/approvals") ? "approvals" : projectId)}
+              className="min-w-0 flex-1 p-4 md:p-6"
+            >
+              <Connectivity locale={locale} />
+              {!settingsKey && <RecordingControl compact />}
+              {authError ? (
+                <div role="alert">
+                  {authError} <Button onClick={() => void loadWorkspace()}>{copy.refresh}</Button>
+                </div>
+              ) : (
+                children
+              )}
+            </main>
+          </div>
         </div>
-      </div>
+      </TooltipProvider>
     </ConsoleContext.Provider>
   );
 }

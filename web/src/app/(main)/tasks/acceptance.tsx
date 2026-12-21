@@ -229,7 +229,7 @@ export function ExecutionHistory({ task }: { task: number }) {
   }
   const last = entries.at(-1);
   return (
-    <details className="border-t pt-3 text-xs">
+    <details className="text-xs">
       <summary className="cursor-pointer font-medium">
         {zh ? "修订历史与执行记录" : "Revision and execution history"}
       </summary>

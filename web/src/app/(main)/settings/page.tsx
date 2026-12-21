@@ -180,30 +180,51 @@ export default function SettingsPage() {
           <span className="text-muted-foreground text-xs">#{domain.id}</span>
         </div>
       )}
-      <div className="md:hidden">
-        <select
-          aria-label={t("配置分类", "Settings section")}
-          className={selectClass}
-          value={external ? outboundMCP.pages[0][0] : tab}
-          onChange={(e) => go(e.target.value)}
+      {section.navKey === "navModels" ? (
+        <Tabs
+          activationMode="manual"
+          value={tab}
+          onValueChange={(id) => {
+            if (id !== tab) go(id);
+          }}
         >
-          {sections.map((s) =>
-            s.id === outboundMCP.id ? (
-              <option key={s.id} value={outboundMCP.pages[0][0]}>
-                {t(outboundMCP.name[0], outboundMCP.name[1])}
-              </option>
-            ) : (
-              <optgroup key={s.id} label={s.name ? t(s.name[0], s.name[1]) : title}>
-                {s.pages.map(([id, z, e]) => (
-                  <option key={id} value={id}>
-                    {t(z, e)}
-                  </option>
-                ))}
-              </optgroup>
-            ),
-          )}
-        </select>
-      </div>
+          <TabsList
+            aria-label={title}
+            className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto [&>button]:min-h-8"
+          >
+            {section.pages.map(([id, z, e]) => (
+              <TabsTrigger key={id} value={id}>
+                {t(z, e)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      ) : (
+        <div className="md:hidden">
+          <select
+            aria-label={t("配置分类", "Settings section")}
+            className={selectClass}
+            value={external ? outboundMCP.pages[0][0] : tab}
+            onChange={(e) => go(e.target.value)}
+          >
+            {sections.map((s) =>
+              s.id === outboundMCP.id ? (
+                <option key={s.id} value={outboundMCP.pages[0][0]}>
+                  {t(outboundMCP.name[0], outboundMCP.name[1])}
+                </option>
+              ) : (
+                <optgroup key={s.id} label={s.name ? t(s.name[0], s.name[1]) : title}>
+                  {s.pages.map(([id, z, e]) => (
+                    <option key={id} value={id}>
+                      {t(z, e)}
+                    </option>
+                  ))}
+                </optgroup>
+              ),
+            )}
+          </select>
+        </div>
+      )}
       <div className="hidden md:block space-y-3">
         {sections.length > 1 && (
           <Tabs
@@ -223,7 +244,7 @@ export default function SettingsPage() {
             </TabsList>
           </Tabs>
         )}
-        {!external && (
+        {!external && section.navKey !== "navModels" && (
           <nav className="flex flex-wrap gap-1">
             {section.pages.map(([id, z, e]) => (
               <Button

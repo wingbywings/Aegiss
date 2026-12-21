@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 
+import { ListPager, ModuleBlock, usePagedItems } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,7 +21,6 @@ import { type Exploration, RuntimeAPIError, runtimeFetch, runtimeMutate } from "
 import { ArtifactImport, type ImportSource } from "./artifact-import";
 import { MarkdownFileView } from "./markdown-file-view";
 import { materialError } from "./material-upload";
-import { ResearchContinue } from "./research-continue";
 import { artifactKindLabel } from "./task-dependencies";
 
 type Props = {
@@ -30,6 +30,7 @@ type Props = {
   current?: Exploration;
   fileChanges?: number;
   onChanged?: () => void;
+  embedded?: boolean;
 };
 type Item = ImportSource & {
   summary: string;
@@ -322,7 +323,7 @@ export function PublishArtifact({ project, task, path, disabled }: Props & { pat
 
 export function ArtifactLibrary(props: Props) {
   const { locale } = useLocale();
-  if (!props.task) return <ArtifactList key={props.project} {...props} />;
+  if (!props.task || props.embedded) return <ArtifactList key={props.task ?? props.project} {...props} />;
   return (
     <details className="min-w-0 rounded-xl border bg-card p-4 text-sm">
       <summary className="cursor-pointer font-medium">{consoleCopy[locale].navArtifacts}</summary>
@@ -405,6 +406,7 @@ function ArtifactList({
   const [busy, wait] = useState(false);
   const [pages, page] = useState<number[]>([]);
   const [preview, show] = useState<number>();
+  const paged = usePagedItems(items, `${query}|${kind}|${pages.join("-")}|${items.map((item) => item.id).join(",")}`);
   const root = base(project);
   useEffect(() => {
     function reload() {
@@ -497,50 +499,47 @@ function ArtifactList({
     }
   }
   return (
-    <div className={task ? "mt-3 space-y-3" : "space-y-4 text-sm"}>
-      {!picker && (
+    <div className={task ? "space-y-3" : "space-y-4 text-sm"}>
+      {!picker && task && (
         <p className="text-muted-foreground text-xs">
-          {task
-            ? t(
-                "资料可引用或取消引用。文件和程序可单个或批量导入工作区。已结束任务只复制文件。",
-                "Pin or unpin materials. Import files and programs individually or in batches. Ended tasks only receive copies.",
-              )
-            : t(
-                "从领域资料或任务文件中选择文件发布。只有已发布的版本可供 Agent 检索。",
-                "Publish files from domain materials or a task. Agents can search published versions only.",
-              )}
+          {t(
+            "资料可引用或取消引用。文件和程序可单个或批量导入工作区。已结束任务只复制文件。",
+            "Pin or unpin materials. Import files and programs individually or in batches. Ended tasks only receive copies.",
+          )}
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {!picker && (
-          <select
-            name="filterArtifactKind"
-            aria-label={t("筛选成果类型", "Filter by artifact type")}
-            className="h-9 rounded-md border bg-background px-2 text-sm"
-            value={kind}
+      <ModuleBlock title={picker ? undefined : t("筛选与搜索", "Filter and search")}>
+        <div className="flex flex-wrap items-center gap-2">
+          {!picker && (
+            <select
+              name="filterArtifactKind"
+              aria-label={t("筛选成果类型", "Filter by artifact type")}
+              className="h-9 rounded-md border bg-background px-2 text-sm"
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value);
+                show(undefined);
+                page([]);
+              }}
+            >
+              <option value="">{t("全部类型", "All types")}</option>
+              <option value="material">{artifactKindLabel("material", zh)}</option>
+              <option value="file">{artifactKindLabel("file", zh)}</option>
+            </select>
+          )}
+          <Input
+            aria-label={t("搜索名称、摘要或正文", "Search name, summary or text")}
+            className="min-w-40 flex-1"
+            placeholder={t("搜索名称、摘要或正文", "Search name, summary or text")}
+            value={query}
             onChange={(e) => {
-              setKind(e.target.value);
               show(undefined);
+              search(e.target.value);
               page([]);
             }}
-          >
-            <option value="">{t("全部类型", "All types")}</option>
-            <option value="material">{artifactKindLabel("material", zh)}</option>
-            <option value="file">{artifactKindLabel("file", zh)}</option>
-          </select>
-        )}
-        <Input
-          aria-label={t("搜索名称、摘要或正文", "Search name, summary or text")}
-          className="min-w-40 flex-1"
-          placeholder={t("搜索名称、摘要或正文", "Search name, summary or text")}
-          value={query}
-          onChange={(e) => {
-            show(undefined);
-            search(e.target.value);
-            page([]);
-          }}
-        />
-      </div>
+          />
+        </div>
+      </ModuleBlock>
       {canImport && (kind !== "material" || selected.length > 0) && (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={!selected.length || busy} onClick={() => start(selected)}>
@@ -588,7 +587,7 @@ function ArtifactList({
             : t("暂无匹配的成果", "No matching versions")}
         </p>
       )}
-      {items.map((a) => {
+      {paged.items.map((a) => {
         const dep = dependencies.get(a.id);
         const material = a.kind === "material";
         const checked = selected.some((v) => v.id === a.id);
@@ -608,10 +607,10 @@ function ArtifactList({
             <label
               htmlFor={`workspace-artifact-${a.id}`}
               key={a.id}
-              className="flex cursor-pointer items-center gap-3 border-t py-2"
+              className="flex cursor-pointer items-center gap-3 rounded-lg border border-background/70 bg-background/75 px-3 py-2 dark:border-white/10 dark:bg-background/40"
             >
               {selector}
-              <span className="min-w-0 wrap-anywhere text-sm">
+              <span className="wrap-anywhere min-w-0 text-sm">
                 <strong>{a.name}</strong> · v{a.version} · #{a.id}
                 <span className="block text-muted-foreground text-xs">
                   {a.source_task ? `${t("任务", "Task")} #${a.source_task} · ` : ""}
@@ -626,7 +625,10 @@ function ArtifactList({
             </label>
           );
         return (
-          <article key={a.id} className="min-w-0 space-y-2 border-t pt-3 [overflow-wrap:anywhere]">
+          <article
+            key={a.id}
+            className="min-w-0 space-y-2 rounded-lg border border-background/70 bg-background/75 p-3 [overflow-wrap:anywhere] dark:border-white/10 dark:bg-background/40"
+          >
             <div className="flex flex-wrap items-center gap-2">
               {selector}
               <strong>{a.name}</strong>
@@ -703,9 +705,6 @@ function ArtifactList({
               <a className="underline" href={`${root}/${a.id}`}>
                 {t("下载", "Download")}
               </a>
-              {!task && !a.withdrawn_at && (a.research_version_id || a.research_report) && (
-                <ResearchContinue project={project} artifactId={a.id} versionId={a.research_version_id} />
-              )}
               {!task && !a.withdrawn_at && (
                 <Button variant="ghost" size="sm" disabled={busy} onClick={() => action(a, "withdraw")}>
                   {t("撤回", "Withdraw")}
@@ -716,16 +715,21 @@ function ArtifactList({
           </article>
         );
       })}
-      {!!pages.length && (
-        <Button variant="outline" onClick={() => page(pages.slice(0, -1))}>
-          {t("上一页", "Previous")}
-        </Button>
-      )}
-      {items.length === 50 && (
-        <Button variant="outline" onClick={() => page([...pages, items[49].id])}>
-          {t("下一页", "Next")}
-        </Button>
-      )}
+      <ListPager
+        page={paged.page}
+        pages={paged.pages}
+        total={paged.total}
+        hasPrev={paged.page > 0 || pages.length > 0}
+        hasNext={paged.page + 1 < paged.pages || items.length === 50}
+        onPrev={() => {
+          if (paged.page > 0) paged.setPage(paged.page - 1);
+          else page(pages.slice(0, -1));
+        }}
+        onNext={() => {
+          if (paged.page + 1 < paged.pages) paged.setPage(paged.page + 1);
+          else if (items.length === 50) page([...pages, items[49].id]);
+        }}
+      />
     </div>
   );
 }

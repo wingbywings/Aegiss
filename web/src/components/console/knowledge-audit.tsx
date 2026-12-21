@@ -178,7 +178,7 @@ export function KnowledgeAudit({
   const findings = data?.findings ?? [];
   const remaining = findings[0]?.remaining ?? 0;
   return (
-    <section className="rounded-xl border bg-muted/15 px-3">
+    <section className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 dark:border-amber-400/25 dark:bg-amber-500/10">
       <div className="flex flex-wrap items-center gap-2 py-2">
         <button
           type="button"

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 
 import { Download, FileText, Folder, FolderUp, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 
+import { ListPager, moduleToneClass, usePagedItems } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +30,7 @@ import {
   type WorkspaceFileMode,
   workspaceFileDownloadUrl,
 } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
 
 import { PublishArtifact, WorkspaceArtifactPicker } from "./domain-library";
 import { MarkdownFileView } from "./markdown-file-view";
@@ -68,6 +70,7 @@ export function WorkspaceFileExplorer({
   const [searchQuery, setSearchQuery] = useState("");
   const [rootExists, setRootExists] = useState(true);
   const [entries, setEntries] = useState<WorkspaceFileEntry[]>([]);
+  const pagedEntries = usePagedItems(entries, `${curDir}|${searchQuery}|${entries.length}`);
   const [selectedPath, setSelectedPath] = useState("");
   const [fileData, setFileData] = useState<WorkspaceFileContent | null>(null);
   const [draftText, setDraftText] = useState("");
@@ -442,7 +445,12 @@ export function WorkspaceFileExplorer({
       {!creating && error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-destructive">{error}</p>}
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <div className="max-h-[420px] space-y-1 overflow-auto rounded-lg border bg-card p-2">
+        <div
+          className={cn(
+            "max-h-[420px] space-y-1 overflow-auto rounded-lg border p-2",
+            mode === "conversation" ? moduleToneClass("indigo") : "bg-card",
+          )}
+        >
           {!rootExists ? (
             <p className="py-6 text-center text-muted-foreground">
               {mode === "conversation"
@@ -452,7 +460,7 @@ export function WorkspaceFileExplorer({
           ) : entries.length === 0 ? (
             <p className="py-6 text-center text-muted-foreground">{t("目录为空", "Empty directory")}</p>
           ) : (
-            entries.map((entry) => (
+            pagedEntries.items.map((entry) => (
               <div
                 key={entry.path}
                 className={`flex items-center justify-between gap-1 rounded-md px-2 py-1.5 transition-colors ${
@@ -495,9 +503,17 @@ export function WorkspaceFileExplorer({
               </div>
             ))
           )}
+          <ListPager
+            page={pagedEntries.page}
+            pages={pagedEntries.pages}
+            total={pagedEntries.total}
+            onPage={pagedEntries.setPage}
+          />
         </div>
 
-        <div className="min-w-0 rounded-lg border bg-card p-3">
+        <div
+          className={cn("min-w-0 rounded-lg border p-3", mode === "conversation" ? moduleToneClass("teal") : "bg-card")}
+        >
           {!fileData ? (
             <p className="py-16 text-center text-muted-foreground">
               {t("从左侧选择文件进行预览或编辑", "Select a file on the left to preview or edit")}

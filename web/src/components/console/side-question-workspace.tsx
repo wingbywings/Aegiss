@@ -2,6 +2,7 @@
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 
+import { moduleToneClass } from "@/components/console/detail-layout";
 import { MessageInput } from "@/components/console/message-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ import {
   openSideQuestions,
   type SideQuestionExchange,
 } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
 
 import Markdown from "./markdown";
 
@@ -22,8 +24,10 @@ function mergeExchange(items: SideQuestionExchange[], next: SideQuestionExchange
   return [...items.filter((item) => item.id !== next.id), next].sort((a, b) => a.ordinal - b.ordinal).slice(-50);
 }
 
-export const SIDE_QUESTION_DIALOG_CLASS =
-  "flex h-[min(85dvh,54rem)] max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl";
+export const SIDE_QUESTION_DIALOG_CLASS = cn(
+  "flex h-[min(85dvh,54rem)] max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl",
+  moduleToneClass("violet"),
+);
 
 export function SideQuestionWorkspace({
   mode,
@@ -94,7 +98,7 @@ export function SideQuestionWorkspace({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="shrink-0 space-y-3 border-b bg-muted/20 px-5 py-3.5">
+      <div className="shrink-0 space-y-3 border-violet-200/70 border-b bg-background/45 px-5 py-3.5 dark:border-violet-400/20 dark:bg-background/25">
         <div aria-live="polite" className="min-w-0 wrap-anywhere text-muted-foreground text-xs">
           {activeModel ? copy.sideActiveModel : copy.sideDefaultModel} ·{" "}
           {activeModel ?? defaultModel ?? consoleCopy[locale].loading}
@@ -123,7 +127,10 @@ export function SideQuestionWorkspace({
             <p className="py-10 text-center text-xs text-muted-foreground">{consoleCopy[locale].emptyState}</p>
           ) : (
             items.map((item) => (
-              <div key={item.id} className="min-w-0 space-y-2.5 overflow-hidden rounded-xl border bg-card p-4 text-sm">
+              <div
+                key={item.id}
+                className="min-w-0 space-y-2.5 overflow-hidden rounded-xl border border-background/70 bg-background/75 p-4 text-sm dark:border-white/10 dark:bg-background/40"
+              >
                 <div className="flex items-start justify-between gap-3">
                   <span className="min-w-0 flex-1 wrap-anywhere font-medium leading-relaxed">{item.question}</span>
                   <Badge className="shrink-0" variant={item.status === "failed" ? "destructive" : "secondary"}>

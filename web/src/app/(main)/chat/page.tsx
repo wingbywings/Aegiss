@@ -9,6 +9,7 @@ import { Bot, Files, MessageSquarePlus, Pencil, Send, Square, Trash2 } from "luc
 
 import { ApprovalFocus } from "@/components/console/approval-records";
 import { useConsoleContext } from "@/components/console/console-shell";
+import { moduleToneClass } from "@/components/console/detail-layout";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl } from "@/components/console/session-todos-dialog";
 import { SIDE_QUESTION_DIALOG_CLASS, SideQuestionWorkspace } from "@/components/console/side-question-workspace";
@@ -41,6 +42,7 @@ import {
   sendConversationMessage,
   stopConversation,
 } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
 
 export default function ChatPage() {
   const { projectId } = useConsoleContext();
@@ -390,7 +392,10 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
 
       <div className="grid gap-4 lg:h-[calc(100dvh-8rem)] lg:min-h-96 lg:grid-cols-[290px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
         <div className="flex min-h-0 min-w-0 flex-col gap-3">
-          <form onSubmit={handleCreate} className="shrink-0 space-y-2 rounded-xl border bg-card p-3">
+          <form
+            onSubmit={handleCreate}
+            className={cn("shrink-0 space-y-2 rounded-xl border p-3 shadow-xs", moduleToneClass("sky"))}
+          >
             <div className="flex items-center justify-between">
               <label htmlFor="chat-agent" className="flex items-center gap-1.5 font-medium text-xs">
                 <Bot className="size-4" />
@@ -476,7 +481,16 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
             </Button>
           </form>
 
-          <div className="max-h-[36dvh] min-h-0 space-y-1.5 overflow-y-auto rounded-xl border bg-card p-2 lg:max-h-none lg:flex-1">
+          <div
+            className={cn(
+              "max-h-[36dvh] min-h-0 space-y-1.5 overflow-y-auto rounded-xl border p-2 shadow-xs lg:max-h-none lg:flex-1",
+              moduleToneClass("indigo"),
+            )}
+          >
+            <p className="px-1.5 pt-0.5 pb-1 font-medium text-muted-foreground text-xs">
+              {locale === "zh" ? "会话列表" : "Conversations"}
+              {items.length > 0 ? ` · ${items.length}` : ""}
+            </p>
             {items.length === 0 ? (
               <p className="py-6 text-center text-muted-foreground text-xs">{copy.emptyState}</p>
             ) : (
@@ -484,7 +498,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
                 <div
                   key={c.id}
                   className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs ${
-                    c.id === selectedId ? "bg-accent font-medium" : "hover:bg-muted/60"
+                    c.id === selectedId ? "bg-background/85 font-medium shadow-xs" : "hover:bg-background/70"
                   }`}
                 >
                   <button type="button" onClick={() => setSelectedId(c.id)} className="min-w-0 flex-1 text-left">
@@ -506,14 +520,19 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
           </div>
         </div>
 
-        <div className="flex h-[70dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-xl border bg-card p-4 lg:h-full lg:min-h-0">
+        <div
+          className={cn(
+            "flex h-[70dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-xl border p-4 shadow-xs lg:h-full lg:min-h-0",
+            moduleToneClass("teal"),
+          )}
+        >
           {!current ? (
             <div className="flex flex-1 items-center justify-center">
               <p className="text-center text-muted-foreground text-sm">{cCopy.noChat}</p>
             </div>
           ) : (
             <>
-              <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+              <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-teal-200/70 border-b pb-2.5 dark:border-teal-400/20">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <h2 className="max-w-full truncate font-semibold text-sm">{current.title}</h2>
                   <Badge variant="outline" className="max-w-full">
@@ -549,7 +568,10 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
                 />
                 {bodyContent}
               </div>
-              <form onSubmit={handleSend} className="mt-4 flex shrink-0 gap-2 border-t pt-3">
+              <form
+                onSubmit={handleSend}
+                className="mt-4 flex shrink-0 gap-2 border-teal-200/70 border-t pt-3 dark:border-teal-400/20"
+              >
                 <MessageInput
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
@@ -619,10 +641,13 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
 
       <Dialog open={showFiles && !!current} onOpenChange={setShowFiles}>
         <DialogContent
-          className="flex h-[min(85dvh,54rem)] max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl"
+          className={cn(
+            "flex h-[min(85dvh,54rem)] max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl",
+            moduleToneClass("sky"),
+          )}
           aria-describedby={undefined}
         >
-          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+          <DialogHeader className="shrink-0 border-sky-200/70 border-b px-5 py-4 pr-12 dark:border-sky-400/20">
             <DialogTitle className="wrap-anywhere min-w-0 leading-snug">
               {cCopy.filesTitle}
               {current ? ` · ${current.title}` : ""}
@@ -638,7 +663,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
               />
             )}
           </div>
-          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
+          <DialogFooter className="mx-0 mb-0 shrink-0 border-sky-200/70 border-t px-5 py-3 dark:border-sky-400/20">
             <Button type="button" variant="outline" onClick={() => setShowFiles(false)}>
               {locale === "zh" ? "关闭" : "Close"}
             </Button>
@@ -648,14 +673,14 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
 
       <Dialog open={showSide && !!current} onOpenChange={setShowSide}>
         <DialogContent className={SIDE_QUESTION_DIALOG_CLASS} aria-describedby={undefined}>
-          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+          <DialogHeader className="shrink-0 border-violet-200/70 border-b px-5 py-4 pr-12 dark:border-violet-400/20">
             <DialogTitle className="min-w-0 wrap-anywhere leading-snug">
               {cCopy.sideTitle}
               {current ? ` · ${current.title}` : ""}
             </DialogTitle>
           </DialogHeader>
           {current && <SideQuestionWorkspace key={current.id} mode="conversation" targetId={current.id} />}
-          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
+          <DialogFooter className="mx-0 mb-0 shrink-0 border-violet-200/70 border-t px-5 py-3 dark:border-violet-400/20">
             <Button type="button" variant="outline" onClick={() => setShowSide(false)}>
               {locale === "zh" ? "关闭" : "Close"}
             </Button>

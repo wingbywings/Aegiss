@@ -16,6 +16,7 @@ import {
   UserRound,
 } from "lucide-react";
 
+import { ModuleBlock, moduleToneClass } from "@/components/console/detail-layout";
 import { IntentControls } from "@/components/console/exploration-graph";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl, type TodoGroup } from "@/components/console/session-todos-dialog";
@@ -339,8 +340,10 @@ export function Sessions({
   }
   return (
     <div className="grid min-w-0 gap-3 lg:h-[calc(100dvh-10rem)] lg:min-h-96 lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-        <div className="border-b px-3 py-2.5 font-medium text-muted-foreground text-xs">
+      <aside
+        className={cn("flex min-h-0 flex-col overflow-hidden rounded-xl border shadow-xs", moduleToneClass("indigo"))}
+      >
+        <div className="border-indigo-200/70 border-b px-3 py-2.5 font-medium text-muted-foreground text-xs dark:border-indigo-400/20">
           {t("会话列表", "Sessions")} · {intents.length} {t("名执行者", intents.length === 1 ? "Worker" : "Workers")}
         </div>
         <select
@@ -375,8 +378,8 @@ export function Sessions({
                 aria-description={state ? [stateLabel(state, locale), model].join(" · ") : undefined}
                 aria-pressed={session === key}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent",
-                  session === key && "bg-accent font-medium",
+                  "flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-background/70",
+                  session === key && "bg-background/85 font-medium shadow-xs",
                 )}
                 onClick={() => choose(key)}
               >
@@ -410,7 +413,7 @@ export function Sessions({
               </button>
             );
           })}
-          <div className="mt-2 flex items-center justify-between border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs">
+          <div className="mt-2 flex items-center justify-between border-indigo-200/70 border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs dark:border-indigo-400/20">
             {copy.tasks.worker} · {intents.length}
             {task.status === "open" && intents.some((i) => i.state === "blocked") && (
               <button
@@ -447,8 +450,8 @@ export function Sessions({
                   type="button"
                   aria-pressed={key === session}
                   className={cn(
-                    "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-accent",
-                    key === session && "bg-accent font-medium",
+                    "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-background/70",
+                    key === session && "bg-background/85 font-medium shadow-xs",
                   )}
                   onClick={() => choose(key)}
                 >
@@ -480,7 +483,7 @@ export function Sessions({
             })}
           {((task.revision ?? 1) > 1 || history.items.length > 0 || historyQuery || history.error) && (
             <>
-              <div className="mt-2 flex items-center justify-between border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs">
+              <div className="mt-2 flex items-center justify-between border-indigo-200/70 border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs dark:border-indigo-400/20">
                 {t("历史执行者", "Historical workers")}
                 {history.items.length > 0 && <span>{history.items.length}</span>}
               </div>
@@ -513,8 +516,8 @@ export function Sessions({
                     type="button"
                     aria-pressed={key === session}
                     className={cn(
-                      "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-accent",
-                      key === session && "bg-accent font-medium",
+                      "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-background/70",
+                      key === session && "bg-background/85 font-medium shadow-xs",
                     )}
                     onClick={() => choose(key)}
                   >
@@ -539,7 +542,7 @@ export function Sessions({
               {history.hasMore && (
                 <button
                   type="button"
-                  className="w-full rounded-md px-2 py-1.5 text-left text-muted-foreground text-xs hover:bg-accent"
+                  className="w-full rounded-md px-2 py-1.5 text-left text-muted-foreground text-xs hover:bg-background/70"
                   disabled={history.loading}
                   onClick={() => void loadOlderHistory()}
                 >
@@ -550,8 +553,13 @@ export function Sessions({
           )}
         </div>
       </aside>
-      <div className="flex h-[68dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-lg border bg-card lg:h-full lg:min-h-0">
-        <header className="flex min-w-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+      <div
+        className={cn(
+          "flex h-[68dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-xl border shadow-xs lg:h-full lg:min-h-0",
+          moduleToneClass("teal"),
+        )}
+      >
+        <header className="flex min-w-0 flex-wrap items-center gap-2 border-teal-200/70 border-b px-3 py-2 dark:border-teal-400/20">
           <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
             <div className="min-w-0 flex-1">
               <h2 className="truncate font-semibold" title={title}>
@@ -592,7 +600,7 @@ export function Sessions({
           </p>
         )}
         {active && (
-          <div className="space-y-2 border-b bg-muted/25 p-3 text-xs">
+          <div className="space-y-2 border-teal-200/70 border-b bg-background/55 p-3 text-xs dark:border-teal-400/20 dark:bg-background/30">
             <p className="wrap-anywhere max-h-24 overflow-auto whitespace-pre-wrap">
               {field(active, "detail") || field(active)}
             </p>
@@ -603,7 +611,7 @@ export function Sessions({
           </div>
         )}
         {historical && (
-          <div className="space-y-2 border-b bg-muted/25 p-3 text-xs">
+          <div className="space-y-2 border-teal-200/70 border-b bg-background/55 p-3 text-xs dark:border-teal-400/20 dark:bg-background/30">
             <p className="text-muted-foreground">
               {t("历史执行结果", "Historical result")} · {t("修订", "Rev")} {historical.revision}
               {historical.steps > 0 ? ` · ${historical.steps} ${t("步", "steps")}` : ""}
@@ -626,8 +634,7 @@ export function Sessions({
             onRetry={() => (page.items.length ? void loadOlder(true) : setRetry((r) => r + 1))}
           />
           {session === "mainagent" && !debounced && !page.hasMore && !(page.loading && !page.items.length) && (
-            <div className="mb-4 space-y-2 rounded-lg bg-muted/45 p-4">
-              <p className="font-medium text-muted-foreground text-xs">{t("任务目标", "Task goal")}</p>
+            <ModuleBlock className="mb-4" title={t("任务目标", "Task goal")}>
               <p className="whitespace-pre-wrap">{task.goal}</p>
               {task.description && (
                 <p className="whitespace-pre-wrap text-muted-foreground text-xs">{task.description}</p>
@@ -640,7 +647,7 @@ export function Sessions({
               >
                 {t("查看规划过程", "View planning")} →
               </button>
-            </div>
+            </ModuleBlock>
           )}
           <ActivityTranscript
             key={session}
@@ -652,7 +659,7 @@ export function Sessions({
         </div>
         {session === "mainagent" && (
           <form
-            className="flex gap-2 border-t p-3"
+            className="flex gap-2 border-teal-200/70 border-t bg-background/40 p-3 dark:border-teal-400/20 dark:bg-background/20"
             onSubmit={(e) => {
               e.preventDefault();
               if (!input.trim() || running || busy) return;
@@ -690,7 +697,7 @@ export function Sessions({
       </div>
       <Dialog open={side && session !== "all"} onOpenChange={setSide}>
         <DialogContent className={SIDE_QUESTION_DIALOG_CLASS} aria-describedby={undefined}>
-          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+          <DialogHeader className="shrink-0 border-violet-200/70 border-b px-5 py-4 pr-12 dark:border-violet-400/20">
             <DialogTitle className="min-w-0 wrap-anywhere leading-snug">
               {copy.tasks.tabSide} · {title}
             </DialogTitle>
@@ -702,7 +709,7 @@ export function Sessions({
             intentId={active?.id ?? historical?.intent_id}
             role={session}
           />
-          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
+          <DialogFooter className="mx-0 mb-0 shrink-0 border-violet-200/70 border-t px-5 py-3 dark:border-violet-400/20">
             <Button type="button" variant="outline" onClick={() => setSide(false)}>
               {t("返回会话", "Back")}
             </Button>

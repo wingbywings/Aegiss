@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import { Bell, CalendarClock, History } from "lucide-react";
 
+import { ListPager, usePagedItems } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
@@ -122,7 +123,7 @@ export function ResearchAutomation({
   const t = (a: string, b: string) => (zh ? a : b);
   const label = (v: string) => terms[v]?.[zh ? 0 : 1] ?? v;
   const base = `/api/v1/projects/${project}`;
-  const path = base + "/research-plans";
+  const path = `${base}/research-plans`;
   const [data, setData] = useState<Dashboard>();
   const [cadence, setCadence] = useState<Cadence>(suggested ?? { weekday: 1, at: "09:00" });
   const formTop = useRef<HTMLFormElement>(null);
@@ -143,6 +144,11 @@ export function ResearchAutomation({
     const timer = setInterval(update, 30000);
     return () => clearInterval(timer);
   }, [refresh, zh]);
+  const visibleInbox = (data?.inbox ?? []).filter((n) => (filter ? n.category === filter : n.category !== "summary"));
+  const pagedInbox = usePagedItems(visibleInbox, `${filter}|${cursor}|${visibleInbox.length}`);
+  const pagedFires = usePagedItems(data?.fires ?? [], `${data?.fires.length ?? 0}|${cursor}`);
+  const seriesPlans = (data?.plans ?? []).filter((p) => p.series_id === series);
+  const pagedPlans = usePagedItems(seriesPlans, `${series ?? 0}|${seriesPlans.length}`);
   if (!data) {
     return error ? (
       <p role="alert" className="text-destructive">
@@ -154,7 +160,7 @@ export function ResearchAutomation({
       </p>
     );
   }
-  const plans = data.plans.filter((p) => p.series_id === series);
+  const plans = seriesPlans;
   const c = edit?.config;
   const field = "h-9 w-full rounded-md border bg-background px-2";
   async function change(fn: () => Promise<string>) {
@@ -179,7 +185,7 @@ export function ResearchAutomation({
   function action(plan: Plan, name: string) {
     void change(async () => {
       const result = await runtimeMutate<Fire | Plan>(`${path}/${plan.id}/${name}`, { revision: plan.revision });
-      if ("state" in result) return label(result.state) + " · " + label(result.reason);
+      if ("state" in result) return `${label(result.state)} · ${label(result.reason)}`;
       if (result.waiting_for_baseline)
         return t("已提前启用。确认对比基准后自动开始计时。", "Enabled. Timing starts when you confirm the baseline.");
       return result.enabled
@@ -233,9 +239,11 @@ export function ResearchAutomation({
       );
     });
   }
-  const visible = data.inbox.filter((n) => (filter ? n.category === filter : n.category !== "summary"));
   return (
-    <section id="research-schedule" className="space-y-4 rounded-lg border bg-card p-4 text-sm">
+    <section
+      id="research-schedule"
+      className="space-y-4 rounded-xl border border-indigo-200/80 bg-indigo-50/80 p-4 text-sm shadow-xs sm:p-5 dark:border-indigo-400/25 dark:bg-indigo-500/10"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <CalendarClock className="size-4" />
         <h2 className="font-semibold">{t("周期研究计划", "Recurring research")}</h2>
@@ -358,10 +366,10 @@ export function ResearchAutomation({
                 ["concurrent", t("领域自动任务上限", "Concurrent domain tasks"), 1, 1, 32],
               ] as const
             ).map(([key, name, value, min, max]) => (
-              <label htmlFor={"period-" + key} key={key}>
+              <label htmlFor={`period-${key}`} key={key}>
                 {name}
                 <Input
-                  id={"period-" + key}
+                  id={`period-${key}`}
                   type="number"
                   required
                   min={min}
@@ -383,7 +391,7 @@ export function ResearchAutomation({
             )}
           </p>
           {edit?.enabled && !edit.waiting_for_baseline && (
-            <p className="text-sm text-amber-700 dark:text-amber-300">
+            <p className="text-amber-700 text-sm dark:text-amber-300">
               {t(
                 "保存后会重新计算下次执行时间，跳过旧计划中仍在排队的任务。正在执行的任务不受影响。",
                 "Saving recalculates the next run and skips waiting slots. Running tasks continue.",
@@ -400,8 +408,11 @@ export function ResearchAutomation({
           </div>
         </form>
       )}
-      {plans.map((p) => (
-        <div key={p.id} className="space-y-2 border-t pt-3">
+      {pagedPlans.items.map((p) => (
+        <div
+          key={p.id}
+          className="space-y-2 rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+        >
           <div className="flex flex-wrap items-center gap-2">
             <strong>
               #{p.id} · R{p.revision} ·{" "}
@@ -491,14 +502,15 @@ export function ResearchAutomation({
           </p>
         </div>
       ))}
-      <details className="border-t pt-3">
+      <ListPager page={pagedPlans.page} pages={pagedPlans.pages} total={pagedPlans.total} onPage={pagedPlans.setPage} />
+      <details className="rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40">
         <summary className="cursor-pointer font-medium">
           <Bell className="mr-2 inline size-4" />
           {t("领域收件箱", "Domain inbox")} · {data.unread} {t("条未读", "unread")}
         </summary>
         <select
           aria-label={t("消息分类", "Category")}
-          className={field + " my-3 sm:max-w-60"}
+          className={`${field} my-3 sm:max-w-60`}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         >
@@ -509,10 +521,10 @@ export function ResearchAutomation({
             </option>
           ))}
         </select>
-        {!visible.length && (
+        {!visibleInbox.length && (
           <p className="text-muted-foreground">{t("本页没有此类消息", "No matching messages on this page")}</p>
         )}
-        {visible.map((n) => (
+        {pagedInbox.items.map((n) => (
           <div className="flex flex-wrap items-center gap-2 border-t py-2" key={n.id}>
             <span className={n.read_at ? "text-muted-foreground" : "font-semibold"}>
               {label(n.category)} · #{n.plan_id}
@@ -563,14 +575,20 @@ export function ResearchAutomation({
             {t("更早消息", "Older messages")}
           </Button>
         )}
+        <ListPager
+          page={pagedInbox.page}
+          pages={pagedInbox.pages}
+          total={pagedInbox.total}
+          onPage={pagedInbox.setPage}
+        />
       </details>
-      <details className="border-t pt-3">
+      <details className="rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40">
         <summary className="cursor-pointer font-medium">
           <History className="mr-2 inline size-4" />
           {t("领域触发记录与用量", "Domain runs and usage")}
         </summary>
         {!data.fires.length && <p className="mt-3 text-muted-foreground">{t("尚无记录", "No runs yet")}</p>}
-        {data.fires.map((f) => (
+        {pagedFires.items.map((f) => (
           <div key={f.id} className="mt-3 space-y-1 border-t pt-2">
             <p>
               #{f.plan_id} · R{f.plan_revision} · {new Date(f.slot ?? f.created_at).toLocaleString()} · {label(f.state)}{" "}
@@ -590,6 +608,12 @@ export function ResearchAutomation({
             )}
           </div>
         ))}
+        <ListPager
+          page={pagedFires.page}
+          pages={pagedFires.pages}
+          total={pagedFires.total}
+          onPage={pagedFires.setPage}
+        />
       </details>
     </section>
   );
