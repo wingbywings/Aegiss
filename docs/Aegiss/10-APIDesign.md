@@ -274,7 +274,7 @@ Agent 在连续研究任务中使用 `research_context`、`research_submit`、`r
 #### Agent 提交与修正
 
 1. 读取 `research_context` 的 `frozen_input.scope`，按每个对象及其所有指标组织数据。`current_receipts` 列出当前修订、已完成尝试中成功的回执摘要，优先列出 WebFetch，最多 64 条。引用回执时以该次实际采集内容为准。
-2. 调用 `research_submit`。`data.products[]` 传对象 `id` 和 `metrics[]`。每项提供 `id` 和 `status`。`verified`、`zero` 需要真实值与 `evidence.receipt_ids`，数值另需单位或币种。无法核实的指标不填数值，保留状态、原因、来源和实际检查时间。必查网址必须有匹配的成功抓取回执。服务端可补全模板、结构版本、冻结名称、可确定的值类型和匹配回执的来源及时间。不会推测状态、事实值或回执编号。
+2. 调用 `research_submit`。`data.products[]` 传对象 `id` 和 `metrics[]`。每项提供 `id` 和 `status`。`verified`、`zero` 需要真实值与本期成功的 `evidence.receipt_ids`，数值另需单位或币种。指标可引用本期采集回执；若引用 WebFetch，回执须对上该指标声明的来源地址。无法核实的指标不填数值，保留状态、原因、来源和实际检查时间。必查网址必须有匹配的成功 WebFetch 回执，请求地址或跳转后的最终地址均可，并兼容 www 与末尾斜杠。服务端可补全模板、结构版本、冻结名称、可确定的值类型和匹配回执的来源及时间。不会推测状态、事实值或回执编号。
 3. 失败时工具返回错误标志，含字段路径、问题代码和修正建议。生成草稿时返回 `repair_version_id`，可在下次调用与 `data` 同级提交。仅可修正同一任务当前修订的最新草稿，以对象编号替换整行或追加对象，未提及的对象继续保留。提供 `checks` 时替换检查列表。每次写入新版本，完整校验后才可达成。格式错误未落库时直接修正请求。完整错误可从 `research_status` 查看。
 4. 成功返回 `ok=true`、`status="validated"` 和 `version_id`，验收及确认基准仍由用户进行。
 

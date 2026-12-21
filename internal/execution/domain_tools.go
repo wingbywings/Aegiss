@@ -338,7 +338,7 @@ func (c AssemblyConfig) libraryTool() actool.CoreTool {
 						var err error
 						redact, err = e.ProjectRedactor(ctx, c.ProjectID)
 						if err != nil {
-							return actool.Errorf("Report unavailable"), nil
+							return actool.Errorf(clipToolError(toolError("Report unavailable", err), 200)), nil
 						}
 					}
 				}
@@ -367,7 +367,7 @@ func (c AssemblyConfig) libraryTool() actool.CoreTool {
 			if q.ID == 0 {
 				list, err := c.Store.DomainArtifacts(ctx, c.ProjectID, c.TaskID, q.Query, false, q.Before)
 				if err != nil {
-					return actool.Errorf("Library unavailable"), nil
+					return actool.Errorf(clipToolError(toolError("Library unavailable", err), 200)), nil
 				}
 				if len(list) > 10 {
 					list = list[:10]
@@ -422,7 +422,7 @@ func (c AssemblyConfig) knowledgeTool() actool.CoreTool {
 			}
 			hits, err := c.Store.Knowledge(ctx, c.ProjectID, db.KnowledgeQuery{Index: c.KnowledgeIndex, Query: q.Query, Entity: q.Entity, ID: q.ID}, c.knowledgeReader(false))
 			if err != nil {
-				return actool.Errorf("Knowledge unavailable"), nil
+				return actool.Errorf(clipToolError(toolError("Knowledge unavailable", err), 200)), nil
 			}
 			return actool.Text(string(hits)), nil
 		},

@@ -32,8 +32,8 @@ func (es *ExplorationStore) FinishReceipt(ctx context.Context, id int64, state s
 	if state != "ok" && state != "failed" && state != "unknown" {
 		return errors.New("invalid result")
 	}
-	res, err := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET state=$3,target=$4,digest=$5,size_bytes=$6,exit_code=$7,http_status=$8,finished_at=clock_timestamp()
- WHERE exploration_id=$1 AND id=$2 AND attempt_id=$9 AND state='pending'`, es.expID, id, state, utf8Clean(r.Target), r.Digest, r.Size, r.ExitCode, r.HTTPStatus, ExecutionAttempt(ctx))
+	res, err := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET state=$3,target=$4,request_target=$5,digest=$6,size_bytes=$7,exit_code=$8,http_status=$9,finished_at=clock_timestamp()
+ WHERE exploration_id=$1 AND id=$2 AND attempt_id=$10 AND state='pending'`, es.expID, id, state, utf8Clean(r.Target), utf8Clean(r.RequestTarget), r.Digest, r.Size, r.ExitCode, r.HTTPStatus, ExecutionAttempt(ctx))
 	if err != nil {
 		return err
 	}
@@ -43,13 +43,72 @@ func (es *ExplorationStore) FinishReceipt(ctx context.Context, id int64, state s
 	return nil
 }
 
-const receiptCols = `id,attempt_id,revision,tool,state,started_at,finished_at,target,digest,size_bytes,exit_code,http_status`
+const receiptCols = `id,attempt_id,revision,tool,state,started_at,finished_at,target,request_target,digest,size_bytes,exit_code,http_status`
 
 func scanReceipt(row aegissScanner) (ExecutionReceipt, error) {
 	var r ExecutionReceipt
-	err := row.Scan(&r.ID, &r.Attempt, &r.Revision, &r.Tool, &r.State, &r.Started, &r.Finished, &r.Target, &r.Digest, &r.Size, &r.ExitCode, &r.HTTPStatus)
+	err := row.Scan(&r.ID, &r.Attempt, &r.Revision, &r.Tool, &r.State, &r.Started, &r.Finished, &r.Target, &r.RequestTarget, &r.Digest, &r.Size, &r.ExitCode, &r.HTTPStatus)
 	return r, err
 }
+
+// UncertainReceipt is a write or command whose result was not observed.
+// Read, WebFetch and domain_library are omitted because they can be retried.
+type UncertainReceipt struct {
+	ExecutionReceipt
+	IntentID int64  `json:"intent_id"`
+	Owner    string `json:"owner"`
+}
+
+func (es *ExplorationStore) UncertainReceipts(ctx context.Context) ([]UncertainReceipt, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `
+		SELECT r.id, r.attempt_id, r.revision, r.tool, r.state, r.started_at, r.finished_at,
+			r.target, r.digest, r.size_bytes, r.exit_code, r.http_status, a.intent_id, a.owner
+		FROM public.execution_receipts r
+		JOIN public.exploration_attempts a ON a.id = r.attempt_id
+		JOIN public.explorations e ON e.id = r.exploration_id
+		WHERE r.exploration_id=$1 AND r.revision=e.revision
+			AND r.state IN ('pending','unknown')
+			AND r.tool NOT IN ('Read','WebFetch','domain_library')
+		ORDER BY r.id`, es.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UncertainReceipt{}
+	for rows.Next() {
+		var item UncertainReceipt
+		if err := rows.Scan(&item.ID, &item.Attempt, &item.Revision, &item.Tool, &item.State, &item.Started, &item.Finished,
+			&item.Target, &item.Digest, &item.Size, &item.ExitCode, &item.HTTPStatus, &item.IntentID, &item.Owner); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (es *ExplorationStore) AttemptToolUses(ctx context.Context, attemptID int64) ([]Activity, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `
+		SELECT id, exploration_id, intent_id, attempt_id, worker, kind, tool, tool_use_id, is_error,
+			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+		FROM public.task_activities
+		WHERE exploration_id=$1 AND attempt_id=$2 AND kind='tool_use'
+		ORDER BY id`, es.expID, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.ID, &a.ExplorationID, &a.NodeID, &a.AttemptID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (es *ExplorationStore) Receipts(ctx context.Context, before int64) ([]ExecutionReceipt, error) {
 	rows, err := es.store.pool.QueryContext(ctx, `SELECT `+receiptCols+` FROM public.execution_receipts WHERE exploration_id=$1 AND ($2::bigint=0 OR id<$2) ORDER BY id DESC LIMIT 100`, es.expID, before)
 	if err != nil {

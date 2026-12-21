@@ -148,6 +148,91 @@ func TestP0ReceiptRecovery(t *testing.T) {
 		t.Fatal("unsafe retry", cur)
 	}
 }
+
+func recordBashCommand(t *testing.T, g *ExplorationStore, n *ExplorationNode, command string) {
+	t.Helper()
+	id := n.ID
+	requireP0(t, g.AppendActivity(context.Background(), &Activity{
+		NodeID: &id, AttemptID: n.AttemptID, Worker: n.Owner, Kind: "tool_use", Tool: "Bash",
+		Summary: "Bash " + command, Detail: `{"command":` + jsonString(command) + `}`,
+	}))
+}
+
+func jsonString(value string) string {
+	raw, _ := json.Marshal(value)
+	return string(raw)
+}
+
+func TestP0InspectableBashRecovery(t *testing.T) {
+	ctx, s, e := p0Task(t)
+	g := s.ExplorationGraph(e.ID)
+	_, n := p0Claim(t, ctx, g)
+	recordBashCommand(t, g, n, `grep ALL_DONE /workspace/i1/work/fetch.log`)
+	ctx = WithExecution(ctx, n.Revision, n.AttemptID)
+	_, err := g.BeginReceipt(ctx, n.ID, "Bash")
+	requireP0(t, err)
+	_, err = g.ResetRunningIntents(ctx)
+	requireP0(t, err)
+	cur, err := s.GetExploration(ctx, e.ID)
+	requireP0(t, err)
+	if cur.Status != "open" {
+		t.Fatal("read-only interrupt paused", cur)
+	}
+	nodes, err := g.ListNodes(ctx)
+	requireP0(t, err)
+	found := false
+	for _, node := range nodes {
+		if node.ID == n.ID {
+			found = true
+			if node.State != "open" {
+				t.Fatal("intent not reopened", node)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing intent")
+	}
+}
+
+func TestP0InspectableBashSettle(t *testing.T) {
+	ctx, s, e := p0Task(t)
+	g := s.ExplorationGraph(e.ID)
+	_, n := p0Claim(t, ctx, g)
+	recordBashCommand(t, g, n, `python3 -c "import json; print(json.load(open('/workspace/i1/index.json')))"`)
+	ctx = WithExecution(ctx, n.Revision, n.AttemptID)
+	id, err := g.BeginReceipt(ctx, n.ID, "Bash")
+	requireP0(t, err)
+	requireP0(t, g.FinishReceipt(ctx, id, "unknown", toolreceipt.Result{}))
+	requireP0(t, g.SetIntentState(ctx, n.ID, []string{"running"}, "exhausted", "timeout"))
+	cur, err := s.GetExploration(ctx, e.ID)
+	requireP0(t, err)
+	if cur.Status != "open" {
+		t.Fatal("inspectable settle paused", cur)
+	}
+	nodes, err := g.ListNodes(ctx)
+	requireP0(t, err)
+	for _, node := range nodes {
+		if node.ID == n.ID && node.State != "exhausted" {
+			t.Fatal("intent state", node)
+		}
+	}
+}
+
+func TestP0WriteReceiptStillPauses(t *testing.T) {
+	ctx, s, e := p0Task(t)
+	g := s.ExplorationGraph(e.ID)
+	_, n := p0Claim(t, ctx, g)
+	ctx = WithExecution(ctx, n.Revision, n.AttemptID)
+	id, err := g.BeginReceipt(ctx, n.ID, "Write")
+	requireP0(t, err)
+	requireP0(t, g.FinishReceipt(ctx, id, "unknown", toolreceipt.Result{Target: "out.txt"}))
+	requireP0(t, g.SetIntentState(ctx, n.ID, []string{"running"}, "exhausted", "timeout"))
+	cur, err := s.GetExploration(ctx, e.ID)
+	requireP0(t, err)
+	if cur.Status != "paused" {
+		t.Fatal("write interrupt continued", cur)
+	}
+}
 func TestP0RecoveryPages(t *testing.T) {
 	ctx, s, e := p0Task(t)
 	p, err := s.CreateProject(ctx, "second", "second")

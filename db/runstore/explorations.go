@@ -33,6 +33,10 @@ const (
 	StateIntentStopped   = "stopped"
 	StateIntentDeleted   = "deleted"
 
+	// UnconfirmedOperationSummary is stored when a write or unverifiable command
+	// finished without an observed result. Resume only after the operator inspects it.
+	UnconfirmedOperationSummary = "Unconfirmed tool operation. Inspect receipts before resuming."
+
 	StateGoalOpen      = "open"
 	StateGoalMet       = "met"
 	StateGoalAbandoned = "abandoned"
@@ -674,13 +678,13 @@ func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, 
 		return err
 	}
 	if attempt := ExecutionAttempt(ctx); attempt > 0 {
-		var unsafe bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.execution_receipts WHERE exploration_id=$1 AND revision=$2 AND attempt_id=$3 AND state IN ('pending','unknown') AND tool NOT IN ('Read','WebFetch','domain_library'))`, es.expID, rev, attempt).Scan(&unsafe); err != nil {
+		unsafe, err := es.attemptHasUnsafeUncertain(ctx, tx, attempt)
+		if err != nil {
 			return err
 		}
 		if unsafe {
 			toState, reason = "paused", "verify uncertain operation before resuming"
-			if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary='Unconfirmed tool operation. Inspect receipts before resuming.',updated_at=now() WHERE id=$1 AND status IN ('open','paused')`, es.expID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2,updated_at=now() WHERE id=$1 AND status IN ('open','paused')`, es.expID, UnconfirmedOperationSummary); err != nil {
 				return err
 			}
 		}
@@ -723,18 +727,22 @@ func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, err
 	if err = tx.QueryRowContext(ctx, `SELECT revision FROM public.explorations WHERE id=$1 FOR UPDATE`, es.expID).Scan(&rev); err != nil {
 		return 0, err
 	}
-	// Never replay a command or an external write whose outcome was not observed.
-	var uncertain bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.execution_receipts r JOIN public.exploration_attempts a ON a.id=r.attempt_id
- WHERE r.exploration_id=$1 AND r.revision=$2 AND a.state='running' AND r.state IN ('pending','unknown') AND r.tool NOT IN ('Read','WebFetch','domain_library')) OR EXISTS(SELECT FROM public.approval_requests q JOIN public.exploration_nodes n ON q.intent_id=n.id WHERE q.exploration_id=$1 AND n.revision=$2 AND q.status='pending')`, es.expID, rev).Scan(&uncertain)
+	// Never replay a write or unverifiable command whose outcome was not observed.
+	// Read-only interrupted commands stay open so Planner can inspect the workspace.
+	unsafe, err := es.runningHasUnsafeUncertain(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
+	var pendingApproval bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.approval_requests q JOIN public.exploration_nodes n ON q.intent_id=n.id WHERE q.exploration_id=$1 AND n.revision=$2 AND q.status='pending')`, es.expID, rev).Scan(&pendingApproval); err != nil {
+		return 0, err
+	}
+	uncertain := unsafe || pendingApproval
 	if _, err = tx.ExecContext(ctx, `UPDATE public.execution_receipts SET state='unknown',finished_at=clock_timestamp() WHERE exploration_id=$1 AND revision=$2 AND state='pending'`, es.expID, rev); err != nil {
 		return 0, err
 	}
 	if uncertain {
-		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary='Unconfirmed tool operation. Inspect receipts before resuming.',updated_at=now() WHERE id=$1 AND status='open'`, es.expID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2,updated_at=now() WHERE id=$1 AND status='open'`, es.expID, UnconfirmedOperationSummary); err != nil {
 			return 0, err
 		}
 	}

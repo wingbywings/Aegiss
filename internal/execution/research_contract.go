@@ -8,7 +8,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 )
 
-const researchInstructions = "The planner submits after workers finish. Read frozen_input.scope and current_receipts. Include every product and metric by stable ID. Names, template, schema version and timestamps from explicitly cited matching receipts can be omitted. For verified or zero, cite current completed receipt IDs and give the typed value (numeric needs unit or currency). For unknowns omit value, give status, reason and actual source ID and RFC3339 check time. Each required URL needs a matching successful WebFetch. Never invent data, weaken requirements or reuse earlier receipts. A draft is not success: correct errors and call research_submit again before proving completion. Use repair_version_id only with the latest draft to replace whole products or add the next batch. If evidence is missing, request collection; do not repeat an unchanged invalid call."
+const researchInstructions = "The planner submits after workers finish. Read frozen_input.scope and current_receipts. Include every product and metric by stable ID. Names, template, schema version and timestamps from explicitly cited matching receipts can be omitted. For verified or zero, cite current completed receipt IDs that support the observation and give the typed value (numeric needs unit or currency). If a metric cites WebFetch, that receipt must match the metric source URL. For unknowns omit value, give status, reason and actual source ID and RFC3339 check time. Each required URL needs a successful WebFetch whose requested or final address matches that source, including redirects and a leading www. Never invent data, weaken requirements or reuse earlier receipts. A draft is not success: correct errors and call research_submit again before proving completion. Use repair_version_id only with the latest draft to replace whole products or add the next batch. If evidence is missing, request collection; do not repeat an unchanged invalid call."
 
 func researchSubmitSchema() map[string]any {
 	type schema = map[string]any
@@ -38,13 +38,32 @@ func researchSubmitSchema() map[string]any {
 	return object(schema{"data": data, "repair_version_id": schema{"type": "integer", "description": "Latest draft of this task and revision. Supplied products replace whole rows. Supplied checks replace checks."}}, "data")
 }
 
+func researchSubmitInputError(err error) string {
+	msg := "research_submit input invalid"
+	if err != nil {
+		msg = toolError(msg, err)
+	}
+	return clipToolError(msg+". Provide {data:{products:[...]}} and optional repair_version_id.", 240)
+}
+
+func researchDecodeError(val db.ResearchValidation) string {
+	msg := "research_submit rejected"
+	if len(val.Issues) > 0 {
+		msg = toolError(msg, errors.New(val.Issues[0].Message))
+	}
+	return clipToolError(msg+". Use integer receipt_ids. evidence allows receipt_ids, fact_ids and artifact_id.", 240)
+}
+
 // Keep actionable errors ahead of any large snapshot or report in the context.
 func researchFeedback(v *db.ResearchVersion, val db.ResearchValidation, err error) actool.Result {
+	if v == nil && len(val.Issues) == 1 && val.Issues[0].Code == "invalid_json" {
+		return actool.Errorf(researchDecodeError(val))
+	}
 	if err != nil && len(val.Issues) == 0 {
 		if errors.Is(err, db.ErrResearchConflict) {
-			return actool.Errorf("Draft or task revision changed. Read research_status and research_context before resubmitting.")
+			return actool.Errorf("Research was not saved: draft or task revision changed. Read research_status and research_context before resubmitting.")
 		}
-		return actool.Errorf("Research was not saved. Check task state and current revision with research_status.")
+		return actool.Errorf(clipToolError(toolError("Research was not saved", err)+". Check task state and current revision with research_status.", 240))
 	}
 	out := map[string]any{"ok": val.OK, "validation": val}
 	if v != nil {
@@ -59,7 +78,7 @@ func researchFeedback(v *db.ResearchVersion, val db.ResearchValidation, err erro
 		out["allowed_statuses"] = "verified, zero, missing, unverified, inaccessible, not_applicable, removed"
 		problems := append(append([]db.ResearchIssue{}, val.Issues...), val.Gaps...)
 		out["issue_count"] = len(problems)
-		out["validation"] = db.ResearchValidation{Issues: problems[:min(16, len(problems))]}
+		out["validation"] = db.ResearchValidation{Issues: problems[:min(8, len(problems))]}
 	}
 	raw, _ := json.Marshal(out)
 	if !val.OK {

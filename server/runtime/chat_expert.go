@@ -64,8 +64,14 @@ func (a *aegissAPI) expertTools(project, convID int64) []actool.CoreTool {
 				}
 				var args expertArgs
 				var fields map[string]json.RawMessage
-				if json.Unmarshal(raw, &fields) != nil || fields == nil || json.Unmarshal(raw, &args) != nil {
-					return actool.Errorf("invalid arguments"), nil
+				if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+					if err == nil {
+						err = errors.New("expected a JSON object")
+					}
+					return actool.Errorf("invalid arguments: " + err.Error()), nil
+				}
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return actool.Errorf("invalid arguments: " + err.Error()), nil
 				}
 				for key, value := range fields {
 					if props[key] == nil || string(value) == "null" {

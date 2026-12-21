@@ -49,8 +49,16 @@ func TestResearchAgentToolRepair(t *testing.T) {
 		t.Fatal(context.Flatten())
 	}
 	bad := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"bogus":"x"}}`))
-	if !bad.IsError || !strings.Contains(bad.Flatten(), "bogus") {
+	if !bad.IsError || !strings.Contains(bad.Flatten(), "bogus") || strings.Contains(bad.Flatten(), "Submit failed") {
 		t.Fatal(bad)
+	}
+	unknown := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1","status":"verified","evidence":{"gaps":["x"],"receipt_ids":[1]}}]}]}}`))
+	if !unknown.IsError || !strings.Contains(unknown.Flatten(), "gaps") || !strings.Contains(unknown.Flatten(), "receipt_ids") {
+		t.Fatal(unknown)
+	}
+	typed := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1","status":"verified","evidence":{"receipt_ids":["1996"]}}]}]}}`))
+	if !typed.IsError || !strings.Contains(typed.Flatten(), "receipt_ids") {
+		t.Fatal(typed)
 	}
 	invalid := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1"}]}]}}`))
 	var feedback struct {

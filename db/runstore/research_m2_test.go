@@ -60,7 +60,7 @@ func m2Receipts(t *testing.T, ctx context.Context, s *AegissStore, exp *Explorat
 		requireP0(t, err)
 		u, err := url.Parse(raw)
 		requireP0(t, err)
-		result := toolreceipt.Result{Target: toolreceipt.URLTarget(u), HTTPStatus: &ok}
+		result := toolreceipt.Result{Target: toolreceipt.URLTarget(u), RequestTarget: toolreceipt.URLTarget(u), HTTPStatus: &ok}
 		result.Data([]byte("ok"))
 		requireP0(t, g.FinishReceipt(attempt, rid, "ok", result))
 		ids = append(ids, rid)

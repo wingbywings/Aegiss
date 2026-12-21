@@ -174,7 +174,9 @@ func TestP0CommandAndSourceReceipts(t *testing.T) {
 	fetch := call(webfetch.New(actool.WebFetchConfig{}), map[string]string{"url": server.URL + "/start?private=value"})
 	final, err := url.Parse(server.URL + "/final")
 	must(err)
-	if fetch.State != "ok" || fetch.Target != toolreceipt.URLTarget(final) || strings.Contains(fetch.Target, "final") {
+	start, err := url.Parse(server.URL + "/start?private=value")
+	must(err)
+	if fetch.State != "ok" || fetch.Target != toolreceipt.URLTarget(final) || fetch.RequestTarget != toolreceipt.URLTarget(start) || strings.Contains(fetch.Target, "final") {
 		t.Fatal(fetch)
 	}
 	other, err := s.CreateExploration(ctx, p.ID, nil, "", "other", 1, 0)

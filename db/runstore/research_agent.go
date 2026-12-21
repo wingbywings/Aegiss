@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
-
-	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 // Expose references, never tool output or raw workspace targets. Only completed
@@ -20,16 +17,11 @@ type ResearchReceiptHint struct {
 	At      time.Time `json:"collected_at"`
 	Source  string    `json:"source_id,omitempty"`
 	target  string
+	request string
 }
 
 func (s *AegissStore) ResearchReceiptHints(ctx context.Context, project, task int64, scope ResearchScope, ids []int64) ([]ResearchReceiptHint, error) {
-	targets := map[string]string{}
-	for _, src := range scope.Sources {
-		if u, err := url.Parse(src.URL); err == nil && src.URL != "" {
-			targets[toolreceipt.URLTarget(u)] = src.ID
-		}
-	}
-	rows, err := s.pool.QueryContext(ctx, `SELECT r.id,r.attempt_id,r.tool,r.finished_at,r.target FROM public.execution_receipts r
+	rows, err := s.pool.QueryContext(ctx, `SELECT r.id,r.attempt_id,r.tool,r.finished_at,r.target,r.request_target FROM public.execution_receipts r
  JOIN public.explorations e ON e.id=r.exploration_id AND e.revision=r.revision
  JOIN public.exploration_attempts a ON a.id=r.attempt_id AND a.state='done'
  JOIN public.exploration_nodes n ON n.id=a.intent_id AND n.attempt_id=a.id AND n.state='done'
@@ -44,11 +36,11 @@ func (s *AegissStore) ResearchReceiptHints(ctx context.Context, project, task in
 	hints := []ResearchReceiptHint{}
 	for rows.Next() {
 		var h ResearchReceiptHint
-		if err = rows.Scan(&h.ID, &h.Attempt, &h.Tool, &h.At, &h.target); err != nil {
+		if err = rows.Scan(&h.ID, &h.Attempt, &h.Tool, &h.At, &h.target, &h.request); err != nil {
 			return nil, err
 		}
 		if h.Tool == "WebFetch" {
-			h.Source = targets[h.target]
+			h.Source = matchResearchSource(scope.Sources, h.target, h.request)
 		}
 		hints = append(hints, h)
 	}
@@ -140,7 +132,7 @@ func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, recei
 			continue
 		}
 		h, ok := receipts[c.ReceiptID]
-		if !ok || sources[c.SourceID].URL != "" && h.Source != c.SourceID {
+		if !ok || sources[c.SourceID].URL != "" && (h.Tool != "WebFetch" || !researchReceiptMatchesURL(sources[c.SourceID].URL, h.target, h.request)) {
 			add(fmt.Sprintf("checks[%d].receipt_id", i), "invalid_receipt", "Use a successful current receipt matching this source")
 		} else if c.Status == "ok" {
 			checked[c.SourceID] = true
@@ -174,6 +166,14 @@ func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, recei
 			src := &m.Source
 			if src.ID == "" {
 				src.ID = byURL[src.URL]
+				if src.ID == "" {
+					for _, ref := range scope.Sources {
+						if researchURLsEquivalent(src.URL, ref.URL) {
+							src.ID = ref.ID
+							break
+						}
+					}
+				}
 			}
 			if len(m.Evidence.ReceiptIDs) > 32 {
 				add(mp+".evidence.receipt_ids", "invalid_count", "Cite at most 32 receipts per metric")
@@ -195,16 +195,9 @@ func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, recei
 					if src.URL == "" {
 						src.URL = sources[src.ID].URL
 					}
-					if src.URL == "" && h.Tool == "WebFetch" {
-						add(mp+".source.url", "missing_url", "Provide the public URL for a fetch outside the frozen sources")
+					if src.URL != "" && h.Tool == "WebFetch" && !researchReceiptMatchesURL(src.URL, h.target, h.request) {
+						add(mp+".source.url", "invalid_receipt", "Cite a successful WebFetch receipt for the declared URL")
 						continue
-					}
-					if src.URL != "" {
-						u, err := url.Parse(src.URL)
-						if err != nil || h.Tool != "WebFetch" || h.target != toolreceipt.URLTarget(u) {
-							add(mp+".source.url", "invalid_receipt", "Cite a successful WebFetch receipt for the declared URL")
-							continue
-						}
 					}
 					if src.CollectedAt == "" {
 						src.CollectedAt = h.At.UTC().Format(time.RFC3339Nano)
@@ -212,9 +205,9 @@ func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, recei
 					if src.ID == "" && src.URL != "" {
 						src.ID = "url-" + researchDigest([]byte(src.URL))[:16]
 					}
-					if h.Tool == "WebFetch" && src.ID != "" && !checked[src.ID] && (sources[src.ID].URL == "" || h.Source == src.ID) {
-						snap.Checks = append(snap.Checks, ResearchCheck{SourceID: src.ID, Status: "ok", CheckedAt: h.At.UTC().Format(time.RFC3339Nano), ReceiptID: id})
-						checked[src.ID] = true
+					if h.Tool == "WebFetch" && h.Source != "" && !checked[h.Source] {
+						snap.Checks = append(snap.Checks, ResearchCheck{SourceID: h.Source, Status: "ok", CheckedAt: h.At.UTC().Format(time.RFC3339Nano), ReceiptID: id})
+						checked[h.Source] = true
 					}
 				}
 			}
@@ -224,8 +217,10 @@ func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, recei
 			if known := sources[src.ID]; known.URL != "" {
 				if src.URL == "" {
 					src.URL = known.URL
-				} else if src.URL != known.URL {
+				} else if !researchURLsEquivalent(src.URL, known.URL) {
 					add(mp+".source.url", "source_conflict", "This source ID has a different frozen URL")
+				} else {
+					src.URL = known.URL
 				}
 			}
 			if at, err := parseResearchTime(src.CollectedAt); err == nil && at.After(latest) {

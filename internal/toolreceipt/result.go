@@ -10,11 +10,12 @@ import (
 )
 
 type Result struct {
-	Target     string `json:"target"`
-	Digest     string `json:"sha256"`
-	Size       int64  `json:"size_bytes"`
-	ExitCode   *int   `json:"exit_code,omitempty"`
-	HTTPStatus *int   `json:"http_status,omitempty"`
+	Target        string `json:"target"`
+	RequestTarget string `json:"request_target,omitempty"`
+	Digest        string `json:"sha256"`
+	Size          int64  `json:"size_bytes"`
+	ExitCode      *int   `json:"exit_code,omitempty"`
+	HTTPStatus    *int   `json:"http_status,omitempty"`
 }
 type key struct{}
 
@@ -41,5 +42,13 @@ func Response(ctx context.Context, u *url.URL, code int, body []byte) {
 		r.Target = URLTarget(u)
 		r.HTTPStatus = &code
 		r.Data(body)
+	}
+}
+
+func RequestURL(ctx context.Context, raw string) {
+	if r := Current(ctx); r != nil {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			r.RequestTarget = URLTarget(u)
+		}
 	}
 }

@@ -18,6 +18,9 @@ export type ResearchDiffItem = {
   new_collected_at?: string;
 };
 
+export const RESEARCH_DIFF_PAGE_SIZE = 10;
+const LONG_VALUE_CHARS = 80;
+
 export function filterResearchDiffItems(items: ResearchDiffItem[], productOrMetric: string, kind: string) {
   const query = productOrMetric.trim().toLowerCase();
   return items.filter((item) => {
@@ -27,6 +30,45 @@ export function filterResearchDiffItems(items: ResearchDiffItem[], productOrMetr
       .toLowerCase()
       .includes(query);
   });
+}
+
+export function formatResearchValue(value: unknown) {
+  if (value == null || value === "") return "—";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+export function researchValueLines(text: string) {
+  const parts = text
+    .split(/\s*;\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length >= 3 ? parts : [text];
+}
+
+export function isLongResearchValue(text: string) {
+  return text.length > LONG_VALUE_CHARS || researchValueLines(text).length > 1 || text.includes("\n");
+}
+
+export function formatResearchReceipts(ids: number[]) {
+  return ids.map((id) => `#${id}`).join(", ");
+}
+
+export function paginateResearchDiffItems<T>(items: T[], page: number, size = RESEARCH_DIFF_PAGE_SIZE) {
+  const pages = Math.max(1, Math.ceil(items.length / size) || 1);
+  const current = Math.min(Math.max(0, page), pages - 1);
+  return {
+    page: current,
+    pages,
+    size,
+    total: items.length,
+    items: items.slice(current * size, current * size + size),
+  };
 }
 
 export function researchStatusLabel(status: string, zh: boolean) {

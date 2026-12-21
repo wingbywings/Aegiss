@@ -43,7 +43,7 @@ func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 			}
 			hints, err := c.Store.ResearchReceiptHints(ctx, c.ProjectID, c.TaskID, frozen.Scope, nil)
 			if err != nil {
-				return actool.Errorf("Could not read current receipts"), nil
+				return actool.Errorf(toolError("Could not read current receipts", err)), nil
 			}
 			raw, _ := json.Marshal(struct {
 				Submission string                   `json:"submission"`
@@ -70,8 +70,17 @@ func (c AssemblyConfig) researchSubmitTool() actool.CoreTool {
 			}
 			dec := json.NewDecoder(bytes.NewReader(in))
 			dec.DisallowUnknownFields()
-			if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || len(req.Data) == 0 || req.Data[0] != '{' || req.Repair < 0 {
-				return actool.Errorf("Provide {data:{products:[{id,metrics:[{id,status,source,evidence}]}]}} and optionally repair_version_id. Read research_context first."), nil
+			if err := dec.Decode(&req); err != nil {
+				return actool.Errorf(researchSubmitInputError(err)), nil
+			}
+			if dec.Decode(new(any)) != io.EOF {
+				return actool.Errorf("research_submit expects a single JSON object."), nil
+			}
+			if len(req.Data) == 0 || req.Data[0] != '{' {
+				return actool.Errorf("data must be a competitor_tracking_v1 object. Read research_context first."), nil
+			}
+			if req.Repair < 0 {
+				return actool.Errorf("repair_version_id must be a non-negative integer."), nil
 			}
 			version, validation, err := c.Store.SubmitAgentResearch(ctx, c.ProjectID, c.TaskID, req.Data, req.Repair)
 			return researchFeedback(version, validation, err), nil
@@ -138,7 +147,7 @@ func (c AssemblyConfig) knowledgeCiteTool() actool.CoreTool {
 			}
 			item, err := c.Store.CiteKnowledge(ctx, req)
 			if err != nil {
-				return actool.Errorf("Citation rejected"), nil
+				return actool.Errorf(clipToolError(toolError("Citation rejected", err), 200)), nil
 			}
 			raw, _ := json.Marshal(item)
 			return actool.Text(string(raw)), nil

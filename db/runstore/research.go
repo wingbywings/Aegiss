@@ -9,8 +9,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 type ResearchSeries struct {
@@ -303,7 +301,7 @@ func (s *AegissStore) submitResearch(ctx context.Context, project, exploration i
 	}
 	// Agent submissions already checked all receipt IDs in one current-revision query.
 	if repair == nil {
-		if err = s.verifyResearchEvidence(ctx, exp, snap, &validation); err != nil {
+		if err = s.verifyResearchEvidence(ctx, period, exp, snap, &validation); err != nil {
 			return nil, validation, err
 		}
 	}
@@ -655,8 +653,16 @@ func (s *AegissStore) researchPeriodByTask(ctx context.Context, project, explora
 	return &period, series, exp, nil
 }
 
-func (s *AegissStore) verifyResearchEvidence(ctx context.Context, exp *Exploration, snap ResearchSnapshot, validation *ResearchValidation) error {
+func (s *AegissStore) verifyResearchEvidence(ctx context.Context, period *ResearchPeriod, exp *Exploration, snap ResearchSnapshot, validation *ResearchValidation) error {
 	graph := s.ExplorationGraph(exp.ID)
+	var frozen FrozenResearchInput
+	if period != nil {
+		_ = json.Unmarshal(period.FrozenInput, &frozen)
+	}
+	sources := map[string]ResearchSourceRef{}
+	for _, src := range frozen.Scope.Sources {
+		sources[src.ID] = src
+	}
 	for i, p := range snap.Products {
 		for j, m := range p.Metrics {
 			if !needsCurrentEvidence(m) {
@@ -667,7 +673,7 @@ func (s *AegissStore) verifyResearchEvidence(ctx context.Context, exp *Explorati
 				continue
 			}
 			for _, id := range m.Evidence.ReceiptIDs {
-				if err := checkResearchReceipt(ctx, graph, exp, m, id); err != nil {
+				if err := checkResearchReceipt(ctx, graph, exp, id, m.Source.URL, false); err != nil {
 					issue := ResearchIssue{Path: path + ".evidence", Code: "invalid_receipt", Message: err.Error()}
 					if m.Required {
 						validation.Gaps = append(validation.Gaps, issue)
@@ -679,25 +685,36 @@ func (s *AegissStore) verifyResearchEvidence(ctx context.Context, exp *Explorati
 			}
 		}
 	}
+	checked := map[string]bool{}
 	for i, c := range snap.Checks {
 		if c.ReceiptID == 0 {
 			continue
 		}
-		if err := checkResearchReceipt(ctx, graph, exp, ResearchMetric{Source: ResearchSource{ID: c.SourceID}}, c.ReceiptID); err != nil {
+		if err := checkResearchReceipt(ctx, graph, exp, c.ReceiptID, sources[c.SourceID].URL, sources[c.SourceID].URL != ""); err != nil {
 			validation.Issues = append(validation.Issues, ResearchIssue{Path: fmt.Sprintf("checks[%d]", i), Code: "invalid_receipt", Message: err.Error()})
+			validation.OK = false
+			continue
+		}
+		if c.Status == "ok" {
+			checked[c.SourceID] = true
+		}
+	}
+	for _, src := range frozen.Scope.Sources {
+		if src.Required && !checked[src.ID] {
+			validation.Issues = append(validation.Issues, ResearchIssue{Path: "checks", Code: "required_source", Message: "Provide a successful check and matching receipt for " + src.ID})
 			validation.OK = false
 		}
 	}
 	return nil
 }
 
-func checkResearchReceipt(ctx context.Context, graph *ExplorationStore, exp *Exploration, metric ResearchMetric, id int64) error {
+func checkResearchReceipt(ctx context.Context, graph *ExplorationStore, exp *Exploration, id int64, sourceURL string, requireFetch bool) error {
 	var rec ExecutionReceipt
 	var attemptState string
-	err := graph.store.pool.QueryRowContext(ctx, `SELECT r.id,r.attempt_id,r.revision,r.tool,r.state,r.started_at,r.finished_at,r.target,r.digest,r.size_bytes,r.exit_code,r.http_status,a.state
+	err := graph.store.pool.QueryRowContext(ctx, `SELECT r.id,r.attempt_id,r.revision,r.tool,r.state,r.started_at,r.finished_at,r.target,r.request_target,r.digest,r.size_bytes,r.exit_code,r.http_status,a.state
  FROM public.execution_receipts r JOIN public.exploration_attempts a ON a.id=r.attempt_id
  WHERE r.exploration_id=$1 AND r.id=$2`, exp.ID, id).
-		Scan(&rec.ID, &rec.Attempt, &rec.Revision, &rec.Tool, &rec.State, &rec.Started, &rec.Finished, &rec.Target, &rec.Digest, &rec.Size, &rec.ExitCode, &rec.HTTPStatus, &attemptState)
+		Scan(&rec.ID, &rec.Attempt, &rec.Revision, &rec.Tool, &rec.State, &rec.Started, &rec.Finished, &rec.Target, &rec.RequestTarget, &rec.Digest, &rec.Size, &rec.ExitCode, &rec.HTTPStatus, &attemptState)
 	if err != nil {
 		return errors.New("receipt does not belong to this task")
 	}
@@ -707,14 +724,13 @@ func checkResearchReceipt(ctx context.Context, graph *ExplorationStore, exp *Exp
 	if rec.State != "ok" || attemptState != "done" {
 		return errors.New("receipt is not from a successful current attempt")
 	}
-	if metric.Source.URL != "" && rec.Tool == "WebFetch" {
-		u, err := url.Parse(metric.Source.URL)
-		if err != nil || rec.Target != toolreceipt.URLTarget(u) {
-			return errors.New("receipt target does not match the declared source")
+	if requireFetch {
+		if rec.Tool != "WebFetch" || rec.HTTPStatus == nil || *rec.HTTPStatus < 200 || *rec.HTTPStatus >= 300 {
+			return errors.New("required sources need a successful WebFetch receipt")
 		}
-		if rec.HTTPStatus == nil || *rec.HTTPStatus < 200 || *rec.HTTPStatus >= 300 {
-			return errors.New("source fetch did not succeed")
-		}
+	}
+	if sourceURL != "" && rec.Tool == "WebFetch" && !researchReceiptMatchesURL(sourceURL, rec.Target, rec.RequestTarget) {
+		return errors.New("receipt target does not match the declared source")
 	}
 	return nil
 }

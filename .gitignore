@@ -59,6 +59,9 @@ Thumbs.db
 # 调度器运行/模拟产生的事件日志（测试产物，不提交）
 *-events.csv
 
+# 本地临时部署脚本（不提交）
+/deploy-arm64.sh
+
 /server/**/webui/dist/
 
 # Private Web settings in custom data directories

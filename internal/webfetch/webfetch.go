@@ -230,6 +230,7 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 			return actool.Errorf("Error reading HTTP response"), nil
 		}
 		toolreceipt.Response(ctx, resp.Request.URL, resp.StatusCode, body)
+		toolreceipt.RequestURL(ctx, in.URL)
 
 		header := fmt.Sprintf("[%d %s] %s\n", resp.StatusCode, http.StatusText(resp.StatusCode), in.URL)
 		// Cheap fingerprint signal that HTML→Markdown would otherwise hide.

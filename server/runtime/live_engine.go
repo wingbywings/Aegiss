@@ -616,6 +616,11 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		_, resetErr = ts.ResetRunningIntents(ctx)
 	}
 	current, readErr := le.store.GetExploration(ctx, exp.ID)
+	if current != nil && uncertainPauseSummary(current) {
+		le.notifyUncertainPause(ctx, current, "recovery")
+	} else if current != nil && current.Status == "open" {
+		le.notifyInspectableInterrupt(ctx, current.ID, "recovery")
+	}
 	if resetErr != nil || readErr != nil || current == nil || current.Status != "open" {
 		log.Printf("[live-engine] task %d startup deferred: reset=%v read=%v", exp.ID, resetErr, readErr)
 		cancel()
@@ -1455,6 +1460,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 	// A transient model failure must not reset this intent's nudge budget.
 	hook := &steerHook{rt: rt, intentID: intent.ID}
 	state, event, detail := db.StateIntentBlocked, "blocked", "no LLM provider configured"
+	var terminal harness.TerminalReason
 	for attempt := 0; work.Err() == nil; attempt++ {
 		if rt.draining.Load() {
 			cancel(agentrt.AbortTaskTimeout)
@@ -1490,6 +1496,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 			a.AttemptID = intent.AttemptID
 			le.emitExpActivity(context.Background(), exp.ID, a)
 		})
+		terminal = reason
 		if work.Err() != nil {
 			break
 		}
@@ -1500,15 +1507,23 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		state, event, detail = workerOutcome(reason, runErr, summary)
 		break
 	}
+	cause := "interrupted"
 	if work.Err() != nil {
 		state = cancelledIntentState(context.Cause(work))
 		_, _, detail, _ = agentrt.AbortReason(work)
 		event = "cancelled"
+		cause = "cancel"
+	} else if terminal == harness.ReasonTimeout {
+		cause = "timeout"
 	}
 	if err := ts.SetIntentState(db.WithExecution(context.Background(), intent.Revision, intent.AttemptID), intent.ID, []string{db.StateIntentRunning}, state, detail); err != nil {
 		log.Printf("[live-engine] exp=%d intent=%d settle: %v", exp.ID, intent.ID, err)
 		return
 	}
+	if le.holdUncertainPause(rt, exp.ID, cause) {
+		return
+	}
+	le.notifyInspectableInterrupt(context.Background(), exp.ID, cause)
 	le.bc.PublishStatus(expStreamKey(exp.ID), StreamStatus{})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: exp.ID})
 	if rt.ctx.Err() == nil && state != db.StateIntentOpen && !rt.draining.Load() {

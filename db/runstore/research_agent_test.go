@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 func TestResearchAgentReceipts(t *testing.T) {
@@ -60,8 +63,59 @@ func TestResearchAgentReceipts(t *testing.T) {
 	wrong := strings.ReplaceAll(string(row(1, ids[1])), `"status"`, `"source":{"id":"src-p1"},"status"`)
 	conflict, validation, err := s.SubmitAgentResearch(ctx, project, exp.ID, []byte(wrong), 0)
 	requireP0(t, err)
-	if validation.OK || !strings.Contains(string(conflict.Validation), "invalid_receipt") {
+	if validation.OK || !strings.Contains(string(conflict.Validation), "required_source") {
 		t.Fatal(validation)
+	}
+}
+
+func TestResearchAgentRedirectAndMetricReceipt(t *testing.T) {
+	ctx, s, project, _ := m2Store(t)
+	scope := ResearchScope{
+		Products: []ResearchProductRef{{ID: "p1", Name: "Polymarket"}},
+		Metrics:  []ResearchMetricRef{{ID: "price", Name: "Price"}},
+		Sources:  []ResearchSourceRef{{ID: "s1", URL: "https://www.polymarket.com", Required: true}},
+	}
+	_, _, exp, err := s.CreateResearch(ctx, ResearchStart{ProjectID: project, Title: "redirect", Scope: scope})
+	requireP0(t, err)
+	g := s.ExplorationGraph(exp.ID)
+	_, err = g.AddNode(ctx, "intent", map[string]any{"summary": "collect"}, 0, "open", "planner")
+	requireP0(t, err)
+	n, err := g.ClaimNextIntent(ctx, "work#1")
+	requireP0(t, err)
+	attempt := WithExecution(ctx, n.Revision, n.AttemptID)
+	ok := 200
+	fetchID, err := g.BeginReceipt(attempt, n.ID, "WebFetch")
+	requireP0(t, err)
+	final, err := url.Parse("https://polymarket.com/")
+	requireP0(t, err)
+	request, err := url.Parse("https://www.polymarket.com")
+	requireP0(t, err)
+	fetch := toolreceipt.Result{Target: toolreceipt.URLTarget(final), RequestTarget: toolreceipt.URLTarget(request), HTTPStatus: &ok}
+	fetch.Data([]byte("ok"))
+	requireP0(t, g.FinishReceipt(attempt, fetchID, "ok", fetch))
+	bashID, err := g.BeginReceipt(attempt, n.ID, "Bash")
+	requireP0(t, err)
+	bash := toolreceipt.Result{Target: toolreceipt.Hash([]byte("collect")), ExitCode: intPtr(0)}
+	bash.Data([]byte("42"))
+	requireP0(t, g.FinishReceipt(attempt, bashID, "ok", bash))
+	requireP0(t, g.SetIntentState(attempt, n.ID, []string{"running"}, "done", "ok"))
+
+	hints, err := s.ResearchReceiptHints(ctx, project, exp.ID, scope, nil)
+	requireP0(t, err)
+	found := false
+	for _, h := range hints {
+		if h.ID == fetchID && h.Source == "s1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal(hints)
+	}
+	raw := fmt.Appendf(nil, `{"products":[{"id":"p1","metrics":[{"id":"price","status":"verified","value":5,"unit":"USD","source":{"id":"s1","url":"https://polymarket.com/"},"evidence":{"receipt_ids":[%d]}}]}],"checks":[{"source_id":"s1","checked_at":"2026-03-01T00:00:00Z","status":"ok","receipt_id":%d}]}`, bashID, fetchID)
+	version, val, err := s.SubmitAgentResearch(ctx, project, exp.ID, raw, 0)
+	requireP0(t, err)
+	if !val.OK || version.Status != "validated" {
+		t.Fatal(val)
 	}
 }
 

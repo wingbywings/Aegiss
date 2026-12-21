@@ -243,7 +243,7 @@ func TestWaitingPlanUpgrade(t *testing.T) {
 	// Recreate the v74 constraint with both active and disabled plans in place.
 	_, err = s.pool.ExecContext(ctx, `BEGIN;
  ALTER TABLE public.research_plans ALTER COLUMN next_slot SET NOT NULL;
- DELETE FROM public.schema_migrations WHERE version=75;
+ DELETE FROM public.schema_migrations WHERE version>=75;
  COMMIT;`)
 	requireP0(t, err)
 	s.Close()

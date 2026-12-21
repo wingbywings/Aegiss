@@ -15,10 +15,15 @@ import type { Interval, Week } from "@/lib/research-brief";
 import {
   changeLabel,
   filterResearchDiffItems,
+  formatResearchReceipts,
+  formatResearchValue,
+  isLongResearchValue,
   issueLabel,
+  paginateResearchDiffItems,
   type ResearchDiffItem,
   type ResearchIssue,
   researchStatusLabel,
+  researchValueLines,
 } from "@/lib/research-diff";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
@@ -73,6 +78,7 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
   const [diff, setDiff] = useState<Diff>();
   const [filter, setFilter] = useState("");
   const [kind, setKind] = useState("");
+  const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -108,6 +114,7 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
     setDiff(undefined);
     setFilter("");
     setKind("");
+    setPage(0);
     if (!loaded || !from || !to || from === to) return;
     const controller = new AbortController();
     void runtimeFetch<Diff>(`/api/v1/projects/${projectId}/research/diff?from=${from}&to=${to}`, {
@@ -128,6 +135,7 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
     return () => clearInterval(timer);
   }, [current, creating, busy, load, zh]);
   const items = useMemo(() => filterResearchDiffItems(diff?.items ?? [], filter, kind), [diff, filter, kind]);
+  const paged = useMemo(() => paginateResearchDiffItems(items, page), [items, page]);
   const first = periods[0];
   const firstResult = versions.findLast((v) => v.period_id === first?.id && v.revision === first.task_revision);
   const selectedVersion = versions.find((v) => String(v.id) === to);
@@ -452,14 +460,20 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
               <div className="flex gap-2">
                 <Input
                   value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
+                  onChange={(e) => {
+                    setFilter(e.target.value);
+                    setPage(0);
+                  }}
                   placeholder={t("按研究对象或关注内容筛选", "Filter by subject or measure")}
                 />
                 <select
                   aria-label={t("变化类型", "Change kind")}
                   className={selector}
                   value={kind}
-                  onChange={(e) => setKind(e.target.value)}
+                  onChange={(e) => {
+                    setKind(e.target.value);
+                    setPage(0);
+                  }}
                 >
                   <option value="">{t("全部变化类型", "All change types")}</option>
                   {Array.from(new Set(diff.items.map((v) => v.kind))).map((k) => (
@@ -470,37 +484,32 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                 </select>
               </div>
               {!items.length && <p>{t("没有匹配的差异项", "No matching differences")}</p>}
-              {items.map((item) => (
-                <article
-                  key={`${item.product_id}-${item.metric_id}-${item.kind}`}
-                  className="rounded border p-3 text-sm"
-                >
-                  <div className="flex flex-wrap gap-2">
-                    <strong>
-                      {item.product_name || item.product_id}
-                      {item.metric_id ? ` / ${item.metric_name || item.metric_id}` : ""}
-                    </strong>
-                    <Badge variant="outline">{changeLabel(item.kind, zh)}</Badge>
-                  </div>
-                  <p>
-                    {String(item.old_value ?? "—")} → {String(item.new_value ?? "—")}
-                    {item.absolute ? ` · Δ ${item.absolute}` : ""}
-                    {item.percent ? ` (${item.percent}%)` : ""}
-                  </p>
-                  <p className="text-muted-foreground">
-                    {item.old_collected_at} → {item.new_collected_at} · {item.new_status} · {item.reason}
-                  </p>
-                  <p className="text-muted-foreground">
-                    {t("来源", "Source")} {item.old_source || "—"} → {item.new_source || "—"}
-                    {item.old_receipts?.length
-                      ? ` · ${t("上期回执", "Previous receipts")} ${item.old_receipts.join(",")}`
-                      : ""}
-                    {item.new_receipts?.length
-                      ? ` · ${t("本期回执", "Current receipts")} ${item.new_receipts.join(",")}`
-                      : ""}
-                  </p>
-                </article>
+              {!!items.length && (
+                <p className="text-muted-foreground text-sm">
+                  {t(`共 ${items.length} 项`, `${items.length} items`)}
+                  {paged.pages > 1 ? ` · ${paged.page + 1} / ${paged.pages}` : ""}
+                </p>
+              )}
+              {paged.items.map((item) => (
+                <ResearchDiffCard key={`${item.product_id}-${item.metric_id}-${item.kind}`} item={item} zh={zh} />
               ))}
+              {paged.pages > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="mr-auto text-sm">
+                    {paged.page + 1} / {paged.pages}
+                  </span>
+                  <Button variant="outline" disabled={paged.page <= 0} onClick={() => setPage(paged.page - 1)}>
+                    {t("上一页", "Previous")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={paged.page + 1 >= paged.pages}
+                    onClick={() => setPage(paged.page + 1)}
+                  >
+                    {t("下一页", "Next")}
+                  </Button>
+                </div>
+              )}
             </section>
           )}
         </>
@@ -514,6 +523,106 @@ export default function ResearchPage() {
     <Suspense>
       <ResearchView />
     </Suspense>
+  );
+}
+
+function ResearchDiffCard({ item, zh }: { item: ResearchDiffItem; zh: boolean }) {
+  const t = (a: string, b: string) => (zh ? a : b);
+  return (
+    <article className="min-w-0 space-y-2 rounded border p-3 text-sm">
+      <div className="flex flex-wrap gap-2">
+        <strong className="wrap-anywhere min-w-0">
+          {item.product_name ?? item.product_id}
+          {item.metric_id ? ` / ${item.metric_name ?? item.metric_id}` : ""}
+        </strong>
+        <Badge variant="outline">{changeLabel(item.kind, zh)}</Badge>
+      </div>
+      <ResearchDiffValues
+        oldValue={item.old_value}
+        newValue={item.new_value}
+        absolute={item.absolute}
+        percent={item.percent}
+        zh={zh}
+      />
+      <p className="wrap-anywhere text-muted-foreground">
+        {item.old_collected_at} → {item.new_collected_at} · {item.new_status} · {item.reason}
+      </p>
+      <p className="wrap-anywhere text-muted-foreground">
+        {t("来源", "Source")} {item.old_source ?? "—"} → {item.new_source ?? "—"}
+        {item.old_receipts?.length
+          ? ` · ${t("上期回执", "Previous receipts")} ${formatResearchReceipts(item.old_receipts)}`
+          : ""}
+        {item.new_receipts?.length
+          ? ` · ${t("本期回执", "Current receipts")} ${formatResearchReceipts(item.new_receipts)}`
+          : ""}
+      </p>
+    </article>
+  );
+}
+
+function ResearchDiffValues({
+  oldValue,
+  newValue,
+  absolute,
+  percent,
+  zh,
+}: {
+  oldValue: unknown;
+  newValue: unknown;
+  absolute?: string;
+  percent?: string;
+  zh: boolean;
+}) {
+  const oldText = formatResearchValue(oldValue);
+  const newText = formatResearchValue(newValue);
+  const same = oldText === newText;
+  const long = isLongResearchValue(oldText) || isLongResearchValue(newText);
+  const delta = (
+    <>
+      {absolute ? ` · Δ ${absolute}` : ""}
+      {percent ? ` (${percent}%)` : ""}
+    </>
+  );
+  if (!long) {
+    return (
+      <p className="wrap-anywhere">
+        {same ? oldText : `${oldText} → ${newText}`}
+        {delta}
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {same ? (
+        <ResearchValueBlock text={oldText} />
+      ) : (
+        <>
+          <ResearchValueBlock label={zh ? "对照" : "Baseline"} text={oldText} />
+          <ResearchValueBlock label={zh ? "本期" : "Current"} text={newText} />
+        </>
+      )}
+      {(absolute ?? percent) && <p className="text-muted-foreground">{delta}</p>}
+    </div>
+  );
+}
+
+function ResearchValueBlock({ label, text }: { label?: string; text: string }) {
+  const lines = researchValueLines(text);
+  return (
+    <div className="min-w-0 rounded bg-muted/40 p-2">
+      {label && <p className="mb-1 text-muted-foreground text-xs">{label}</p>}
+      {lines.length > 1 ? (
+        <ol className="max-h-64 list-decimal space-y-1 overflow-auto pl-5">
+          {lines.map((line) => (
+            <li className="wrap-anywhere" key={line}>
+              {line}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="wrap-anywhere max-h-64 overflow-auto whitespace-pre-wrap">{text}</p>
+      )}
+    </div>
   );
 }
 

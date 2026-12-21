@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"time"
-
-	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 // Use the same decision in planner preflight and in the final task transaction.
@@ -64,7 +61,7 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 	}
 	// Validate all receipts in one snapshot. A claimed "ok" without a current
 	// successful attempt cannot produce a quiet no-change summary.
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.target,r.tool='WebFetch'
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.tool,r.target,r.request_target
  FROM public.execution_receipts r
  JOIN public.explorations e ON e.id=r.exploration_id AND e.revision=r.revision
  JOIN public.exploration_attempts a ON a.id=r.attempt_id AND a.state='done'
@@ -74,25 +71,39 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 		return err
 	}
 	defer rows.Close()
-	targets := map[int64]string{}
+	type receiptRef struct {
+		tool, target, request string
+	}
+	receipts := map[int64]receiptRef{}
 	for rows.Next() {
 		var id int64
-		var target string
-		var fetch bool
-		if err = rows.Scan(&id, &target, &fetch); err != nil {
+		var rec receiptRef
+		if err = rows.Scan(&id, &rec.tool, &rec.target, &rec.request); err != nil {
 			return err
 		}
-		if !fetch {
-			target = ""
-		}
-		targets[id] = target
+		receipts[id] = rec
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	var frozen FrozenResearchInput
+	var frozenRaw []byte
+	if err = tx.QueryRowContext(ctx, `SELECT frozen_input FROM public.research_periods WHERE exploration_id=$1`, task).Scan(&frozenRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_ = json.Unmarshal(frozenRaw, &frozen)
+	sources := map[string]ResearchSourceRef{}
+	for _, src := range frozen.Scope.Sources {
+		sources[src.ID] = src
+	}
 	checked := map[string]bool{}
 	for _, check := range next.Checks {
-		if _, ok := targets[check.ReceiptID]; !ok || check.Status != "ok" {
+		rec, ok := receipts[check.ReceiptID]
+		if !ok || check.Status != "ok" {
+			missing = true
+			continue
+		}
+		if url := sources[check.SourceID].URL; url != "" && (rec.tool != "WebFetch" || !researchReceiptMatchesURL(url, rec.target, rec.request)) {
 			missing = true
 			continue
 		}
@@ -100,6 +111,11 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 	}
 	if len(checked) == 0 {
 		missing = true
+	}
+	for _, src := range frozen.Scope.Sources {
+		if src.Required && !checked[src.ID] {
+			missing = true
+		}
 	}
 	type key struct{ product, metric string }
 	seen := map[key]ResearchMetric{}
@@ -110,15 +126,12 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 			}
 			valid := false
 			for _, rid := range m.Evidence.ReceiptIDs {
-				target, ok := targets[rid]
+				rec, ok := receipts[rid]
 				if !ok {
 					continue
 				}
-				if m.Source.URL != "" {
-					u, err := url.Parse(m.Source.URL)
-					if err != nil || target == "" || target != toolreceipt.URLTarget(u) {
-						continue
-					}
+				if m.Source.URL != "" && rec.tool == "WebFetch" && !researchReceiptMatchesURL(m.Source.URL, rec.target, rec.request) {
+					continue
 				}
 				valid = true
 			}
@@ -129,7 +142,7 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 				missing = true
 				continue
 			}
-			if !checked[m.Source.ID] {
+			if m.Source.ID != "" && sources[m.Source.ID].Required && !checked[m.Source.ID] {
 				missing = true
 			}
 			seen[key{p.ID, m.ID}] = m

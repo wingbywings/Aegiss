@@ -1,4 +1,12 @@
-import { filterResearchDiffItems, issueLabel, researchStatusLabel } from "./research-diff.ts";
+import {
+  filterResearchDiffItems,
+  formatResearchReceipts,
+  formatResearchValue,
+  issueLabel,
+  paginateResearchDiffItems,
+  researchStatusLabel,
+  researchValueLines,
+} from "./research-diff.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -32,6 +40,29 @@ test("research results support searching names as well as legacy identifiers", (
   ];
   for (const query of ["编辑器", "price", "P1", "m2"])
     assert.deepEqual(filterResearchDiffItems(items, query, "increase"), items);
+});
+
+test("research values, receipts and pagination stay readable", () => {
+  const top = "3215013 Fed+25bp 2518008.75 mid=0.845; 678416 Doomsday 2243969.18; 3215012 no change 1749171.81";
+  assert.equal(formatResearchValue(null), "—");
+  assert.equal(formatResearchValue(12.5), "12.5");
+  assert.deepEqual(researchValueLines(top), [
+    "3215013 Fed+25bp 2518008.75 mid=0.845",
+    "678416 Doomsday 2243969.18",
+    "3215012 no change 1749171.81",
+  ]);
+  assert.deepEqual(researchValueLines("p1 Top20 1.98%-3.03%; 174 腿中位 0.1c"), [
+    "p1 Top20 1.98%-3.03%; 174 腿中位 0.1c",
+  ]);
+  assert.equal(formatResearchReceipts([2586]), "#2586");
+  assert.equal(formatResearchReceipts([2586, 2587]), "#2586, #2587");
+  const page = paginateResearchDiffItems(
+    Array.from({ length: 23 }, (_, i) => i + 1),
+    2,
+  );
+  assert.equal(page.pages, 3);
+  assert.deepEqual(page.items, [21, 22, 23]);
+  assert.equal(paginateResearchDiffItems([1, 2], 9).page, 0);
 });
 
 test("research errors retain paths and support legacy messages", () => {
