@@ -140,7 +140,7 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 
 ### 研究规划与第一期创建
 
-登录后调用 `POST /api/v1/projects/{project}/research/draft`，提交 `{"message":"每周三跟踪两个编辑器的月付价格和额度"}`。输入长度为 1 至 4000 字符。`X-Aegiss-Locale` 指定界面语言。固定角色 `research_planner` 使用全局模型配置、领域脱敏及调用超时。返回 `reply` 和 `draft`，信息不足时 `draft` 为 null，补充原请求后重新提交。该接口不启动任务，不创建系列或计划。模型不可用返回 503，模型调用失败或格式无效返回 502。规划调用可能计费。
+登录后调用 `POST /api/v1/projects/{project}/research/draft`，提交 `{"message":"每周三跟踪两个编辑器的月付价格和额度"}`。输入长度为 1 至 4000 字符。`X-Aegiss-Locale` 指定界面语言。固定角色 `research_planner` 使用全局模型配置、领域脱敏及调用超时。该角色默认 `thinking_disabled=true`，请求按此发送思考开关。返回 `reply` 和 `draft`，信息不足时 `draft` 为 null，补充原请求后重新提交。该接口不启动任务，不创建系列或计划。模型不可用返回 503，模型调用失败或格式无效返回 502，并在 `reason` 中给出脱敏后的具体原因。规划调用可能计费。
 
 用户核对后，将编辑好的草稿作为 `brief` 提交到 `POST /api/v1/projects/{project}/research`。以下示例创建暂停任务。默认 `auto_start` 为 true。沿用原有 `Idempotency-Key` 机制，重复确认同一请求时复用原键。旧版 `title` 和 `scope` 请求仍受支持，避免与 `brief` 混用。
 
@@ -272,6 +272,7 @@ Agent 在连续研究任务中使用 `research_context`、`research_submit`、`r
 | 资料索引与记忆 | GET `P/index`，POST `P/index/documents`、`P/index/search`，GET/PATCH `P/memories/{id}` | 脱敏向量检索、记忆修订、作用域检索与知识图谱查询 |
 | 技能管理 | POST/GET `/skills`，POST `/skills/inline`，GET/PUT `/skills/{skill}/content`，POST `/skills/{skill}/review`，DELETE `/skills/{skill}`，GET/PUT `/role-models/{role}/skills`、`P/chat-agents/{agent}/skills` | 全局技能导入、在线编辑、审核、调用统计、包下载与角色/Agent 授权 |
 | 角色工具 | GET/PUT `/api/v1/role-models/{role}/tools`、`P/session-tools?agent=…` | 配置内置角色全局工具或领域自定义 Agent 工具授权 |
+| 角色模型 | GET/PATCH `/api/v1/role-models` | 读取或保存角色模型。记忆管理助手和研究规划助手另含 `thinking_disabled`，默认 true。记忆草稿失败返回 502 `knowledge_draft_failed`，并附脱敏 `reason`。 |
 | 定时与 Webhook | GET/POST `P/objectives`，GET/PATCH `P/objectives/{objective}`，POST `P/events`、`POST /webhooks/projects/{project}` | 定时或事件触发目标，按领域 Bearer 令牌接入外部 Webhook |
 | 证据、分叉与收件箱 | GET/POST `R/reviews`、`R/forks`、`R/takeover`，GET `R/graph`、`R/timeline`，GET `/inbox` | 独立证据评审、分叉重跑、人工接管与站内收件箱 |
 

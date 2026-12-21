@@ -41,6 +41,18 @@ export const categories: Record<string, [string, string]> = {
 type Turn = { id: string; user: string; reply: string };
 type DraftResponse = { reply: string; draft: MemoryDraft | null };
 
+export function memoryCallError(err: unknown, t: (zh: string, en: string) => string, fallback: [string, string]) {
+  if (err instanceof RuntimeAPIError && err.code === "no_llm_configured") {
+    return t(
+      "助手暂无可用模型。可先手动填写，或在「全局角色模型」中检查记忆管理助手的设置。",
+      "No model available. Enter details manually or check the memory agent in Global role models.",
+    );
+  }
+  const text = t(fallback[0], fallback[1]);
+  if (err instanceof RuntimeAPIError && err.reason) return `${text} ${t("原因：", "Reason:")} ${err.reason}`;
+  return text;
+}
+
 export function requestMemoryDraft(
   path: string,
   locale: string,
@@ -107,15 +119,10 @@ export function MemoryAgent({ root, busy, onCancel, onEdit, onSave }: Props) {
       if (controller.signal.aborted) return;
       setMessage(user);
       setError(
-        err instanceof RuntimeAPIError && err.code === "no_llm_configured"
-          ? t(
-              "助手暂无可用模型。可先手动填写，或在「全局角色模型」中检查记忆管理助手的设置。",
-              "No model available. Enter details manually or check the memory agent in Global role models.",
-            )
-          : t(
-              "未能整理这条记忆。请重试，或手动填写。",
-              "Could not prepare this memory. Retry or enter details manually.",
-            ),
+        memoryCallError(err, t, [
+          "未能整理这条记忆。请重试，或手动填写。",
+          "Could not prepare this memory. Retry or enter details manually.",
+        ]),
       );
     } finally {
       request.current = null;

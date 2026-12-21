@@ -13,13 +13,13 @@ func TestP15ResearchPlanner(t *testing.T) {
 	var calls int
 	provider := &stubProvider{handler: func(_ int, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if len(r.Tools) != 0 || len(r.Messages) != 1 || r.Messages[0].Text() != "跟踪 ***" || !strings.Contains(strings.Join(r.System, " "), "language: zh") {
+		if len(r.Tools) != 0 || len(r.Messages) != 1 || r.Thinking != "disabled" || r.Messages[0].Text() != "跟踪 ***" || !strings.Contains(strings.Join(r.System, " "), "language: zh") {
 			t.Fatal("unexpected input")
 		}
 		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(response)}}, "", llm.Usage{}, nil
 	}}
 	run := func(message string) (ResearchProposal, error) {
-		return DraftResearch(context.Background(), provider, message, "zh-CN", func(s string) string { return strings.ReplaceAll(s, "secret", "***") })
+		return DraftResearch(context.Background(), provider, message, "zh-CN", func(s string) string { return strings.ReplaceAll(s, "secret", "***") }, "")
 	}
 	if _, err := run(strings.Repeat("a", 4001)); err == nil || calls != 0 {
 		t.Fatal("long input sent")

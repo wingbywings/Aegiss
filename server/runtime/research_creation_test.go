@@ -87,7 +87,7 @@ func TestP15PlanningHTTP(t *testing.T) {
 	call(draft, prompt, 503)
 	calls := planningFixture(t, s)
 	bind := func(version int, name string, lock bool) {
-		if _, err := s.SaveRoleModels(ctx, []db.RoleModel{{Key: "research_planner", Version: version, Model: name, Locked: lock}}); err != nil {
+		if _, err := s.SaveRoleModels(ctx, []db.RoleModel{{Key: "research_planner", Version: version, Model: name, Locked: lock, ThinkingDisabled: true}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,7 +103,10 @@ func TestP15PlanningHTTP(t *testing.T) {
 	if bytes.Contains(raw, []byte("PRIVATE_DATA")) || json.Unmarshal(raw, &proposal) != nil || proposal.Draft == nil || calls.Load() != 1 {
 		t.Fatal(string(raw))
 	}
-	call(draft, `{"message":"bad-output"}`, 502)
+	raw = call(draft, `{"message":"bad-output"}`, 502)
+	if !bytes.Contains(raw, []byte(`"reason":"The model returned an invalid research draft"`)) {
+		t.Fatal(string(raw))
+	}
 	if all, err := s.ListResearch(ctx, p.Project); err != nil || len(all) != 1 {
 		t.Fatal("draft wrote to series", err)
 	}

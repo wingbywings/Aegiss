@@ -142,10 +142,10 @@ export function ResearchCreator({ project }: { project: string }) {
               "研究规划助手没有可用模型。请检查全局角色模型，或改用模板和手动配置。",
               "No model is available for the research planning agent. Check global role models or use another method.",
             )
-          : t(
+          : `${t(
               "助手未能生成有效草稿。请写明研究对象和关注内容后重试，或使用其他方式。",
               "Could not draft a plan. Specify subjects and measures, or use another method.",
-            ),
+            )}${e instanceof RuntimeAPIError && e.reason ? ` ${t("原因：", "Reason:")} ${e.reason}` : ""}`,
       );
     } finally {
       setBusy(false);

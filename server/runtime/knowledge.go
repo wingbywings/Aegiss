@@ -215,7 +215,7 @@ func (a *aegissAPI) knowledge(w http.ResponseWriter, r *http.Request) {
 		engine := a.live.engine.Load()
 		ctx, cancel := context.WithTimeout(ctx, engine.ModelCallTimeout())
 		defer cancel()
-		ctx, provider, clean, err := memoryAgent(ctx, engine, p)
+		ctx, provider, clean, thinking, err := memoryAgent(ctx, engine, p)
 		if memoryDependencyCode(err) != "" {
 			aegissError(w, http.StatusServiceUnavailable, "no_llm_configured")
 			return
@@ -224,6 +224,7 @@ func (a *aegissAPI) knowledge(w http.ResponseWriter, r *http.Request) {
 			send(nil, err)
 			return
 		}
+		req.Thinking = thinking
 		text := req.Message
 		if req.Candidate != nil {
 			text = req.Candidate.Body
@@ -239,7 +240,7 @@ func (a *aegissAPI) knowledge(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err := agentrt.DraftKnowledge(ctx, provider, req, clean)
 		if err != nil && !errors.Is(err, db.ErrKnowledge) {
-			aegissError(w, http.StatusBadGateway, "knowledge_draft_failed")
+			aegissDraftError(w, http.StatusBadGateway, "knowledge_draft_failed", err)
 			return
 		}
 		send(out, err)

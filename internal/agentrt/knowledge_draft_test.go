@@ -21,7 +21,7 @@ func TestDraftKnowledgeSanitizesContextAndProposal(t *testing.T) {
 	}
 	clean := func(s string) string { return strings.ReplaceAll(s, "secret", "[REDACTED]") }
 	model := &stubProvider{handler: func(_ int, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		if len(r.Tools) != 0 || len(r.Messages) != 1 {
+		if len(r.Tools) != 0 || len(r.Messages) != 1 || r.Thinking != "disabled" {
 			t.Fatal("unexpected tools or unrelated context")
 		}
 		raw := r.Messages[0].Text()
@@ -75,8 +75,9 @@ func TestDraftKnowledgeCandidate(t *testing.T) {
 	in := KnowledgeDraftRequest{Locale: "zh", Candidate: candidate, Message: "do not include", History: []KnowledgeDraftTurn{{User: "unrelated"}}}
 	clean := func(s string) string { return strings.ReplaceAll(s, "secret", "***") }
 	body := `{"reply":"请核对","draft":{"subject":"报表","predicate":"导出","body":"导出失败 secret","category":"fact","object":"表格","source_task":666,"artifact_id":7,"evidence":"invented"}}`
+	in.Thinking = "enabled"
 	model := &stubProvider{handler: func(_ int, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		if len(r.Tools) != 0 || len(r.Messages) != 1 || !strings.Contains(strings.Join(r.System, " "), "Prefill") {
+		if len(r.Tools) != 0 || len(r.Messages) != 1 || r.Thinking != "enabled" || !strings.Contains(strings.Join(r.System, " "), "Prefill") {
 			t.Fatal("expected only a candidate review request")
 		}
 		want := db.KnowledgeCandidate{Category: "warning", Body: clean(candidate.Body), Evidence: clean(candidate.Evidence)}

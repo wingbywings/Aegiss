@@ -19,7 +19,7 @@ Return ONLY a JSON array in input order, one result per pair. Copy the numeric I
 [{"hi":2,"lo":1,"kind":"conflict","confidence":90,"reason":"...","suggestion":"..."}]
 Confidence is an integer 0-100. For none leave both texts empty unless structured_conflict is true. Otherwise give a concise reason citing both claims and their conditions and a review suggestion, each under 180 characters, in the language of the memories. Never decide which claim is true.`
 
-func AuditKnowledge(ctx context.Context, provider llm.Provider, pairs []db.AuditPair, clean func(string) string) ([]db.AuditResult, error) {
+func AuditKnowledge(ctx context.Context, provider llm.Provider, pairs []db.AuditPair, clean func(string) string, thinking string) ([]db.AuditResult, error) {
 	input := append([]db.AuditPair(nil), pairs...)
 	if clean != nil {
 		for i := range input {
@@ -39,8 +39,11 @@ func AuditKnowledge(ctx context.Context, provider llm.Provider, pairs []db.Audit
 	if err != nil {
 		return nil, err
 	}
+	if thinking == "" {
+		thinking = "disabled"
+	}
 	msg, _, _, err := provider.Complete(ctx, llm.CompletionRequest{
-		System: []string{auditPrompt}, Messages: []llm.Message{llm.UserText(string(raw))}, MaxTokens: db.AuditMaxOutputTokens, Thinking: "disabled",
+		System: []string{auditPrompt}, Messages: []llm.Message{llm.UserText(string(raw))}, MaxTokens: db.AuditMaxOutputTokens, Thinking: thinking,
 	})
 	if err != nil {
 		return nil, err

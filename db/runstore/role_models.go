@@ -9,10 +9,23 @@ import (
 
 // RoleModel versions are independent of domain tool and session versions.
 type RoleModel struct {
-	Key     string `json:"key"`
-	Version int    `json:"version"`
-	Model   string `json:"model"`
-	Locked  bool   `json:"model_locked"`
+	Key              string `json:"key"`
+	Version          int    `json:"version"`
+	Model            string `json:"model"`
+	Locked           bool   `json:"model_locked"`
+	ThinkingDisabled bool   `json:"thinking_disabled"`
+}
+
+func thinkingRole(key string) bool {
+	return key == "memory" || key == "research_planner"
+}
+
+// RequestThinking maps the stored role switch to a per-request override.
+func RequestThinking(disabled bool) string {
+	if disabled {
+		return "disabled"
+	}
+	return "enabled"
 }
 
 var ErrInvalidRoleModel = errors.New("invalid_role_model")
@@ -41,7 +54,7 @@ func globalToolRole(agent string) string {
 }
 
 func (s *AegissStore) ListRoleModels(ctx context.Context) ([]RoleModel, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT role_key,version,model,model_locked FROM public.global_role_models ORDER BY role_key`)
+	rows, err := s.pool.QueryContext(ctx, `SELECT role_key,version,model,model_locked,thinking_disabled FROM public.global_role_models ORDER BY role_key`)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +62,7 @@ func (s *AegissStore) ListRoleModels(ctx context.Context) ([]RoleModel, error) {
 	var items []RoleModel
 	for rows.Next() {
 		var r RoleModel
-		if err := rows.Scan(&r.Key, &r.Version, &r.Model, &r.Locked); err != nil {
+		if err := rows.Scan(&r.Key, &r.Version, &r.Model, &r.Locked, &r.ThinkingDisabled); err != nil {
 			return nil, err
 		}
 		items = append(items, r)
@@ -65,7 +78,7 @@ func (s *AegissStore) ListRoleModels(ctx context.Context) ([]RoleModel, error) {
 
 func (s *AegissStore) GlobalRole(ctx context.Context, key string) (AgentRole, error) {
 	role := AgentRole{Key: key, Kind: key}
-	err := s.pool.QueryRowContext(ctx, `SELECT model,model_locked FROM public.global_role_models WHERE role_key=$1`, key).Scan(&role.Model, &role.Locked)
+	err := s.pool.QueryRowContext(ctx, `SELECT model,model_locked,thinking_disabled FROM public.global_role_models WHERE role_key=$1`, key).Scan(&role.Model, &role.Locked, &role.ThinkingDisabled)
 	return role, err
 }
 
@@ -88,8 +101,9 @@ func (s *AegissStore) SaveRoleModels(ctx context.Context, changes []RoleModel) (
 	}
 	defer tx.Rollback()
 	for i, r := range items {
-		res, err := tx.ExecContext(ctx, `UPDATE public.global_role_models SET model=$3,model_locked=$4,version=version+1
-        WHERE role_key=$1 AND version=$2`, r.Key, r.Version, r.Model, r.Locked)
+		res, err := tx.ExecContext(ctx, `UPDATE public.global_role_models SET model=$3,model_locked=$4,
+        thinking_disabled=CASE WHEN role_key IN ('memory','research_planner') THEN $5 ELSE thinking_disabled END,
+        version=version+1 WHERE role_key=$1 AND version=$2`, r.Key, r.Version, r.Model, r.Locked, r.ThinkingDisabled)
 		if err != nil {
 			return nil, err
 		}
@@ -97,6 +111,9 @@ func (s *AegissStore) SaveRoleModels(ctx context.Context, changes []RoleModel) (
 			return nil, ErrAegissStale
 		}
 		items[i].Version++
+		if !thinkingRole(r.Key) {
+			items[i].ThinkingDisabled = true
+		}
 	}
 	return items, tx.Commit()
 }

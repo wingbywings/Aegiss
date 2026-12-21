@@ -33,7 +33,13 @@ import {
   ScopeFields,
   ScopeSummary,
 } from "@/components/console/knowledge-scope";
-import { categories, MemoryAgent, type MemoryDraft, requestMemoryDraft } from "@/components/console/memory-agent";
+import {
+  categories,
+  MemoryAgent,
+  type MemoryDraft,
+  memoryCallError,
+  requestMemoryDraft,
+} from "@/components/console/memory-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -438,7 +444,10 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       setPrefillError(
         err instanceof RuntimeAPIError && err.code === "no_llm_configured"
           ? t("记忆管理助手暂无可用模型。", "No model is available for the memory agent.")
-          : t("记忆管理助手未能填好这条候选。", "The memory agent could not prepare this candidate."),
+          : memoryCallError(err, t, [
+              "记忆管理助手未能填好这条候选。",
+              "The memory agent could not prepare this candidate.",
+            ]),
       );
     }
   }

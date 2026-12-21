@@ -40,6 +40,7 @@ type KnowledgeDraftRequest struct {
 	Previous   *db.KnowledgeForm       `json:"previous,omitempty"`
 	Message    string                  `json:"message"`
 	Candidate  *db.KnowledgeCandidate  `json:"-"` // Loaded by the server for a pending version only.
+	Thinking   string                  `json:"-"` // Role setting; empty keeps the current disabled default.
 }
 
 type KnowledgeDraftResponse struct {
@@ -125,10 +126,14 @@ func completeKnowledgeDraft(ctx context.Context, provider llm.Provider, in Knowl
 		return empty, db.ErrKnowledge
 	}
 	now := time.Now().In(time.FixedZone("", in.Offset*60))
+	thinking := in.Thinking
+	if thinking == "" {
+		thinking = "disabled"
+	}
 	msg, _, _, err := provider.Complete(ctx, llm.CompletionRequest{
 		System:    []string{prompt, knowledgeDraftFormat, "UI language: " + in.Locale + ". Local time: " + now.Format(time.RFC3339)},
 		Messages:  []llm.Message{llm.UserText(string(payload))},
-		MaxTokens: 4096, Thinking: "disabled",
+		MaxTokens: 4096, Thinking: thinking,
 	})
 	if err != nil {
 		return empty, err

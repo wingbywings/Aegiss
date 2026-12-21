@@ -59,7 +59,7 @@ func TestP15PlannerUpgrade(t *testing.T) {
 	for _, role := range roles {
 		found[role.Key] = role
 	}
-	if found["research_planner"] != (RoleModel{Key: "research_planner", Version: 1}) || found["memory"] != (RoleModel{Key: "memory", Version: 4, Model: "memory-only", Locked: true}) {
+	if found["research_planner"] != (RoleModel{Key: "research_planner", Version: 1, ThinkingDisabled: true}) || found["memory"] != (RoleModel{Key: "memory", Version: 4, Model: "memory-only", Locked: true, ThinkingDisabled: true}) {
 		t.Fatal(roles)
 	}
 }

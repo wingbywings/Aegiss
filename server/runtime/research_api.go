@@ -120,13 +120,13 @@ func (a *aegissAPI) draftResearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx = llmrec.WithAttribution(ctx, llmrec.Attribution{ProjectID: project, Worker: role.Key})
-	out, err := agentrt.DraftResearch(ctx, provider, req.Message, requestLocale(r), clean)
+	out, err := agentrt.DraftResearch(ctx, provider, req.Message, requestLocale(r), clean, db.RequestThinking(role.ThinkingDisabled))
 	if errors.Is(err, db.ErrResearch) {
 		a.researchError(w, err)
 		return
 	}
 	if err != nil {
-		aegissError(w, 502, "research_draft_failed")
+		aegissDraftError(w, 502, "research_draft_failed", err)
 		return
 	}
 	aegissJSON(w, 200, out)

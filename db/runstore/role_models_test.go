@@ -14,7 +14,7 @@ func TestGlobalRoleModelsWithoutDomains(t *testing.T) {
 	}
 	defer s.Close()
 	roles, err := s.ListRoleModels(ctx)
-	want := []RoleModel{{Key: "assistant", Version: 1}, {Key: "auto", Version: 1}, {Key: "goals", Version: 1}, {Key: "main", Version: 1}, {Key: "memory", Version: 1}, {Key: "planner", Version: 1}, {Key: "research_planner", Version: 1}, {Key: "worker", Version: 1}}
+	want := []RoleModel{{Key: "assistant", Version: 1, ThinkingDisabled: true}, {Key: "auto", Version: 1, ThinkingDisabled: true}, {Key: "goals", Version: 1, ThinkingDisabled: true}, {Key: "main", Version: 1, ThinkingDisabled: true}, {Key: "memory", Version: 1, ThinkingDisabled: true}, {Key: "planner", Version: 1, ThinkingDisabled: true}, {Key: "research_planner", Version: 1, ThinkingDisabled: true}, {Key: "worker", Version: 1, ThinkingDisabled: true}}
 	if err != nil || !slices.Equal(roles, want) {
 		t.Fatalf("defaults: %+v %v", roles, err)
 	}
@@ -36,8 +36,16 @@ func TestGlobalRoleModelsWithoutDomains(t *testing.T) {
 		t.Fatalf("planner: %+v %v", role, err)
 	}
 	memory, err := s.GlobalRole(ctx, "memory")
-	if err != nil || memory.Model != "memory-model" || !memory.Locked {
+	if err != nil || memory.Model != "memory-model" || !memory.Locked || !memory.ThinkingDisabled {
 		t.Fatalf("memory: %+v %v", memory, err)
+	}
+	if _, err := s.SaveRoleModels(ctx, []RoleModel{{Key: "memory", Version: 2, Model: "memory-model", Locked: true, ThinkingDisabled: false}, {Key: "planner", Version: 2, Model: "test-model", Locked: true, ThinkingDisabled: false}}); err != nil {
+		t.Fatal(err)
+	}
+	memory, err = s.GlobalRole(ctx, "memory")
+	planner, plannerErr := s.GlobalRole(ctx, "planner")
+	if err != nil || plannerErr != nil || memory.ThinkingDisabled || !planner.ThinkingDisabled {
+		t.Fatalf("thinking: memory=%+v planner=%+v %v %v", memory, planner, err, plannerErr)
 	}
 }
 
@@ -76,7 +84,7 @@ func TestGlobalRoleModelMigration(t *testing.T) {
 	}
 	defer upgraded.Close()
 	roles, err := upgraded.ListRoleModels(ctx)
-	want := []RoleModel{{Key: "assistant", Version: 1}, {Key: "auto", Version: 1}, {Key: "goals", Version: 1}, {Key: "main", Version: 1, Model: "shared", Locked: true}, {Key: "memory", Version: 1}, {Key: "planner", Version: 1}, {Key: "research_planner", Version: 1}, {Key: "worker", Version: 1}}
+	want := []RoleModel{{Key: "assistant", Version: 1, ThinkingDisabled: true}, {Key: "auto", Version: 1, ThinkingDisabled: true}, {Key: "goals", Version: 1, ThinkingDisabled: true}, {Key: "main", Version: 1, Model: "shared", Locked: true, ThinkingDisabled: true}, {Key: "memory", Version: 1, ThinkingDisabled: true}, {Key: "planner", Version: 1, ThinkingDisabled: true}, {Key: "research_planner", Version: 1, ThinkingDisabled: true}, {Key: "worker", Version: 1, ThinkingDisabled: true}}
 	if err != nil || !slices.Equal(roles, want) {
 		t.Fatalf("migration: %+v %v", roles, err)
 	}

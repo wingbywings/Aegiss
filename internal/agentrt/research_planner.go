@@ -24,15 +24,18 @@ type ResearchProposal struct {
 var errResearchProposal = errors.New("invalid research proposal")
 
 // A proposal has no access to a store, tools, other agents' history or approvals.
-func DraftResearch(ctx context.Context, model llm.Provider, message, locale string, clean func(string) string) (ResearchProposal, error) {
+func DraftResearch(ctx context.Context, model llm.Provider, message, locale string, clean func(string) string, thinking string) (ResearchProposal, error) {
 	var empty ResearchProposal
 	message, ok := draftText(message, 4000, clean)
 	if !ok {
 		return empty, db.ErrResearch
 	}
+	if thinking == "" {
+		thinking = "disabled"
+	}
 	msg, _, _, err := model.Complete(ctx, llm.CompletionRequest{
 		System:   []string{researchPlanningPrompt, "UI language: " + NormalizeLocale(locale)},
-		Messages: []llm.Message{llm.UserText(message)}, MaxTokens: 4096, Thinking: "disabled",
+		Messages: []llm.Message{llm.UserText(message)}, MaxTokens: 4096, Thinking: thinking,
 	})
 	if err != nil {
 		return empty, err
