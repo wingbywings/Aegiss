@@ -3,6 +3,8 @@
 set -euo pipefail
 : "${AEGISS_INTEGRATION_DSN:?set a PostgreSQL URL for an isolated test cluster}"
 tests=(
+  TestNativeCLI TestNativeFailures TestM4ExternalJobs TestM4ExternalGuards TestM4ExternalRecovery TestM4ExternalPool
+  TestM4MCPClient TestM4Contract TestM4Routing TestM4Native TestM4RecoveryAndDelivery TestM4Bridge
   TestP0HTTPRevisionAndConfirmation TestP0RuntimeRecovery TestP0RevisionSettlementRace TestP0ProjectRecovery TestP0InterruptedApproval TestP0ReplaceGoal TestP0Retry TestP0Recovery TestP0RecoveryPages
   TestP0ConcurrentRevision TestP0CommandAndSourceReceipts TestP0AtomicRevision TestP0ReceiptRecovery TestP0ToolReceiptDelivery
   TestExplorationSettlementAndControls TestReviewRequiresSeparateCompletedIntent
@@ -25,7 +27,7 @@ tests=(
 report=$(mktemp)
 trap 'rm -- "$report"' EXIT
 pattern=$(IFS='|'; echo "${tests[*]}")
-go test -race -count=1 -v ./db/runstore ./server/runtime ./internal/execution ./internal/agentrt -run "^($pattern)$" | tee "$report"
+go test -race -count=1 -v ./db/runstore ./server/runtime ./internal/execution ./internal/agentrt ./internal/priceworker ./internal/nativeagent -run "^($pattern)$" | tee "$report"
 for name in "${tests[@]}"; do
   grep -q "^--- PASS: $name " "$report" || { echo "Missing or skipped integration test: $name" >&2; exit 1; }
 done

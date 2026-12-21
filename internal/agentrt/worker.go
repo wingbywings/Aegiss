@@ -59,6 +59,14 @@ type WorkerConfig struct {
 	NotifyWake     func()
 }
 
+// WorkerExecutor executes one already claimed attempt. LiveEngine retains
+// cancellation, attempt fencing, terminal state and planner notification.
+type WorkerExecutor interface {
+	Execute(context.Context, *db.Exploration, *db.ExplorationNode, string, func(db.Activity)) (string, int, harness.TerminalReason, error)
+}
+
+var _ WorkerExecutor = (*Worker)(nil)
+
 // Worker executes a single claimed intent via a ReAct loop.
 type Worker struct {
 	cfg WorkerConfig

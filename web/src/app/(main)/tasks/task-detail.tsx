@@ -49,6 +49,9 @@ import {
 } from "@/lib/runtime-api";
 
 import { AcceptanceFields, acceptanceFrom, EvidenceDetails, ExecutionHistory, GoalCheckLabel } from "./acceptance";
+import { showExternalAgents } from "./m4-ui";
+import { NativeJobs } from "./native-jobs";
+import { PriceComparison } from "./price-comparison";
 import { Sessions } from "./sessions";
 import { field, TaskControls, TaskStatus } from "./task-controls";
 
@@ -335,6 +338,23 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               </span>
             </div>
             <ExecutionHistory key={id} task={id} />
+            {!task.research_period && (
+              <PriceComparison
+                key={id + "-" + task.revision}
+                id={id}
+                revision={task.revision ?? 1}
+                active={task.status === "open"}
+              />
+            )}
+            {showExternalAgents && !task.research_period && (
+              <NativeJobs
+                key={"native-" + id + "-" + task.revision}
+                id={id}
+                revision={task.revision ?? 1}
+                active={task.status === "open"}
+                openFiles={() => changeTab("files")}
+              />
+            )}
             {graph.deliveries?.map((file) => (
               <a
                 key={file.goal_id + "-" + file.fact_id}

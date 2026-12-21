@@ -47,7 +47,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Test task revisions, execution evidence, recovery, research planning, scheduling and budgets
+      - name: Test task revisions, execution evidence, recovery, research planning, scheduling, budgets and Worker dispatch
         run: bash scripts/test-evidence.sh
 
   frontend:

@@ -92,6 +92,47 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 | `POST /explorations/{id}/goals/{goal}/decision` | 提交 `{"version":3,"approve":true}` 或将 `approve` 设为 `false` 退回。证明已过期或确认时文件已变更返回 409。 |
 | `GET /explorations/{id}/deliveries/{goal}/{fact}` | 下载通过摘要校验的结算快照。工作区的后续编辑不影响该文件。 |
 
+### 竞品价格核对
+
+`POST /api/v1/explorations/{id}/price-comparisons` 使用控制台会话，必须提供 `Content-Type: application/json` 和 1 至 128 字节的 `Idempotency-Key`。仅支持开放的手动任务。示例中的 `revision` 必须取自任务当前修订。
+
+```json
+{
+  "revision": 1,
+  "backend": "native",
+  "currency": "USD",
+  "rows": [
+    {"id": "basic", "before": 990, "after": 1290},
+    {"id": "pro", "before": 2490, "after": 1990}
+  ]
+}
+```
+
+- `backend` 可取 `native` 或 `claude-code`。后者需要服务端预先配置。币种使用三个大写字母。每次 1 至 24 行，ID 由英文字母或数字开头，后续可含下划线、短横线，总长不超过 32，不能重复。价格统一用最小货币单位的整数，范围 0 至 10¹²。
+- 成功返回 HTTP 202，包含 `intent_id`、`revision` 和 `backend`。同一任务、修订、键和内容重放时返回原工作项。输入错误返回 422 或 400，不可用的执行器、重复键冲突和不满足派发条件返回 409，未匹配到任务或修订返回 404。任务排队后策略仍可能阻止执行，请查询状态。
+- `GET /api/v1/explorations/{id}/price-comparisons?before={intent_id}` 返回 `claude_enabled` 和按工作项 ID 倒序的 `items`，每页最多 100 条。首次查询省略 `before`。`state` 和 `reason` 说明执行状态，`result` 包含模型、尝试、调用数、Token、耗时、费用、核验结果及交付文件、事实与回执编号。费用未知时 `cost_micros` 为 null。请求结果不明时先查原工作项，避免换键重复消费。
+- 现有 MCP 客户端仍可使用 `spawn_task`、`get_task`、`get_task_graph`、`add_task_hint`、`pause_task` 等工具。价格核对的授权入口限控制台会话，MCP 参数、Planner 和 Worker 提示均无法指定外部程序。
+
+### 外部智能体原生执行
+
+`POST /api/v1/explorations/{id}/native-jobs` 仅接受已登录控制台会话。请求使用 `application/json`，附带 1 至 128 字节的 `Idempotency-Key`。仅支持开放的手动任务。客户端不能指定程序路径、参数、模型、凭据或输出路径。
+
+```json
+{
+  "revision": 1,
+  "backend": "codex-native",
+  "mode": "draft",
+  "instruction": "按产品分组，列出需要人工跟进的定价变化。",
+  "material": "Basic 由 990 调至 1290，Pro 由 2490 调至 1990。",
+  "confirm_external": true
+}
+```
+
+- `backend` 可取 `claude-native`、`codex-native` 或 `grok-native`。`confirm_external` 必须为 true。`draft` 模式要求非空指令，指令和选填材料按 UTF-8 分别限 4 KiB、32 KiB。输出限 60 KiB。`price` 模式使用上节的 `currency` 与 `rows`，省略 `instruction` 和 `material`。两种模式不能混用。
+- 排队成功返回 202 和 `intent_id`、`revision`、`backend`。相同修订、幂等键和输入复用已有工作项。键冲突、任务不满足条件、需要登录或程序不可用时返回 409。非法 JSON 或未知字段返回 400，无明确授权或参数越界返回 422。执行时会重新检查权限和登录状态。请求中断后先查询记录，避免更换幂等键重复派发。
+- `GET /api/v1/explorations/{id}/native-jobs` 按编号倒序返回 `items`，每页最多 100 项，使用 `before` 翻页。`status=1` 追加 `agents`，只返回后端标识、可选配置模型和状态。`disabled` 表示未启用，`unavailable` 表示配置或预检失败，`login_required` 表示需要登录，`ready` 表示登录检查通过，`unchecked` 表示无法预检。普通轮询不启动 CLI。
+- `result` 包含 `attempt_id`、`launched`、`elapsed_ms`、`usage`、`verified`，以及已生成的 `receipt_id`、`delivery`、`fact_id`。`usage.estimated_usd` 记录 CLI 报告的估算值。费用或 Token 缺失时为 null。草稿执行结束后仍需复核，`verified` 仅在价格逐行复算和本机交付成功后为 true。
+
 ### 任务依赖
 
 发布成果的 `POST /api/v1/projects/{project}/artifacts` 支持 `kind`。省略或空字符串时按文件名识别。`material` 用于引用资料，`file` 用于复制文件或程序。列表返回实际类型，可用 `?kind=material` 或 `?kind=file` 筛选，筛选在分页前执行。`is_material` 仍表示发布来源。

@@ -49,6 +49,15 @@ func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64
 	return deadline, tx.Commit()
 }
 
+// UsageCost returns nil for incomplete usage or unknown pricing.
+func (price ModelPricing) UsageCost(input, output int64) *int64 {
+	if input <= 0 || output <= 0 {
+		return nil
+	}
+	cost, _ := researchCost(price, input, output)
+	return cost
+}
+
 func researchCost(price ModelPricing, input, output int64) (*int64, error) {
 	if !price.Priced {
 		return nil, nil

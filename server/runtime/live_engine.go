@@ -67,6 +67,7 @@ func noaEnabled() bool {
 }
 
 type resolvedLLM struct {
+	Primary      *execution.PlanningModel
 	Provider     llm.Provider
 	Model        string
 	WindowTokens int
@@ -528,6 +529,7 @@ func (le *LiveEngine) resolveLLM(ctx context.Context, chat *db.Conversation, rol
 		}
 		return resolvedLLM{
 			Provider:     p,
+			Primary:      pool,
 			Model:        pool.Name,
 			WindowTokens: win,
 			Streaming:    pool.Stream,
@@ -1458,9 +1460,13 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 			cancel(agentrt.AbortTaskTimeout)
 			break
 		}
-		res, ok := le.resolveTaskLLM(work, "worker")
-		if !ok || res.Provider == nil {
-			break
+		var res resolvedLLM
+		if intent.Origin != db.NativeIntentOrigin {
+			var ok bool
+			res, ok = le.resolveTaskLLM(work, "worker")
+			if !ok || res.Provider == nil {
+				break
+			}
 		}
 		wCtx := le.meterPeriod(work, rt, exp.ID, false)
 		wCtx = llmrec.WithAttribution(
@@ -1479,27 +1485,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 			),
 			llmrec.Attribution{ProjectID: exp.ProjectID, Worker: workerName},
 		)
-		worker := agentrt.NewWorker(agentrt.WorkerConfig{
-			CurrentEngine:  le.engine.Load,
-			KnowledgeIndex: le.engine.Load().KnowledgeIndex(exp.ProjectID),
-			Store:          le.store,
-			Sandbox:        le.engine.Load().Sandbox,
-			Provider:       res.Provider,
-			Model:          res.Model,
-			DataDir:        le.engine.Load().DataDir,
-			Transcripts:    le.transcripts,
-			WindowTokens:   res.WindowTokens,
-			MaxTurns:       workerMaxTurns,
-			MaxDuration:    workerMaxDur,
-			NonStreaming:   func() bool { return !res.Streaming },
-			NoaEnabled:     noaEnabled,
-			MaxTokens:      func() int { return res.MaxTokens },
-			Hooks:          guard.New(le.coordinator, hook),
-			NotifyWake: func() {
-				le.Wake(exp.ID, agentrt.TriggerEvent{Kind: "hint", IntentID: intent.ID, Detail: "Worker added a strategic hint"})
-			},
-		})
-
+		worker := le.workerExecutor(exp, intent, workerName, res, hook, workerMaxTurns, workerMaxDur)
 		summary, _, reason, runErr := worker.Execute(wCtx, exp, intent, workerName, func(a db.Activity) {
 			a.AttemptID = intent.AttemptID
 			le.emitExpActivity(context.Background(), exp.ID, a)
@@ -1507,7 +1493,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		if work.Err() != nil {
 			break
 		}
-		if reason == harness.ReasonModelError && execution.TransientModelError(runErr) &&
+		if intent.Origin != db.PriceIntentOrigin && intent.Origin != db.NativeIntentOrigin && reason == harness.ReasonModelError && execution.TransientModelError(runErr) &&
 			execution.WaitModelRetry(work, attempt) {
 			continue
 		}
@@ -1528,6 +1514,36 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 	if rt.ctx.Err() == nil && state != db.StateIntentOpen && !rt.draining.Load() {
 		le.Wake(exp.ID, agentrt.TriggerEvent{Kind: event, IntentID: intent.ID, Detail: detail})
 	}
+}
+
+func (le *LiveEngine) workerExecutor(exp *db.Exploration, intent *db.ExplorationNode, workerName string, res resolvedLLM, hook *steerHook, workerMaxTurns int, workerMaxDur time.Duration) agentrt.WorkerExecutor {
+	if intent.Origin == db.NativeIntentOrigin {
+		return &nativeExecutor{le: le, limit: workerMaxDur}
+	}
+	if intent.Origin == db.PriceIntentOrigin {
+		return &priceExecutor{le: le, limit: workerMaxDur, model: res.Primary}
+	}
+	return agentrt.NewWorker(agentrt.WorkerConfig{
+		CurrentEngine:  le.engine.Load,
+		KnowledgeIndex: le.engine.Load().KnowledgeIndex(exp.ProjectID),
+		Store:          le.store,
+		Sandbox:        le.engine.Load().Sandbox,
+		Provider:       res.Provider,
+		Model:          res.Model,
+		DataDir:        le.engine.Load().DataDir,
+		Transcripts:    le.transcripts,
+		WindowTokens:   res.WindowTokens,
+		MaxTurns:       workerMaxTurns,
+		MaxDuration:    workerMaxDur,
+		NonStreaming:   func() bool { return !res.Streaming },
+		NoaEnabled:     noaEnabled,
+		MaxTokens:      func() int { return res.MaxTokens },
+		Hooks:          guard.New(le.coordinator, hook),
+		NotifyWake: func() {
+			le.Wake(exp.ID, agentrt.TriggerEvent{Kind: "hint", IntentID: intent.ID, Detail: "Worker added a strategic hint"})
+		},
+	})
+
 }
 
 // Pausing the entire exploration suspends dispatch. Its unfinished work must

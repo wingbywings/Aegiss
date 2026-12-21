@@ -21,6 +21,10 @@ import (
 )
 
 func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/explorations/{id}/native-jobs", a.auth(a.withWorkspace(a.nativeJobs)))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/native-jobs", a.auth(a.nativeJobs))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/price-comparisons", a.auth(a.withWorkspace(a.priceComparisons)))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/price-comparisons", a.auth(a.priceComparisons))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/attempts", a.auth(a.listAttempts))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/receipts", a.auth(a.listReceipts))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/revisions", a.auth(a.listRevisions))

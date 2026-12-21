@@ -137,11 +137,31 @@ func evidenceTx(ctx context.Context, tx *sql.Tx, exp int64) (*EvidenceGraph, err
 }
 
 func (es *ExplorationStore) RecordWorkerFact(ctx context.Context, intent int64, owner string, payload map[string]any) (int64, error) {
+	return es.recordWorkerFact(ctx, intent, owner, payload, "")
+}
+
+// RecordVerifiedDelivery binds the file read by bindDelivery to the bytes
+// independently verified by the host. A concurrent replacement cannot become
+// an observed delivery by changing the file after the receipt was sealed.
+func (es *ExplorationStore) RecordVerifiedDelivery(ctx context.Context, intent int64, owner, name, evidence, digest string, receipt int64) (int64, error) {
+	if digest == "" || name == "" {
+		return 0, errors.New("missing verified file")
+	}
+	return es.recordWorkerFact(ctx, intent, owner, map[string]any{"delivery": name, "evidence": evidence, "confidence": "observed", "receipt_ids": []int64{receipt}}, digest)
+}
+
+func (es *ExplorationStore) recordWorkerFact(ctx context.Context, intent int64, owner string, payload map[string]any, digest string) (int64, error) {
 	if err := es.bindReceipts(ctx, payload); err != nil {
 		return 0, err
 	}
 	if err := es.bindDelivery(ctx, payload); err != nil {
 		return 0, err
+	}
+	if digest != "" {
+		receipts, _ := payload["receipts"].([]ExecutionReceipt)
+		if payload["delivery_sha256"] != digest || len(receipts) != 1 || receipts[0].Digest != digest || receipts[0].Tool != "Write" || receipts[0].Target != payload["delivery"] {
+			return 0, errors.New("verified file no longer matches the local receipt")
+		}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
