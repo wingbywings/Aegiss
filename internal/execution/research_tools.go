@@ -1,8 +1,10 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -35,7 +37,19 @@ func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 			if err = c.Store.RecheckResearchSource(ctx, c.ProjectID, period.ID); err != nil {
 				return actool.Errorf("Source version is withdrawn or unavailable. Ask the operator to choose another version."), nil
 			}
-			raw, _ := json.Marshal(period)
+			var frozen db.FrozenResearchInput
+			if json.Unmarshal(period.FrozenInput, &frozen) != nil {
+				return actool.Errorf("Invalid frozen research input"), nil
+			}
+			hints, err := c.Store.ResearchReceiptHints(ctx, c.ProjectID, c.TaskID, frozen.Scope, nil)
+			if err != nil {
+				return actool.Errorf("Could not read current receipts"), nil
+			}
+			raw, _ := json.Marshal(struct {
+				Submission string                   `json:"submission"`
+				Receipts   []db.ResearchReceiptHint `json:"current_receipts"`
+				*db.ResearchPeriod
+			}{researchInstructions, hints, period})
 			return actool.Text(string(raw)), nil
 		},
 	})
@@ -44,26 +58,23 @@ func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 func (c AssemblyConfig) researchSubmitTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "research_submit",
-		Description: "Submit competitor_tracking_v1 JSON for this period. The server validates structure, receipts and current revision. Use research_status to read errors and rework.",
-		Schema: map[string]any{"type": "object", "properties": map[string]any{
-			"data": map[string]any{"type": "object"},
-		}, "required": []string{"data"}},
+		Description: "Submit competitor_tracking_v1 JSON. " + researchInstructions,
+		Schema:      researchSubmitSchema(),
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var req struct {
-				Data json.RawMessage `json:"data"`
+				Data   json.RawMessage `json:"data"`
+				Repair int64           `json:"repair_version_id"`
 			}
-			if json.Unmarshal(in, &req) != nil || len(req.Data) == 0 {
-				return actool.Errorf("Provide data as a competitor_tracking_v1 object"), nil
+			dec := json.NewDecoder(bytes.NewReader(in))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || len(req.Data) == 0 || req.Data[0] != '{' || req.Repair < 0 {
+				return actool.Errorf("Provide {data:{products:[{id,metrics:[{id,status,source,evidence}]}]}} and optionally repair_version_id. Read research_context first."), nil
 			}
-			version, validation, err := c.Store.SubmitResearch(ctx, c.ProjectID, c.TaskID, req.Data)
-			if err != nil && version == nil {
-				return actool.Errorf("Submit failed"), nil
-			}
-			raw, _ := json.Marshal(map[string]any{"version": version, "validation": validation})
-			return actool.Text(string(raw)), nil
+			version, validation, err := c.Store.SubmitAgentResearch(ctx, c.ProjectID, c.TaskID, req.Data, req.Repair)
+			return researchFeedback(version, validation, err), nil
 		},
 	})
 }
@@ -85,6 +96,11 @@ func (c AssemblyConfig) researchStatusTool() actool.CoreTool {
 			out := map[string]any{"period": period}
 			if err == nil {
 				out["version"] = latest
+				if latest.Revision == period.TaskRevision && latest.Status == "draft" {
+					out["repair_version_id"] = latest.ID
+					out["action"] = "Replace affected products using research_submit. The full error list is in baseline_blockers."
+					out["baseline_blockers"] = latest.BaselineBlockers
+				}
 				if period.PreviousBaselineVersionID != nil {
 					if diff, diffErr := c.Store.DiffResearchVersions(ctx, c.ProjectID, *period.PreviousBaselineVersionID, latest.ID); diffErr == nil {
 						out["diff"] = diff

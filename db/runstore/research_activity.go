@@ -25,6 +25,17 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
  LEFT JOIN LATERAL(SELECT id,data,status,withdrawn_at FROM public.research_versions WHERE period_id=f.period_id AND revision=e.revision ORDER BY id DESC LIMIT 1)v
  ON v.status='validated' AND v.withdrawn_at IS NULL WHERE e.id=$1`, task).Scan(&fire, &source, &previous, &available, &version, &raw, &pending)
 	if errors.Is(err, sql.ErrNoRows) {
+		// Manual research also needs its current result before the final proof.
+		var blocked bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+   SELECT FROM public.research_periods p JOIN public.explorations e ON e.id=p.exploration_id
+   WHERE e.id=$1 AND NOT coalesce((SELECT v.status='validated' AND v.withdrawn_at IS NULL
+    FROM public.research_versions v WHERE v.period_id=p.id AND v.revision=e.revision ORDER BY v.id DESC LIMIT 1),false))`, task).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked {
+			return errors.New("research requires a validated result for this revision; inspect research_status and correct research_submit")
+		}
 		return nil
 	}
 	if err != nil {

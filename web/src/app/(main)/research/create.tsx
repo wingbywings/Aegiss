@@ -100,6 +100,7 @@ export function ResearchCreator({ project }: { project: string }) {
   const [template, setTemplate] = useState("");
   const [drafts, setDrafts] = useState<Record<Mode, Brief | null>>({ ai: null, template: null, manual: emptyBrief() });
   const [deps, setDeps] = useState<Selected[]>([]);
+  const [early, setEarly] = useState(false);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -158,6 +159,7 @@ export function ResearchCreator({ project }: { project: string }) {
       brief,
       dependencies: choices(deps),
       auto_start: !paused,
+      enable_when_ready: !!cadence && early,
       draft_timezone: cadence ? timezone : undefined,
     });
     if (request.current.body !== body) request.current = { body, key: newIdempotencyKey() };
@@ -379,8 +381,8 @@ export function ResearchCreator({ project }: { project: string }) {
           {cadence && (
             <p className="text-muted-foreground text-xs">
               {t(
-                "将按当前时区保存停用的周期计划，创建后可修改。确认对比基准后才能启用。",
-                "A disabled schedule will be saved in your time zone. Edit it anytime and enable it after confirming a baseline.",
+                "按当前时区保存，可在下一步提前启用。只有确认对比基准后才会自动执行。",
+                "You can enable the schedule in the next step. Runs wait for a confirmed baseline.",
               )}{" "}
               · {timezone}
             </p>
@@ -396,6 +398,7 @@ export function ResearchCreator({ project }: { project: string }) {
             <Button
               disabled={busy || !!issue}
               onClick={() => {
+                setEarly(false);
                 setPreview(true);
                 setError("");
                 focus();
@@ -422,7 +425,12 @@ export function ResearchCreator({ project }: { project: string }) {
                 [
                   t("执行周期", "Frequency"),
                   cadence
-                    ? [cadenceLabel(cadence, zh) + " · " + timezone + t("（尚未启用）", " (inactive)")]
+                    ? [
+                        cadenceLabel(cadence, zh) +
+                          " · " +
+                          timezone +
+                          (early ? t("（等待对比基准）", " (waiting for baseline)") : t("（尚未启用）", " (inactive)")),
+                      ]
                     : [t("仅本期", "This period only")],
                 ],
               ] as const
@@ -449,6 +457,28 @@ export function ResearchCreator({ project }: { project: string }) {
               ))}
             </div>
           )}
+          {cadence && (
+            <div className="space-y-1 rounded-lg border p-3">
+              <label className="flex items-center gap-2">
+                <input
+                  name="early"
+                  type="checkbox"
+                  checked={early}
+                  disabled={busy}
+                  onChange={(e) => setEarly(e.target.checked)}
+                />
+                {t("提前启用周期计划", "Enable schedule now")}
+              </label>
+              <p className="text-xs text-muted-foreground">
+                {early
+                  ? t(
+                      "计划将等待你验收第一期并确认对比基准，再按所选周期自动运行。每期最多 80 次调用、50 万 Token、60 分钟，未设金额上限。可在周期计划中修改。",
+                      "Runs start on schedule after you accept and confirm the baseline. Each run allows 80 calls, 500,000 tokens and 60 minutes with no cost cap. Edit these limits in Recurring research.",
+                    )
+                  : t("默认保存为停用草稿，创建后可随时启用。", "Saved disabled by default. You can enable it later.")}
+              </p>
+            </div>
+          )}
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={paused} disabled={busy} onChange={(e) => setPaused(e.target.checked)} />
             {t("仅创建，稍后在任务页启动", "Create paused and start later from Tasks")}
@@ -456,10 +486,7 @@ export function ResearchCreator({ project }: { project: string }) {
           <p className="text-muted-foreground text-xs">
             {paused
               ? t("创建后将进入暂停的任务。", "The task will be paused.")
-              : t(
-                  "确认后立即执行第一期，可能产生模型费用。周期计划需另行启用。",
-                  "Confirmation starts a potentially billable task. Recurring runs require separate activation.",
-                )}
+              : t("确认后立即执行第一期，可能产生模型费用。", "Confirmation starts a potentially billable task.")}
           </p>
           <div className="flex flex-wrap justify-between gap-2">
             <Button

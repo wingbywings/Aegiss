@@ -30,7 +30,7 @@ func attachSideCapture(ctx context.Context, opts *agentcore.Options, p sidequest
 	}
 	if opts.Provider != nil {
 		if windowTokens <= 0 {
-			windowTokens = 128000
+			windowTokens = 200000
 		}
 		opts.Provider = sidequestion.Bind(opts.Provider, sidequestion.Model{
 			Name:         model,

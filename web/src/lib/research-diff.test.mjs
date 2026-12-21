@@ -1,4 +1,4 @@
-import { filterResearchDiffItems, researchStatusLabel } from "./research-diff.ts";
+import { filterResearchDiffItems, issueLabel, researchStatusLabel } from "./research-diff.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -32,4 +32,15 @@ test("research results support searching names as well as legacy identifiers", (
   ];
   for (const query of ["编辑器", "price", "P1", "m2"])
     assert.deepEqual(filterResearchDiffItems(items, query, "increase"), items);
+});
+
+test("research errors retain paths and support legacy messages", () => {
+  const issue = {
+    path: "products[0].metrics[0].status",
+    code: "invalid_status",
+    message: "unknown observation status",
+  };
+  assert.equal(issueLabel(issue, true), "检查观测状态 · products[0].metrics[0].status");
+  assert.equal(issueLabel(issue, false), "unknown observation status · products[0].metrics[0].status");
+  assert.equal(issueLabel({ message: "custom issue" }, true), "custom issue");
 });

@@ -65,7 +65,7 @@ func wrapupSettlementForTaskWithLocale(agentKey string, disabledTools []string, 
 
 func compactionConfig(windowTokens int) *compaction.Config {
 	if windowTokens <= 0 {
-		windowTokens = 128000
+		windowTokens = 200000
 	}
 	return &compaction.Config{
 		ContextWindow: windowTokens,

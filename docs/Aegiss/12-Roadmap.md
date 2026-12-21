@@ -46,6 +46,8 @@ go test -tags m3browser -count=1 ./server/runtime -run '^TestM3LocalBrowser$'
 
 ## P1.5 实施记录
 
+[迁移 75](../../db/runstore/migrations/000075_waiting_research_plans.sql) 支持在首期验收前提前启用，确认基准后开始计时。研究页列出任务状态和成果校验问题。[研究工具](../../internal/execution/research_tools.go) 使用结构化参数和可修正的错误反馈。[回归测试](../../internal/execution/research_tools_test.go) 覆盖 7 个对象、10 项指标分批提交，以及模拟模型在同一会话中读取错误、修正草稿和再次校验。
+
 [研究规划助手](../../internal/agentrt/research_planner.go) 作为独立固定角色生成可编辑建议。[迁移 71](../../db/runstore/migrations/000071_research_planner.sql) 保留已有模型绑定。三种入口共用[研究范围校验](../../db/runstore/research_brief.go)和[创建表单](../../web/src/app/%28main%29/research/create.tsx)。五类模板预置不同的关注内容和调查要求，共用 `competitor_tracking_v1` 的对象、指标、来源、证据与差异规则。详见[连续研究操作](11-WebUI.md#连续研究)和[两步接口](10-APIDesign.md#研究规划与第一期创建)。
 
 [scripts/test-evidence.sh](../../scripts/test-evidence.sh) 检查角色升级、规划权限、脱敏、无效模型回复、重复确认、任务标签、跨夏令时调度和运行中改期。浏览器回归沿用 M3 所需的环境变量和静态构建，执行 `go test -tags m3browser -count=1 ./server/runtime -run 'TestM3LocalBrowser|TestP15.*Browser'`。测试使用本地模型响应，覆盖三种方式创建暂停任务、草稿及已启用计划改期、任务标签、版本对比、人工验收、确认基准和继续研究预览。

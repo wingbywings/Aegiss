@@ -139,6 +139,7 @@ func (a *aegissAPI) createResearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Dependencies      []db.DependencyChoice `json:"dependencies,omitempty"`
+		EnableWhenReady   bool                  `json:"enable_when_ready"`
 		DraftTimezone     string                `json:"draft_timezone"`
 		Brief             *db.ResearchBrief     `json:"brief"`
 		Title             string                `json:"title"`
@@ -181,7 +182,7 @@ func (a *aegissAPI) createResearch(w http.ResponseWriter, r *http.Request) {
 	b := a.taskInputs(r.Context(), nil)
 	series, period, exp, err := a.store.CreateResearch(r.Context(), db.ResearchStart{
 		Dependencies: req.Dependencies, Inputs: &b.TaskFileBatch,
-		ProjectID: project, Weekly: weekly, Interval: interval, DraftTimezone: req.DraftTimezone, Title: req.Title, Goal: req.Goal, Description: req.Description, Scope: req.Scope,
+		ProjectID: project, Weekly: weekly, Interval: interval, DraftTimezone: req.DraftTimezone, EnableWhenReady: req.EnableWhenReady, Title: req.Title, Goal: req.Goal, Description: req.Description, Scope: req.Scope,
 		ExtraRequirements: req.ExtraRequirements, MaxWorkers: req.MaxWorkers, Paused: paused,
 		RequestKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")), Operator: "operator",
 	})

@@ -8,7 +8,7 @@ import { DependencyList, dependencyError } from "@/components/console/task-depen
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
-import { researchStatusLabel } from "@/lib/research-diff";
+import { issueLabel, type ResearchIssue, researchStatusLabel } from "@/lib/research-diff";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate, type TaskDependency } from "@/lib/runtime-api";
 
 type Preview = {
@@ -266,7 +266,7 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
           {!!version.baseline_blockers?.length && (
             <ul className="list-disc pl-5 text-destructive">
               {version.baseline_blockers.map((item) => (
-                <li key={item.message}>{item.message}</li>
+                <li key={item.path + "-" + item.code + "-" + item.message}>{issueLabel(item, zh)}</li>
               ))}
             </ul>
           )}
@@ -286,7 +286,7 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
   );
 }
 
-type Version = { id: number; status: string; baseline_blockers?: { message: string }[] };
+type Version = { id: number; status: string; baseline_blockers?: ResearchIssue[] };
 
 export async function loadResearchVersion(project: string, id: number) {
   return runtimeFetch<Version>(`/api/v1/projects/${project}/research/versions/${id}`);

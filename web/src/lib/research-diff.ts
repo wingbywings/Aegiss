@@ -66,3 +66,28 @@ export function changeLabel(kind: string, zh: boolean) {
   };
   return zh ? (names[kind] ?? kind) : kind.replaceAll("_", " ");
 }
+
+export type ResearchIssue = { message: string; path?: string; code?: string };
+export function issueLabel(issue: ResearchIssue, zh: boolean) {
+  const fixes: Record<string, string> = {
+    invalid_name: "补全对象或指标名称",
+    invalid_status: "检查观测状态",
+    invalid_id: "核对对象、指标或来源编号",
+    invalid_time: "补充带时区的实际采集时间",
+    missing_receipt: "补充本期执行回执",
+    invalid_receipt: "核对本期回执与来源是否匹配",
+    required_source: "补查必查来源并提供成功回执",
+    incomplete_products: "补齐未提交的对象",
+    incomplete_metrics: "补齐遗漏的指标",
+    unknown_product: "使用本期对象编号",
+    unknown_metric: "使用本期指标编号",
+    name_mismatch: "按本期编号沿用原名称",
+    invalid_count: "检查对象或指标数量",
+    missing_unit: "补充单位或币种",
+    reason_required: "说明无法核实的原因",
+    incompatible_schema: "使用结构版本 1",
+    unknown_template: "使用本期研究模板",
+  };
+  const msg = zh && issue.code && Object.hasOwn(fixes, issue.code) ? fixes[issue.code] : issue.message;
+  return [msg, issue.path].filter(Boolean).join(" · ");
+}

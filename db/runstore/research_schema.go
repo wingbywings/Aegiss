@@ -183,8 +183,8 @@ func validResearchID(id string) bool { return researchID.MatchString(id) }
 func metricKey(product, metric string) string { return product + "/" + metric }
 
 func decodeResearchSnapshot(raw []byte) (ResearchSnapshot, error) {
-	if len(raw) == 0 || len(raw) > maxResearchJSON {
-		return ResearchSnapshot{}, fmt.Errorf("%w: input size", ErrResearch)
+	if len(raw) == 0 || len(raw) > maxResearchJSON || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || !json.Valid(raw) {
+		return ResearchSnapshot{}, fmt.Errorf("%w: expected a single snapshot object up to 256 KiB", ErrResearch)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

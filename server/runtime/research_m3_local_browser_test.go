@@ -179,6 +179,9 @@ func TestP15ResearchBrowser(t *testing.T) {
  const pause=()=>[...doc().querySelectorAll("label")].find(l=>/仅创建|Create paused/.test(l.innerText))
  await until(pause)
  pause().click()
+ const early=doc().querySelector('input[name=early]')
+ if(!early||early.checked)throw Error("early enable must be explicit")
+ if(mode==="manual")early.click()
  await click("确认创建","Confirm creation")
  await until(()=>doc().location.pathname==="/tasks/")
  `)
@@ -206,7 +209,7 @@ func TestP15ResearchBrowser(t *testing.T) {
 				t.Fatal("dependencies", exp.Dependencies)
 			}
 			dashboard, err := s.ResearchDashboard(ctx, p.Project, 0)
-			if err != nil || len(dashboard.Plans) == 0 || dashboard.Plans[0].Series != all[0].ID || dashboard.Plans[0].Enabled {
+			if err != nil || len(dashboard.Plans) == 0 || dashboard.Plans[0].Series != all[0].ID || dashboard.Plans[0].Enabled != (mode == "manual") || dashboard.Plans[0].WaitingForBaseline != (mode == "manual") {
 				t.Fatal("draft", err, dashboard.Plans)
 			}
 			cfg := dashboard.Plans[0].Config
@@ -239,18 +242,23 @@ func TestP15DraftScheduleBrowser(t *testing.T) {
 	}
 	researchBrowser(t, ctx, s, `
  await until(()=>/每隔 6 小时|Every 6 hours/.test(doc().body.innerText))
- const buttons=()=>[...doc().querySelectorAll("button")].filter(el=>["确认启用","Enable","立即执行一次","Run now"].includes(el.innerText.trim()))
+ const buttons=()=>[...doc().querySelectorAll("button")].filter(el=>["提前启用","Enable now","立即执行一次","Run now"].includes(el.innerText.trim()))
  await until(()=>buttons().length===2)
  const actions=buttons()
- if(actions.some(el=>!el.disabled))throw Error("baseline guard: "+doc().body.innerText)
+ if(!actions[0].disabled||actions[1].disabled)throw Error("baseline guard: "+doc().body.innerText)
  await click("修改周期","Edit schedule")
  await until(()=>doc().querySelector("input[name=every]")?.value==="6")
  await interval("days","2")
  await click("保存并预览","Save and preview")
  await until(()=>/每隔 2 天 11:30|Every 2 days at 11:30/.test(doc().body.innerText))
+ await click("提前启用","Enable now")
+ await until(()=>/等待对比基准|Waiting for baseline/.test(doc().body.innerText))
+ if(!buttons()[0]?.disabled)throw Error("trial while waiting")
+ await click("暂停","Pause")
+ await until(()=>/已暂停后续触发|Future slots paused/.test(doc().body.innerText))
  `)
 	d, err := s.ResearchDashboard(ctx, p.Project, 0)
-	if err != nil || len(d.Plans) != 1 || d.Plans[0].Enabled || len(d.Fires) != 0 || d.Plans[0].Revision != 2 {
+	if err != nil || len(d.Plans) != 1 || d.Plans[0].Enabled || len(d.Fires) != 0 || d.Plans[0].Revision != 4 {
 		t.Fatal(err, d)
 	}
 }
@@ -477,5 +485,48 @@ func TestP15WorkspacePickerBrowser(t *testing.T) {
 				t.Fatal(err, after)
 			}
 		})
+	}
+}
+
+func TestP15WaitingBaselineBrowser(t *testing.T) {
+	ctx, s, p := m3RuntimeFixture(t)
+	_, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "waiting", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "p1", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "price", Name: "price"}}}, DraftTimezone: "UTC", Interval: &db.ResearchInterval{Unit: "hours", Every: 6}, EnableWhenReady: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, val, err := s.SubmitAgentResearch(ctx, p.Project, exp.ID, []byte(`{"products":[{"id":"p1","metrics":[{"id":"price"}]}]}`), 0)
+	if err != nil || val.OK {
+		t.Fatal(err, val)
+	}
+	if err = s.SetExplorationStatus(ctx, exp.ID, "cancelled", "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+	researchBrowser(t, ctx, s, `
+ await until(()=>/等待对比基准|Waiting for baseline/.test(doc().body.innerText))
+ const body=doc().body.innerText
+ if(!/已取消|Cancelled/.test(body)||!/校验问题|validation issues/.test(body)||!body.includes("products[0].metrics[0].status")||!doc().querySelector('a[href*="/tasks/?project="][href*="&id="]'))throw Error(body)
+ `)
+	if _, err = s.RestartExploration(ctx, exp.ID); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := s.ResearchVersion(ctx, p.Project, p.Config.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, val, err = s.SubmitAgentResearch(ctx, p.Project, exp.ID, prior.Data, 0)
+	if err != nil || !val.OK {
+		t.Fatal(err, val)
+	}
+	achieveRuntimeExploration(t, ctx, s, exp.ID)
+	researchBrowser(t, ctx, s, `
+ await until(()=>/等待对比基准|Waiting for baseline/.test(doc().body.innerText))
+ await click("去核对第一期成果","Review first result")
+ await click("验收本期成果","Accept this version")
+ await click("将本期设为对比基准","Set as baseline")
+ await until(()=>/未来三次|Next three/.test(doc().body.innerText)&&!/等待对比基准|Waiting for baseline/.test(doc().body.innerText))
+ `)
+	d, err := s.ResearchDashboard(ctx, p.Project, 0)
+	if err != nil || len(d.Plans) != 1 || !d.Plans[0].Enabled || d.Plans[0].WaitingForBaseline || len(d.Fires) != 0 || len(d.Plans[0].Preview) != 3 {
+		t.Fatal(err, d)
 	}
 }

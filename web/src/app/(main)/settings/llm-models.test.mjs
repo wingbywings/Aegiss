@@ -3,6 +3,8 @@ import {
   canReuseKey,
   draftRequest,
   linkedModelRequest,
+  llmAdvancedMetricDefaults,
+  llmAdvancedMetricValue,
   modelHealthAlertLevel,
   modelSettingKey,
 } from "./llm-models.ts";
@@ -55,6 +57,23 @@ test("draft probes use advanced fields and omit routing and key hints", () => {
   assert.equal(payload.streaming, false);
   assert.equal(payload.max_tokens, 300);
   assert.ok(!("api_key_hint" in payload || "priority" in payload));
+});
+
+test("blank advanced metrics show runtime defaults without treating priced zero as empty", () => {
+  assert.deepEqual(llmAdvancedMetricDefaults, {
+    context_window_k: "200",
+    max_tokens: "32768",
+    rate_per_second: "0",
+    rate_per_minute: "0",
+  });
+  assert.equal(llmAdvancedMetricValue("context_window_k", undefined), "");
+  assert.equal(llmAdvancedMetricValue("context_window_k", 0), "");
+  assert.equal(llmAdvancedMetricValue("max_tokens", 0), "");
+  assert.equal(llmAdvancedMetricValue("rate_per_second", 0), "");
+  assert.equal(llmAdvancedMetricValue("max_tokens", 8192), "8192");
+  assert.equal(llmAdvancedMetricValue("input_micros", undefined), "");
+  assert.equal(llmAdvancedMetricValue("input_micros", 0), 0);
+  assert.equal(llmAdvancedMetricValue("output_micros", 12), 12);
 });
 
 test("modelHealthAlertLevel distinguishes healthy, fallback/tripped, and circuit-open states", () => {

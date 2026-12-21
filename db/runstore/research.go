@@ -23,6 +23,8 @@ type ResearchSeries struct {
 }
 
 type ResearchPeriod struct {
+	TaskStatus                string           `json:"task_status,omitempty"`
+	TaskRevision              int64            `json:"task_revision,omitempty"`
 	CurrentDependencies       []TaskDependency `json:"current_dependencies"`
 	ID                        int64            `json:"id"`
 	ProjectID                 int64            `json:"project_id"`
@@ -73,6 +75,7 @@ type ResearchBaselineEvent struct {
 }
 
 type ResearchStart struct {
+	EnableWhenReady   bool               `json:"enable_when_ready,omitempty"`
 	Dependencies      []DependencyChoice `json:"dependencies,omitempty"`
 	Inputs            *TaskFileBatch     `json:"-"`
 	DraftTimezone     string             `json:"draft_timezone,omitempty"`
@@ -129,7 +132,7 @@ type FrozenResearchInput struct {
 }
 
 func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*ResearchSeries, *ResearchPeriod, *Exploration, error) {
-	if in.ProjectID <= 0 || strings.TrimSpace(in.Title) == "" || len(in.Scope.Products) == 0 || len(in.Scope.Metrics) == 0 {
+	if (in.EnableWhenReady && in.DraftTimezone == "") || in.ProjectID <= 0 || strings.TrimSpace(in.Title) == "" || len(in.Scope.Products) == 0 || len(in.Scope.Metrics) == 0 {
 		return nil, nil, nil, ErrResearch
 	}
 	if err := validateScope(in.Scope); err != nil {
@@ -173,7 +176,12 @@ func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*Re
 	}
 	if in.DraftTimezone != "" {
 		cfg := initialResearchPlan(in)
-		if _, err = saveResearchPlan(ctx, tx, ResearchPlan{Project: in.ProjectID, Series: series.ID, Config: cfg}, time.Now()); err != nil {
+		plan, err := saveResearchPlan(ctx, tx, ResearchPlan{Project: in.ProjectID, Series: series.ID, Config: cfg}, time.Now())
+		if err == nil && in.EnableWhenReady {
+			// The series and its first plan are new and invisible outside this transaction.
+			_, err = tx.ExecContext(ctx, `UPDATE public.research_plans SET enabled=true,next_slot=NULL WHERE id=$1`, plan.ID)
+		}
+		if err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -260,6 +268,15 @@ func (s *AegissStore) RecheckResearchSource(ctx context.Context, project, period
 }
 
 func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration int64, raw []byte) (*ResearchVersion, ResearchValidation, error) {
+	return s.submitResearch(ctx, project, exploration, raw, nil)
+}
+
+// SubmitAgentResearch applies the tool contract without changing the public snapshot input format.
+func (s *AegissStore) SubmitAgentResearch(ctx context.Context, project, exploration int64, raw []byte, repair int64) (*ResearchVersion, ResearchValidation, error) {
+	return s.submitResearch(ctx, project, exploration, raw, &repair)
+}
+
+func (s *AegissStore) submitResearch(ctx context.Context, project, exploration int64, raw []byte, repair *int64) (*ResearchVersion, ResearchValidation, error) {
 	period, series, exp, err := s.researchPeriodByTask(ctx, project, exploration)
 	if err != nil {
 		return nil, ResearchValidation{}, err
@@ -269,9 +286,26 @@ func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration i
 		return nil, ResearchValidation{Issues: []ResearchIssue{{Code: "invalid_json", Message: err.Error()}}}, err
 	}
 	snap.SeriesID, snap.PeriodNo = series.ID, period.PeriodNo
+	var extra []ResearchIssue
+	if repair != nil {
+		if rev := ExecutionRevision(ctx); rev != 0 && rev != exp.Revision {
+			return nil, ResearchValidation{}, ErrResearchConflict
+		}
+		extra, err = s.prepareAgentResearch(ctx, period, exp, &snap, *repair)
+		if err != nil {
+			return nil, ResearchValidation{}, err
+		}
+	}
 	validation := ValidateResearchSnapshot(snap, exp.ID, exp.Revision)
-	if err = s.verifyResearchEvidence(ctx, exp, snap, &validation); err != nil {
-		return nil, validation, err
+	if len(extra) > 0 {
+		validation.OK = false
+		validation.Issues = append(validation.Issues, extra...)
+	}
+	// Agent submissions already checked all receipt IDs in one current-revision query.
+	if repair == nil {
+		if err = s.verifyResearchEvidence(ctx, exp, snap, &validation); err != nil {
+			return nil, validation, err
+		}
 	}
 	var previous *ResearchSnapshot
 	var prevID int64
@@ -290,6 +324,9 @@ func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration i
 	}
 	report := RenderResearchReport(snap, diff)
 	data, _ := json.Marshal(snap)
+	if len(data) > maxResearchJSON || len(report) > maxResearchJSON {
+		return nil, ResearchValidation{Issues: []ResearchIssue{{Code: "too_large", Message: "Shorten the snapshot and report to 256 KiB each"}}}, ErrResearch
+	}
 	valRaw, _ := json.Marshal(validation)
 	blockers, _ := json.Marshal(append(validation.Gaps, validation.Issues...))
 	status := "validated"
@@ -297,7 +334,34 @@ func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration i
 		status = "draft"
 	}
 	var version ResearchVersion
-	err = s.pool.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers,input_dependencies)
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, validation, err
+	}
+	defer tx.Rollback()
+	if repair != nil {
+		// Serialize against revisions, other repairs and settlement. Read the head
+		// in a new statement after obtaining the task lock (READ COMMITTED).
+		var locked int64
+		err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE project_id=$1 AND id=$2 AND revision=$3 AND status='open' FOR UPDATE`, project, exp.ID, exp.Revision).Scan(&locked)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, validation, ErrResearchConflict
+		}
+		if err != nil {
+			return nil, validation, err
+		}
+		if *repair != 0 {
+			var current bool
+			err = tx.QueryRowContext(ctx, `SELECT id=$2 AND status='draft' AND withdrawn_at IS NULL FROM public.research_versions WHERE period_id=$1 ORDER BY id DESC LIMIT 1 FOR SHARE`, period.ID, *repair).Scan(&current)
+			if err != nil {
+				return nil, validation, err
+			}
+			if !current {
+				return nil, validation, ErrResearchConflict
+			}
+		}
+	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers,input_dependencies)
  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,e.dependencies
  FROM public.explorations e WHERE e.id=$4 AND e.revision=$5 AND
  (e.status='open' OR NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=e.id))
@@ -308,12 +372,20 @@ func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration i
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, validation, ErrResearchConflict
 	}
-	return &version, validation, err
+	if err != nil {
+		return nil, validation, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, validation, err
+	}
+	return &version, validation, nil
 }
 
 // Only the result sealed by the final evidence check can be accepted.
 // A pinned input can differ from the series head at dispatch.
 const scheduledResultGuard = `NOT EXISTS (
+ SELECT FROM public.explorations x WHERE x.id=v.exploration_id AND (x.revision<>v.revision OR x.status<>'achieved')
+ ) AND NOT EXISTS (
  SELECT FROM public.research_fires f
  LEFT JOIN public.explorations e ON e.id=f.exploration_id
  LEFT JOIN public.research_versions src ON src.id=f.source_version_id
@@ -415,6 +487,11 @@ func (s *AegissStore) ConfirmResearchBaseline(ctx context.Context, project, seri
  VALUES($1,$2,$3,$4,'confirm',$5,$6) ON CONFLICT (series_id, version_id) WHERE action='confirm' DO NOTHING`, project, seriesID, versionID, series.BaselineVersionID, operator, reason); err != nil {
 		return nil, err
 	}
+	if series.BaselineVersionID == nil {
+		if err = anchorWaitingPlans(ctx, tx, project, seriesID, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	series.BaselineVersionID = &versionID
 	return &series, tx.Commit()
 }
@@ -484,8 +561,10 @@ func (s *AegissStore) ResearchVersions(ctx context.Context, project, series int6
 }
 
 func (s *AegissStore) ResearchPeriods(ctx context.Context, project, series int64) ([]ResearchPeriod, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,series_id,period_no,exploration_id,source_exploration_id,source_revision,source_version_id,source_artifact_id,previous_baseline_version_id,frozen_input,frozen_digest,extra_requirements,coalesce(request_key,''),status,created_at
- FROM public.research_periods WHERE project_id=$1 AND series_id=$2 ORDER BY period_no`, project, series)
+	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,series_id,period_no,exploration_id,source_exploration_id,source_revision,source_version_id,source_artifact_id,previous_baseline_version_id,frozen_input,frozen_digest,extra_requirements,coalesce(request_key,''),status,created_at,
+ coalesce((SELECT e.status FROM public.explorations e WHERE e.id=p.exploration_id),''),
+ coalesce((SELECT e.revision FROM public.explorations e WHERE e.id=p.exploration_id),0)
+ FROM public.research_periods p WHERE project_id=$1 AND series_id=$2 ORDER BY period_no`, project, series)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +572,7 @@ func (s *AegissStore) ResearchPeriods(ctx context.Context, project, series int64
 	out := []ResearchPeriod{}
 	for rows.Next() {
 		var p ResearchPeriod
-		if err = rows.Scan(&p.ID, &p.ProjectID, &p.SeriesID, &p.PeriodNo, &p.ExplorationID, &p.SourceExplorationID, &p.SourceRevision, &p.SourceVersionID, &p.SourceArtifactID, &p.PreviousBaselineVersionID, &p.FrozenInput, &p.FrozenDigest, &p.ExtraRequirements, &p.RequestKey, &p.Status, &p.CreatedAt); err != nil {
+		if err = rows.Scan(&p.ID, &p.ProjectID, &p.SeriesID, &p.PeriodNo, &p.ExplorationID, &p.SourceExplorationID, &p.SourceRevision, &p.SourceVersionID, &p.SourceArtifactID, &p.PreviousBaselineVersionID, &p.FrozenInput, &p.FrozenDigest, &p.ExtraRequirements, &p.RequestKey, &p.Status, &p.CreatedAt, &p.TaskStatus, &p.TaskRevision); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -571,6 +650,7 @@ func (s *AegissStore) researchPeriodByTask(ctx context.Context, project, explora
 	if err != nil || exp == nil || exp.ProjectID != project {
 		return nil, nil, nil, ErrResearch
 	}
+	period.TaskStatus, period.TaskRevision = exp.Status, exp.Revision
 	period.CurrentDependencies = exp.Dependencies
 	return &period, series, exp, nil
 }

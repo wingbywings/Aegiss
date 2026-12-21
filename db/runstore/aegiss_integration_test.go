@@ -75,7 +75,7 @@ func TestAegissMigrationAndScopedRuns(t *testing.T) {
 				return
 			}
 			defer store.Close()
-			if status, err := store.SchemaStatus(ctx); err != nil || status.Product != "aegiss" || status.Version != 74 {
+			if status, err := store.SchemaStatus(ctx); err != nil || status.Product != "aegiss" || status.Version != 75 {
 				t.Errorf("schema status: %+v, %v", status, err)
 			}
 		})

@@ -12,7 +12,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
 import type { Interval, Week } from "@/lib/research-brief";
-import { changeLabel, filterResearchDiffItems, type ResearchDiffItem, researchStatusLabel } from "@/lib/research-diff";
+import {
+  changeLabel,
+  filterResearchDiffItems,
+  issueLabel,
+  type ResearchDiffItem,
+  type ResearchIssue,
+  researchStatusLabel,
+} from "@/lib/research-diff";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
 import { ResearchAutomation } from "./automation";
@@ -22,6 +29,8 @@ type Series = { id: number; title: string; baseline_version_id?: number };
 type Period = {
   id: number;
   period_no: number;
+  task_status?: string;
+  task_revision?: number;
   frozen_input?: { weekly?: Week; interval?: Interval };
   exploration_id?: number;
   source_version_id?: number;
@@ -31,11 +40,12 @@ type Period = {
 type Version = {
   id: number;
   period_id: number;
+  revision: number;
   created_at: string;
   report?: string;
   status: string;
   exploration_id?: number;
-  baseline_blockers?: { message: string }[];
+  baseline_blockers?: ResearchIssue[];
 };
 type Diff = {
   summary: Record<string, number>;
@@ -109,8 +119,21 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
       });
     return () => controller.abort();
   }, [from, to, projectId, loaded]);
+  useEffect(() => {
+    if (!current || current.baseline_version_id || creating || busy) return;
+    const timer = setInterval(() => {
+      if (!document.hidden)
+        void load().catch(() => setError(zh ? "读取研究失败，请刷新" : "Refresh to reload research."));
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [current, creating, busy, load, zh]);
   const items = useMemo(() => filterResearchDiffItems(diff?.items ?? [], filter, kind), [diff, filter, kind]);
+  const first = periods[0];
+  const firstResult = versions.findLast((v) => v.period_id === first?.id && v.revision === first.task_revision);
   const selectedVersion = versions.find((v) => String(v.id) === to);
+  const selectedPeriod = periods.find((p) => p.id === selectedVersion?.period_id);
+  const readyForReview =
+    selectedPeriod?.task_status === "achieved" && selectedPeriod.task_revision === selectedVersion?.revision;
   function label(v: Version) {
     const no = periods.find((p) => p.id === v.period_id)?.period_no;
     const state =
@@ -230,19 +253,28 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
               </Link>
             ))}
           </div>
-          <p className="text-muted-foreground text-sm">
-            {current.baseline_version_id
-              ? t(
-                  `当前对比基准为 V${current.baseline_version_id}，可从该版本继续或设置周期计划。`,
-                  `V${current.baseline_version_id} is your baseline. Continue from it or set up recurring runs.`,
-                )
-              : t(
-                  "任务完成后，查看成果、验收并设为对比基准，再开始下一期。",
-                  "Review and accept a completed result, then set it as the baseline for the next period.",
-                )}
-          </p>
+          {current.baseline_version_id ? (
+            <p className="text-muted-foreground text-sm">
+              {t(
+                `当前对比基准为 V${current.baseline_version_id}，可从该版本继续或设置周期计划。`,
+                `V${current.baseline_version_id} is your baseline. Continue from it or set up recurring runs.`,
+              )}
+            </p>
+          ) : (
+            first && (
+              <FirstPeriodStatus
+                project={projectId}
+                first={first}
+                result={firstResult}
+                review={() => {
+                  if (firstResult) setTo(String(firstResult.id));
+                  document.getElementById("research-results")?.scrollIntoView({ block: "start" });
+                }}
+              />
+            )
+          )}
           <ResearchAutomation
-            key={projectId + "-" + current.id}
+            key={projectId + "-" + current.id + "-" + (current.baseline_version_id ?? 0)}
             project={projectId}
             series={current.id}
             baseline={current.baseline_version_id}
@@ -297,7 +329,10 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                                 ? t("已确认", "Confirmed")
                                 : researchStatusLabel(version.status, zh)}
                             {!!version.baseline_blockers?.length &&
-                              ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers.map((item) => item.message).join("; ")}`}
+                              ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers
+                                .slice(0, 5)
+                                .map((item) => issueLabel(item, zh))
+                                .join(" · ")}`}
                           </p>
                         ))}
                       </li>
@@ -345,14 +380,22 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                   </pre>
                 </details>
               )}
+              {canReject && !readyForReview && (
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    "验收和确认基准需要任务已达成，且成果属于当前修订。",
+                    "Review requires a completed task and a result from its current revision.",
+                  )}
+                </p>
+              )}
               <div className="flex flex-wrap gap-2">
                 {selectedVersion?.status === "validated" && (
-                  <Button disabled={busy} onClick={accept}>
+                  <Button disabled={busy || !readyForReview} onClick={accept}>
                     {t("验收本期成果", "Accept this version")}
                   </Button>
                 )}
                 {selectedVersion?.status === "accepted" && (
-                  <Button disabled={busy} onClick={confirm}>
+                  <Button disabled={busy || !readyForReview} onClick={confirm}>
                     {t("将本期设为对比基准", "Set as baseline")}
                   </Button>
                 )}
@@ -471,5 +514,94 @@ export default function ResearchPage() {
     <Suspense>
       <ResearchView />
     </Suspense>
+  );
+}
+
+function FirstPeriodStatus({
+  project,
+  first,
+  result,
+  review,
+}: {
+  project: string;
+  first: Period;
+  result?: Version;
+  review: () => void;
+}) {
+  const zh = useLocale().locale === "zh";
+  const t = (a: string, b: string) => (zh ? a : b);
+  const state = first.task_status ?? "";
+  const labels: Record<string, string> = {
+    open: t("执行中", "Running"),
+    paused: t("已暂停", "Paused"),
+    cancelled: t("已取消", "Cancelled"),
+    failed: t("失败", "Failed"),
+    achieved: t("已达成", "Completed"),
+  };
+  const blocked = result?.baseline_blockers ?? [];
+  const ready = state === "achieved" && (result?.status === "validated" || result?.status === "accepted");
+  const restart = ["cancelled", "failed", "achieved"].includes(state);
+  const action = ready
+    ? result?.status === "accepted"
+      ? t("核对后将本期设为对比基准。", "Review and set the baseline.")
+      : t("先验收本期成果，再将本期设为对比基准。", "Accept this result, then set it as the baseline.")
+    : state === "paused"
+      ? t("请先恢复任务。", "Resume the task first.")
+      : restart
+        ? t("请打开任务，检查执行记录后重启并补齐成果。", "Check the task history and restart to complete the result.")
+        : t(
+            "任务达成并通过校验后，才能验收并确认对比基准。",
+            "Complete the task and validate the result before accepting and confirming the baseline.",
+          );
+  return (
+    <section className="space-y-2 rounded-lg border bg-muted/30 p-4 text-sm">
+      <h2 className="font-medium">
+        {t("第一期", "First period")} · {t("任务", "Task")} #{first.exploration_id} · {labels[state] ?? state} ·{" "}
+        {result
+          ? `V${result.id} ${researchStatusLabel(result.status, zh)}`
+          : t("当前修订尚未提交成果", "No result for this revision")}
+      </h2>
+      <p>{action}</p>
+      {blocked.length > 0 && (
+        <div className="space-y-1 text-amber-800 dark:text-amber-300">
+          <p>
+            {t(
+              `有 ${blocked.length} 项校验问题。请让 Agent 对照本期研究范围和回执修正后重新提交。`,
+              `${blocked.length} validation issues. Ask the agent to correct the submission using this period’s scope and receipts.`,
+            )}
+          </p>
+          <ul className="list-disc pl-5">
+            {blocked.slice(0, 3).map((i) => (
+              <li className="wrap-anywhere" key={i.path + "-" + i.code + "-" + i.message}>
+                {issueLabel(i, zh)}
+              </li>
+            ))}
+          </ul>
+          <details>
+            <summary className="cursor-pointer">{t("查看全部校验详情", "All validation details")}</summary>
+            <ul className="list-disc pl-5">
+              {blocked.map((i) => (
+                <li className="wrap-anywhere" key={`${i.path}-${i.code}-${i.message}`}>
+                  {issueLabel(i, zh)}
+                  {zh && !issueLabel(i, zh).includes(i.message) ? " · " + i.message : ""}
+                </li>
+              ))}
+            </ul>
+          </details>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-4">
+        {ready && (
+          <Button size="sm" onClick={review}>
+            {t("去核对第一期成果", "Review first result")}
+          </Button>
+        )}
+        {first.exploration_id && (
+          <Link className="underline" href={`/tasks/?project=${project}&id=${first.exploration_id}`}>
+            {t("打开第一期任务", "Open first task")}
+          </Link>
+        )}
+      </div>
+    </section>
   );
 }

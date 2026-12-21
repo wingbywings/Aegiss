@@ -20,6 +20,7 @@ type Plan = {
   revision: number;
   series_id: number;
   enabled: boolean;
+  waiting_for_baseline: boolean;
   preview: string[];
   config: {
     interval?: Interval;
@@ -179,6 +180,8 @@ export function ResearchAutomation({
     void change(async () => {
       const result = await runtimeMutate<Fire | Plan>(`${path}/${plan.id}/${name}`, { revision: plan.revision });
       if ("state" in result) return label(result.state) + " · " + label(result.reason);
+      if (result.waiting_for_baseline)
+        return t("已提前启用。确认对比基准后自动开始计时。", "Enabled. Timing starts when you confirm the baseline.");
       return result.enabled
         ? t("已启用周期计划", "Schedule enabled")
         : t("已暂停后续触发，在途任务不受影响。", "Future slots paused. Active tasks continue.");
@@ -211,7 +214,7 @@ export function ResearchAutomation({
       },
     };
     void change(async () => {
-      await runtimeMutate(path, {
+      const saved = await runtimeMutate<Plan>(path, {
         id: edit?.id,
         enabled: edit?.enabled,
         revision: edit?.revision,
@@ -220,6 +223,8 @@ export function ResearchAutomation({
       });
       setForm(false);
       setEdit(undefined);
+      if (saved.waiting_for_baseline)
+        return t("周期已更新，仍在等待对比基准。", "Schedule updated. Still waiting for a baseline.");
       if (edit?.enabled)
         return t("周期已更新，计划保持启用，在途任务不受影响。", "Schedule updated. Active tasks continue.");
       return t(
@@ -256,8 +261,8 @@ export function ResearchAutomation({
       {!baseline && (
         <p className="text-muted-foreground">
           {t(
-            "可以先保存或修改周期。确认第一期对比基准后，才能启用或立即执行。",
-            "Save or edit a schedule now. Confirm a baseline before enabling or running it.",
+            "可以提前启用。确认对比基准后才会开始计时，也才能立即执行。等待期间不会补跑或产生周期任务费用。",
+            "You can enable the schedule now. Timing and manual runs require a confirmed baseline. No catch-up or scheduled charges while waiting.",
           )}
         </p>
       )}
@@ -377,7 +382,7 @@ export function ResearchAutomation({
               "Runs are serial. Busy slots merge into the latest. Limits include retries, failover and wrap-up. A cost cap pauses unpriced calls.",
             )}
           </p>
-          {edit?.enabled && (
+          {edit?.enabled && !edit.waiting_for_baseline && (
             <p className="text-sm text-amber-700 dark:text-amber-300">
               {t(
                 "保存后会重新计算下次执行时间，跳过旧计划中仍在排队的任务。正在执行的任务不受影响。",
@@ -399,7 +404,14 @@ export function ResearchAutomation({
         <div key={p.id} className="space-y-2 border-t pt-3">
           <div className="flex flex-wrap items-center gap-2">
             <strong>
-              #{p.id} · R{p.revision} · {p.enabled ? t("已启用", "Enabled") : t("未启用", "Disabled")}
+              #{p.id} · R{p.revision} ·{" "}
+              {p.waiting_for_baseline ? (
+                <span className="text-amber-700 dark:text-amber-400">{t("等待对比基准", "Waiting for baseline")}</span>
+              ) : p.enabled ? (
+                t("已启用", "Enabled")
+              ) : (
+                t("未启用", "Disabled")
+              )}
             </strong>
             <span>
               {cadenceLabel(frequency(p), zh)} · {p.config.schedule.timezone} ·{" "}
@@ -419,39 +431,55 @@ export function ResearchAutomation({
               >
                 {t("修改周期", "Edit schedule")}
               </Button>
-              <Button size="sm" disabled={busy || !baseline} variant="outline" onClick={() => action(p, "trial")}>
+              <Button
+                size="sm"
+                disabled={busy || !baseline || p.waiting_for_baseline}
+                variant="outline"
+                onClick={() => action(p, "trial")}
+              >
                 {t("立即执行一次", "Run now")}
               </Button>
               <Button
                 size="sm"
-                disabled={busy || (!baseline && !p.enabled)}
+                disabled={busy}
                 variant={p.enabled ? "outline" : "default"}
                 onClick={() => action(p, p.enabled ? "pause" : "enable")}
               >
-                {p.enabled ? t("暂停", "Pause") : t("确认启用", "Enable")}
+                {p.enabled ? t("暂停", "Pause") : !baseline ? t("提前启用", "Enable now") : t("确认启用", "Enable")}
               </Button>
             </div>
           </div>
-          <p className="text-muted-foreground">
-            {p.enabled || !p.config.interval
-              ? t("未来三次", "Next three")
-              : t("现在启用的未来三次（预估）", "Next three if enabled now (estimated)")}{" "}
-            ·{" "}
-            {p.preview
-              .map((slot) =>
-                new Date(slot).toLocaleString(zh ? "zh-CN" : "en-GB", {
-                  timeZone: p.config.schedule.timezone,
-                  year: "numeric",
-                  timeZoneName: p.config.interval?.unit === "hours" ? "shortOffset" : undefined,
-                  month: "short",
-                  day: "numeric",
-                  weekday: "short",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                }),
-              )
-              .join(" · ")}
-          </p>
+          {p.waiting_for_baseline ? (
+            <p className="text-muted-foreground">
+              {t(
+                "尚未安排下一次执行。确认基准后按此周期自动调度，无需再次启用。",
+                "No next run yet. This schedule starts automatically when you confirm the baseline.",
+              )}
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              {!baseline
+                ? t("假设现在确认基准并启用，预计未来三次", "Next three if confirmed and enabled now")
+                : p.enabled || !p.config.interval
+                  ? t("未来三次", "Next three")
+                  : t("现在启用的未来三次（预估）", "Next three if enabled now (estimated)")}{" "}
+              ·{" "}
+              {p.preview
+                .map((slot) =>
+                  new Date(slot).toLocaleString(zh ? "zh-CN" : "en-GB", {
+                    timeZone: p.config.schedule.timezone,
+                    year: "numeric",
+                    timeZoneName: p.config.interval?.unit === "hours" ? "shortOffset" : undefined,
+                    month: "short",
+                    day: "numeric",
+                    weekday: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                )
+                .join(" · ")}
+            </p>
+          )}
           <p className="text-xs">
             {p.config.limits.minutes} min · {p.config.limits.calls} {t("次调用", "calls")} ·{" "}
             {p.config.limits.tokens.toLocaleString()} tokens · {p.config.limits.workers} Workers ·{" "}

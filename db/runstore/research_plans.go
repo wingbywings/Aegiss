@@ -33,14 +33,15 @@ type ResearchPlanConfig struct {
 }
 
 type ResearchPlan struct {
-	ID       int64              `json:"id"`
-	Project  int64              `json:"project_id"`
-	Series   int64              `json:"series_id"`
-	Revision int64              `json:"revision"`
-	Enabled  bool               `json:"enabled"`
-	Next     time.Time          `json:"next_slot"`
-	Config   ResearchPlanConfig `json:"config"`
-	Preview  []time.Time        `json:"preview"`
+	ID                 int64              `json:"id"`
+	Project            int64              `json:"project_id"`
+	Series             int64              `json:"series_id"`
+	Revision           int64              `json:"revision"`
+	Enabled            bool               `json:"enabled"`
+	Next               time.Time          `json:"next_slot,omitzero"`
+	WaitingForBaseline bool               `json:"waiting_for_baseline"`
+	Config             ResearchPlanConfig `json:"config"`
+	Preview            []time.Time        `json:"preview"`
 }
 
 func (c ResearchPlanConfig) Preview(now time.Time) ([]time.Time, error) {
@@ -76,7 +77,8 @@ const planCols = "id,project_id,series_id,revision,enabled,next_slot,config"
 func scanResearchPlan(row aegissScanner) (ResearchPlan, error) {
 	var p ResearchPlan
 	var raw []byte
-	if err := row.Scan(&p.ID, &p.Project, &p.Series, &p.Revision, &p.Enabled, &p.Next, &raw); err != nil {
+	var slot sql.NullTime
+	if err := row.Scan(&p.ID, &p.Project, &p.Series, &p.Revision, &p.Enabled, &slot, &raw); err != nil {
 		return p, err
 	}
 	if err := json.Unmarshal(raw, &p.Config); err != nil {
@@ -86,9 +88,20 @@ func scanResearchPlan(row aegissScanner) (ResearchPlan, error) {
 	if !p.Config.validSchedule() {
 		return p, ErrResearch
 	}
+	if !slot.Valid {
+		if p.Enabled && p.Config.Baseline != "latest" {
+			return p, ErrResearch
+		}
+		p.WaitingForBaseline = p.Enabled
+		p.Preview = []time.Time{}
+		return p, nil
+	}
+	p.Next = slot.Time
 	p.Preview, err = p.Config.previewFrom(p.Next)
 	return p, err
 }
+
+var errNoBaseline = errors.New("research baseline not set")
 
 // Lock the series before assigning a period number or selecting its baseline.
 func (p ResearchPlan) source(ctx context.Context, tx *sql.Tx) (int64, error) {
@@ -98,6 +111,8 @@ func (p ResearchPlan) source(ctx context.Context, tx *sql.Tx) (int64, error) {
 	}
 	if p.Config.Baseline == "fixed" {
 		id = p.Config.Version
+	} else if id == 0 {
+		return 0, errNoBaseline
 	}
 	var exists int64
 	err := tx.QueryRowContext(ctx, `SELECT id FROM public.research_versions WHERE project_id=$1 AND series_id=$2 AND id=$3 AND status='confirmed' AND withdrawn_at IS NULL FOR SHARE`, p.Project, p.Series, id).Scan(&exists)
@@ -134,7 +149,7 @@ func saveResearchPlan(ctx context.Context, tx *sql.Tx, p ResearchPlan, now time.
 		p, err = scanResearchPlan(tx.QueryRowContext(ctx, `INSERT INTO public.research_plans(project_id,series_id,config,next_slot)
  SELECT project_id,id,$3,$4 FROM public.research_series WHERE project_id=$1 AND id=$2 RETURNING `+planCols, p.Project, p.Series, raw, slots[0]))
 	} else {
-		p, err = scanResearchPlan(tx.QueryRowContext(ctx, `UPDATE public.research_plans SET config=$4,next_slot=$5,revision=revision+1
+		p, err = scanResearchPlan(tx.QueryRowContext(ctx, `UPDATE public.research_plans SET config=$4,next_slot=CASE WHEN enabled AND next_slot IS NULL THEN NULL ELSE $5::timestamptz END,revision=revision+1
  WHERE project_id=$1 AND id=$2 AND revision=$3 AND series_id=$6 AND enabled=$7 RETURNING `+planCols, p.Project, p.ID, p.Revision, raw, slots[0], p.Series, p.Enabled))
 		if errors.Is(err, sql.ErrNoRows) {
 			return p, ErrResearchConflict
@@ -148,8 +163,8 @@ func saveResearchPlan(ctx context.Context, tx *sql.Tx, p ResearchPlan, now time.
 		return p, err
 	}
 	// A first-period draft can be edited while its baseline is still pending.
-	// Both activation and dispatch independently require a confirmed source.
-	if p.Enabled || p.Config.Baseline == "fixed" {
+	// A waiting edit keeps its NULL slot. Confirmation anchors the edited cadence.
+	if !p.WaitingForBaseline && (p.Enabled || p.Config.Baseline == "fixed") {
 		if _, err = p.source(ctx, tx); err != nil {
 			return p, err
 		}
@@ -170,16 +185,19 @@ func (s *AegissStore) SwitchResearchPlan(ctx context.Context, project, id, revis
 	if p.Revision != revision || p.Enabled == enable {
 		return p, ErrResearchConflict
 	}
-	if enable {
-		if _, err = p.source(ctx, tx); err != nil {
-			return p, err
-		}
-	}
 	slots, err := p.Config.Preview(now)
 	if err != nil {
 		return p, err
 	}
-	p, err = scanResearchPlan(tx.QueryRowContext(ctx, `UPDATE public.research_plans SET enabled=$3,revision=revision+1,next_slot=$4 WHERE project_id=$1 AND id=$2 RETURNING `+planCols, project, id, enable, slots[0]))
+	slot := sql.NullTime{Time: slots[0], Valid: true}
+	if enable {
+		if _, err = p.source(ctx, tx); errors.Is(err, errNoBaseline) {
+			slot.Valid = false
+		} else if err != nil {
+			return p, err
+		}
+	}
+	p, err = scanResearchPlan(tx.QueryRowContext(ctx, `UPDATE public.research_plans SET enabled=$3,revision=revision+1,next_slot=$4 WHERE project_id=$1 AND id=$2 RETURNING `+planCols, project, id, enable, slot))
 	if err != nil {
 		return p, err
 	}
@@ -199,7 +217,7 @@ type ResearchFire struct {
 }
 
 func (s *AegissStore) DueResearchPlans(ctx context.Context, now time.Time) ([][2]int64, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT project_id,id FROM public.research_plans p WHERE enabled AND
+	rows, err := s.pool.QueryContext(ctx, `SELECT project_id,id FROM public.research_plans p WHERE enabled AND next_slot IS NOT NULL AND
  (next_slot<=$1 OR EXISTS(SELECT FROM public.research_fires f WHERE f.plan_id=p.id AND f.state='waiting')) ORDER BY next_slot,id`, now)
 	if err != nil {
 		return nil, err
@@ -255,7 +273,19 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 		if revision != p.Revision {
 			return f, ErrResearchConflict
 		}
-	} else if !p.Enabled {
+		if p.WaitingForBaseline {
+			return f, ErrResearchConflict
+		}
+		if !p.Enabled && p.Config.Baseline == "latest" {
+			var ready bool
+			if err = tx.QueryRowContext(ctx, `SELECT baseline_version_id IS NOT NULL FROM public.research_series WHERE project_id=$1 AND id=$2`, project, p.Series).Scan(&ready); err != nil {
+				return f, err
+			}
+			if !ready {
+				return f, ErrResearchConflict
+			}
+		}
+	} else if !p.Enabled || p.WaitingForBaseline {
 		return f, nil
 	}
 	// Serialize admissions across plans sharing this project's concurrency cap.
@@ -348,7 +378,7 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 		return finish("waiting", reason)
 	}
 	source, err := p.source(ctx, tx)
-	if errors.Is(err, ErrResearchWithdrawn) {
+	if errors.Is(err, ErrResearchWithdrawn) || errors.Is(err, errNoBaseline) {
 		if err = addNotice(ctx, tx, f.ID, "missing", "source", "source_unavailable"); err != nil {
 			return f, err
 		}
@@ -421,4 +451,36 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 		f.Reason = "deferred"
 	}
 	return finish("started", f.Reason)
+}
+
+// The caller holds the series lock. Starting every pending plan in this transaction
+// prevents the scheduler from seeing a confirmed baseline with a stale due slot.
+func anchorWaitingPlans(ctx context.Context, tx *sql.Tx, project, series int64, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+planCols+` FROM public.research_plans
+ WHERE project_id=$1 AND series_id=$2 AND enabled AND next_slot IS NULL ORDER BY id FOR UPDATE`, project, series)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var pending []ResearchPlan
+	for rows.Next() {
+		p, err := scanResearchPlan(rows)
+		if err != nil {
+			return err
+		}
+		pending = append(pending, p)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range pending {
+		next, err := p.Config.next(now)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE public.research_plans SET next_slot=$1,revision=revision+1 WHERE id=$2`, next, p.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

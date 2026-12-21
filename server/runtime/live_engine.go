@@ -524,7 +524,7 @@ func (le *LiveEngine) resolveLLM(ctx context.Context, chat *db.Conversation, rol
 		pool = &models[0]
 		win := pool.WindowK * 1000
 		if win <= 0 {
-			win = 128000
+			win = 200000
 		}
 		return resolvedLLM{
 			Provider:     p,
@@ -541,7 +541,7 @@ func (le *LiveEngine) resolveLLM(ctx context.Context, chat *db.Conversation, rol
 	return resolvedLLM{
 		Provider:     prov,
 		Model:        model,
-		WindowTokens: 128000,
+		WindowTokens: 200000,
 		Streaming:    true,
 	}, ok
 }
