@@ -20,7 +20,7 @@ import {
   Terminal,
 } from "lucide-react";
 
-import { ApprovalFocus, ApprovalHistory } from "@/components/console/approval-records";
+import { ApprovalFocus, ApprovalHistory, PendingApprovals } from "@/components/console/approval-records";
 import { DeleteResource } from "@/components/console/delete-resource";
 import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
@@ -687,11 +687,12 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </ModuleCard>
         </TabsContent>
         <TabsContent value="intercept" className="space-y-4">
+          <ApprovalFocus task={id} />
           <ModuleCard tone="amber" title={t("待处理审批", "Pending approvals")}>
-            <ApprovalFocus task={id} />
+            <PendingApprovals key={id} task={id} project={project} onChanged={reload} />
           </ModuleCard>
           <ModuleCard tone="slate" title={t("审批记录", "Approval history")}>
-            <ApprovalHistory key={id} task={id} project={project} />
+            <ApprovalHistory key={id} task={id} project={project} onChanged={reload} />
           </ModuleCard>
         </TabsContent>
         <TabsContent value="sandbox">

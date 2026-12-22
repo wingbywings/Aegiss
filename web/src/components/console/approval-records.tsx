@@ -232,7 +232,92 @@ function ApprovalAudit({ id }: { id: number }) {
   );
 }
 
-export function ApprovalHistory({ project = "", task }: { project?: string; task?: number }) {
+export function PendingApprovals({
+  project = "",
+  task,
+  onChanged,
+}: {
+  project?: string;
+  task?: number;
+  onChanged?: () => Promise<void> | void;
+}) {
+  const { eventTick, refreshGlobal } = useConsoleContext();
+  const { locale } = useLocale();
+  const zh = locale === "zh";
+  const [data, setData] = useState<ApprovalPage>();
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload pending queue on global events and decisions
+  useEffect(() => {
+    const ac = new AbortController();
+    void getApprovals(
+      {
+        status: "pending",
+        page: "1",
+        size: "50",
+        project_id: project,
+        exploration_id: task ? String(task) : "",
+      },
+      ac.signal,
+    )
+      .then((v) => {
+        if (ac.signal.aborted) return;
+        setError("");
+        setData(v);
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted) setError(String(e));
+      });
+    return () => ac.abort();
+  }, [project, task, eventTick, revision]);
+
+  if (error) {
+    return (
+      <p role="alert" className="text-destructive text-sm">
+        {error}
+      </p>
+    );
+  }
+  if (!data) {
+    return <p className="py-4 text-center text-muted-foreground text-sm">{consoleCopy[locale].loading}</p>;
+  }
+  if (data.items.length === 0) {
+    return (
+      <p className="py-4 text-center text-muted-foreground text-sm">
+        {zh ? "当前任务暂无待处理审批。" : "No pending approvals for this task."}
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      <ApprovalRecords
+        requests={data.items}
+        onChanged={async () => {
+          setRevision((n) => n + 1);
+          await refreshGlobal();
+          await onChanged?.();
+        }}
+      />
+      {data.total > data.items.length && (
+        <p className="text-right text-muted-foreground text-xs">
+          {zh
+            ? `共 ${data.total} 条待审批，当前显示最新 ${data.items.length} 条`
+            : `Showing latest ${data.items.length} of ${data.total} pending approvals`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function ApprovalHistory({
+  project = "",
+  task,
+  onChanged,
+}: {
+  project?: string;
+  task?: number;
+  onChanged?: () => Promise<void> | void;
+}) {
   const { eventTick, refreshGlobal } = useConsoleContext();
   const { locale } = useLocale();
   const zh = locale === "zh";
@@ -368,6 +453,7 @@ export function ApprovalHistory({ project = "", task }: { project?: string; task
             onChanged={async () => {
               setRevision((n) => n + 1);
               await refreshGlobal();
+              await onChanged?.();
             }}
           />
           <div className="flex items-center justify-end gap-3">
