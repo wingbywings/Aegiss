@@ -98,7 +98,65 @@ func (s *AegissStore) prepareAgentResearch(ctx context.Context, period *Research
 			receipts[h.ID] = h
 		}
 	}
+	var prevSnap *ResearchSnapshot
+	if len(frozen.Previous) > 0 {
+		var decoded ResearchSnapshot
+		if json.Unmarshal(frozen.Previous, &decoded) == nil {
+			prevSnap = &decoded
+		}
+	}
+	inheritBaselineCaliber(snap, prevSnap)
 	return completeResearchSnapshot(snap, frozen.Scope, receipts), nil
+}
+
+func inheritBaselineCaliber(snap *ResearchSnapshot, baseline *ResearchSnapshot) {
+	var baseMetrics map[string]map[string]ResearchMetric
+	if baseline != nil {
+		baseMetrics = make(map[string]map[string]ResearchMetric, len(baseline.Products))
+		for _, p := range baseline.Products {
+			metrics := make(map[string]ResearchMetric, len(p.Metrics))
+			for _, m := range p.Metrics {
+				metrics[m.ID] = m
+			}
+			baseMetrics[p.ID] = metrics
+		}
+	}
+	for i := range snap.Products {
+		p := &snap.Products[i]
+		for j := range p.Metrics {
+			m := &p.Metrics[j]
+			m.Unit = strings.TrimSpace(m.Unit)
+			m.Currency = strings.TrimSpace(m.Currency)
+			m.BillingPeriod = strings.TrimSpace(m.BillingPeriod)
+			m.Conditions = strings.TrimSpace(m.Conditions)
+			m.CompareBasis = strings.TrimSpace(m.CompareBasis)
+			if baseMetrics == nil {
+				continue
+			}
+			if m.Status != "" && m.Status != "verified" && m.Status != "zero" {
+				continue
+			}
+			bm, ok := baseMetrics[p.ID][m.ID]
+			if !ok {
+				continue
+			}
+			if m.Unit == "" && bm.Unit != "" {
+				m.Unit = strings.TrimSpace(bm.Unit)
+			}
+			if m.Currency == "" && bm.Currency != "" {
+				m.Currency = strings.TrimSpace(bm.Currency)
+			}
+			if m.BillingPeriod == "" && bm.BillingPeriod != "" {
+				m.BillingPeriod = strings.TrimSpace(bm.BillingPeriod)
+			}
+			if m.Conditions == "" && bm.Conditions != "" {
+				m.Conditions = strings.TrimSpace(bm.Conditions)
+			}
+			if m.CompareBasis == "" && bm.CompareBasis != "" {
+				m.CompareBasis = strings.TrimSpace(bm.CompareBasis)
+			}
+		}
+	}
 }
 
 func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, receipts map[int64]ResearchReceiptHint) []ResearchIssue {

@@ -140,10 +140,69 @@ func TestDiffResearchCaliberAndRemoval(t *testing.T) {
 			if item.Absolute != "" {
 				t.Fatal("caliber change should not compute delta")
 			}
+			if len(item.CaliberChanges) != 1 {
+				t.Fatalf("caliber_changes = %+v, want 1 item", item.CaliberChanges)
+			}
+			ch := item.CaliberChanges[0]
+			if ch.Field != "currency" || ch.Old != "USD" || ch.New != "EUR" {
+				t.Fatalf("unexpected caliber change: %+v", ch)
+			}
+			if !containsAll(item.Reason, "currency", "USD", "EUR") {
+				t.Fatalf("unexpected caliber reason: %q", item.Reason)
+			}
 		}
 	}
 	if !found {
 		t.Fatal("expected caliber change")
+	}
+}
+
+func TestDiffResearchCaliberIgnoresWhitespace(t *testing.T) {
+	oldM := sampleMetric("price", "Price", "verified", 10, true)
+	oldM.Currency = "USD"
+	oldM.CompareBasis = "近 7 天"
+	newM := sampleMetric("price", "Price", "verified", 10, true)
+	newM.Currency = " USD "
+	newM.CompareBasis = "近  7  天"
+	old := sampleSnapshot(ResearchProduct{ID: "alpha", Name: "Alpha", Metrics: []ResearchMetric{oldM}})
+	next := sampleSnapshot(ResearchProduct{ID: "alpha", Name: "Alpha", Metrics: []ResearchMetric{newM}})
+	diff := DiffResearch(old, next, 1, 2)
+	if diff.Summary.Caliber != 0 {
+		t.Fatalf("expected no caliber change for whitespace-only difference, got %+v", diff.Items)
+	}
+	if diff.Summary.Unchanged != 1 {
+		t.Fatalf("expected unchanged metric, got summary %+v items %+v", diff.Summary, diff.Items)
+	}
+}
+
+func TestInheritBaselineCaliber(t *testing.T) {
+	baseM := sampleMetric("price", "Price", "verified", 10, true)
+	baseM.Unit = "USD"
+	baseM.Currency = "USD"
+	baseM.BillingPeriod = "month"
+	baseM.Conditions = "tax excluded"
+	baseM.CompareBasis = "monthly snapshot"
+	baseline := sampleSnapshot(ResearchProduct{ID: "alpha", Name: "Alpha", Metrics: []ResearchMetric{baseM}})
+
+	curM := ResearchMetric{
+		ID:            "price",
+		Name:          "Price",
+		Value:         []byte("12"),
+		ValueType:     "number",
+		Currency:      " EUR ",
+		Status:        "verified",
+		Required:      true,
+		Source:        baseM.Source,
+		Evidence:      baseM.Evidence,
+	}
+	cur := sampleSnapshot(ResearchProduct{ID: "alpha", Name: "Alpha", Metrics: []ResearchMetric{curM}})
+	inheritBaselineCaliber(&cur, &baseline)
+	got := cur.Products[0].Metrics[0]
+	if got.Unit != "USD" || got.BillingPeriod != "month" || got.Conditions != "tax excluded" || got.CompareBasis != "monthly snapshot" {
+		t.Fatalf("omitted caliber fields were not inherited: %+v", got)
+	}
+	if got.Currency != "EUR" {
+		t.Fatalf("explicit currency = %q, want EUR", got.Currency)
 	}
 }
 

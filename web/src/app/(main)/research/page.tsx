@@ -34,6 +34,7 @@ import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
 import type { Interval, Week } from "@/lib/research-brief";
 import {
+  caliberFieldLabel,
   changeLabel,
   diffKindTone,
   filterResearchDiffItems,
@@ -44,6 +45,7 @@ import {
   isLongResearchValue,
   issueLabel,
   paginateResearchDiffItems,
+  type ResearchCaliberChange,
   type ResearchDiffItem,
   type ResearchDiffTone,
   type ResearchIssue,
@@ -707,6 +709,24 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                   <span>{t("已核实无变化", "Verified unchanged")}</span>
                   <span className="font-medium tabular-nums">{diff.summary.unchanged ?? 0}</span>
                 </span>
+                {(diff.summary.caliber ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-100/80 px-2.5 py-1 font-semibold text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200">
+                    <span>{t("口径变化", "Caliber changed")}</span>
+                    <span className="tabular-nums">{diff.summary.caliber}</span>
+                  </span>
+                )}
+                {(diff.summary.added ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/80 bg-emerald-100/80 px-2.5 py-1 font-semibold text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200">
+                    <span>{t("新增", "Added")}</span>
+                    <span className="tabular-nums">{diff.summary.added}</span>
+                  </span>
+                )}
+                {(diff.summary.removed ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/80 bg-rose-100/80 px-2.5 py-1 font-semibold text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200">
+                    <span>{t("移除", "Removed")}</span>
+                    <span className="tabular-nums">{diff.summary.removed}</span>
+                  </span>
+                )}
               </div>
               {!!diff.checks?.length && (
                 <details className="group rounded-lg border border-border/60 bg-background/60 px-3 py-2 text-xs dark:bg-background/30">
@@ -866,6 +886,9 @@ function ResearchDiffCard({
           </Button>
         )}
       </div>
+      {item.kind === "caliber" && (
+        <ResearchCaliberChanges changes={item.caliber_changes} reason={item.reason} zh={zh} />
+      )}
       <ResearchDiffValues
         oldValue={item.old_value}
         newValue={item.new_value}
@@ -875,6 +898,43 @@ function ResearchDiffCard({
         zh={zh}
       />
     </article>
+  );
+}
+
+function ResearchCaliberChanges({
+  changes,
+  reason,
+  zh,
+}: {
+  changes?: ResearchCaliberChange[];
+  reason?: string;
+  zh: boolean;
+}) {
+  const t = (a: string, b: string) => (zh ? a : b);
+  if (changes?.length) {
+    return (
+      <div className="min-w-0 space-y-1.5 rounded-lg border border-amber-300/60 border-l-2 border-l-amber-500/80 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-400/25 dark:bg-amber-500/10">
+        <p className="font-medium text-amber-900 dark:text-amber-200">{t("口径变化明细", "Caliber changes")}</p>
+        <ul className="space-y-1">
+          {changes.map((change) => (
+            <li key={change.field} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-foreground">
+              <span className="font-medium text-amber-900/90 dark:text-amber-200/90">
+                {caliberFieldLabel(change.field, zh)}:
+              </span>
+              <span className="wrap-anywhere text-muted-foreground">{change.old || "—"}</span>
+              <ArrowRight className="size-3 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+              <span className="wrap-anywhere font-semibold text-foreground">{change.new || "—"}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  if (!reason) return null;
+  return (
+    <div className="min-w-0 rounded-lg border border-amber-300/60 border-l-2 border-l-amber-500/80 bg-amber-50/70 px-3 py-2 text-amber-900 text-xs dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
+      <p className="wrap-anywhere whitespace-pre-wrap">{reason}</p>
+    </div>
   );
 }
 
@@ -1034,6 +1094,9 @@ function ResearchDiffDetailDialog({
               zh={zh}
             />
           </div>
+          {!!item.caliber_changes?.length && (
+            <ResearchCaliberChanges changes={item.caliber_changes} zh={zh} />
+          )}
           {hasMeta && (
             <div className="space-y-2 border-border/60 border-t pt-3">
               <h3 className="font-medium text-muted-foreground text-xs">

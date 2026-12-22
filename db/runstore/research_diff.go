@@ -27,27 +27,34 @@ type ResearchDiffSummary struct {
 	Missing    int `json:"missing"`
 }
 
+type ResearchCaliberChange struct {
+	Field string `json:"field"`
+	Old   string `json:"old,omitempty"`
+	New   string `json:"new,omitempty"`
+}
+
 type ResearchDiffItem struct {
-	ProductID    string          `json:"product_id"`
-	ProductName  string          `json:"product_name"`
-	MetricID     string          `json:"metric_id,omitempty"`
-	MetricName   string          `json:"metric_name,omitempty"`
-	Kind         string          `json:"kind"`
-	OldValue     json.RawMessage `json:"old_value,omitempty"`
-	NewValue     json.RawMessage `json:"new_value,omitempty"`
-	OldStatus    string          `json:"old_status,omitempty"`
-	NewStatus    string          `json:"new_status,omitempty"`
-	Absolute     string          `json:"absolute,omitempty"`
-	Percent      string          `json:"percent,omitempty"`
-	Reason       string          `json:"reason,omitempty"`
-	OldSource    string          `json:"old_source,omitempty"`
-	NewSource    string          `json:"new_source,omitempty"`
-	OldReceipts  []int64         `json:"old_receipts,omitempty"`
-	NewReceipts  []int64         `json:"new_receipts,omitempty"`
-	OldCollected string          `json:"old_collected_at,omitempty"`
-	NewCollected string          `json:"new_collected_at,omitempty"`
-	NameChanged  bool            `json:"name_changed,omitempty"`
-	PreviousName string          `json:"previous_name,omitempty"`
+	ProductID      string                  `json:"product_id"`
+	ProductName    string                  `json:"product_name"`
+	MetricID       string                  `json:"metric_id,omitempty"`
+	MetricName     string                  `json:"metric_name,omitempty"`
+	Kind           string                  `json:"kind"`
+	OldValue       json.RawMessage         `json:"old_value,omitempty"`
+	NewValue       json.RawMessage         `json:"new_value,omitempty"`
+	OldStatus      string                  `json:"old_status,omitempty"`
+	NewStatus      string                  `json:"new_status,omitempty"`
+	Absolute       string                  `json:"absolute,omitempty"`
+	Percent        string                  `json:"percent,omitempty"`
+	Reason         string                  `json:"reason,omitempty"`
+	CaliberChanges []ResearchCaliberChange `json:"caliber_changes,omitempty"`
+	OldSource      string                  `json:"old_source,omitempty"`
+	NewSource      string                  `json:"new_source,omitempty"`
+	OldReceipts    []int64                 `json:"old_receipts,omitempty"`
+	NewReceipts    []int64                 `json:"new_receipts,omitempty"`
+	OldCollected   string                  `json:"old_collected_at,omitempty"`
+	NewCollected   string                  `json:"new_collected_at,omitempty"`
+	NameChanged    bool                    `json:"name_changed,omitempty"`
+	PreviousName   string                  `json:"previous_name,omitempty"`
 }
 
 func DiffResearch(from, to ResearchSnapshot, fromVersion, toVersion int64) ResearchDiff {
@@ -168,8 +175,10 @@ func metricDiffs(current, previous ResearchProduct, addedProduct bool) []Researc
 			base.Kind = "changed"
 			base.Reason = "previous period was not a comparable verified value"
 		case caliberChanged(o, n):
+			changes := caliberChanges(o, n)
 			base.Kind = "caliber"
-			base.Reason = "unit, currency, billing period or conditions changed"
+			base.CaliberChanges = changes
+			base.Reason = formatCaliberReason(changes)
 		case n.ValueType == "number" || o.ValueType == "number" || n.ValueType == "":
 			cmp, abs, pct, err := compareNumbers(o.Value, n.Value)
 			if err != nil {
@@ -203,8 +212,53 @@ func metricDiffs(current, previous ResearchProduct, addedProduct bool) []Researc
 	return items
 }
 
+func normalizeCaliberField(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func caliberChanges(a, b ResearchMetric) []ResearchCaliberChange {
+	fields := []struct {
+		name string
+		old  string
+		new  string
+	}{
+		{"unit", a.Unit, b.Unit},
+		{"currency", a.Currency, b.Currency},
+		{"billing_period", a.BillingPeriod, b.BillingPeriod},
+		{"conditions", a.Conditions, b.Conditions},
+		{"compare_basis", a.CompareBasis, b.CompareBasis},
+	}
+	var changes []ResearchCaliberChange
+	for _, f := range fields {
+		if normalizeCaliberField(f.old) != normalizeCaliberField(f.new) {
+			changes = append(changes, ResearchCaliberChange{
+				Field: f.name,
+				Old:   strings.TrimSpace(f.old),
+				New:   strings.TrimSpace(f.new),
+			})
+		}
+	}
+	return changes
+}
+
 func caliberChanged(a, b ResearchMetric) bool {
-	return a.Unit != b.Unit || a.Currency != b.Currency || a.BillingPeriod != b.BillingPeriod || a.Conditions != b.Conditions || a.CompareBasis != b.CompareBasis
+	return len(caliberChanges(a, b)) > 0
+}
+
+func formatCaliberReason(changes []ResearchCaliberChange) string {
+	parts := make([]string, 0, len(changes))
+	for _, c := range changes {
+		oldVal := c.Old
+		if oldVal == "" {
+			oldVal = "—"
+		}
+		newVal := c.New
+		if newVal == "" {
+			newVal = "—"
+		}
+		parts = append(parts, fmt.Sprintf("%s: %s → %s", c.Field, oldVal, newVal))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func compareNumbers(oldRaw, newRaw json.RawMessage) (int, string, string, error) {

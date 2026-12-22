@@ -1,3 +1,9 @@
+export type ResearchCaliberChange = {
+  field: string;
+  old?: string;
+  new?: string;
+};
+
 export type ResearchDiffItem = {
   product_id: string;
   product_name?: string;
@@ -9,6 +15,7 @@ export type ResearchDiffItem = {
   absolute?: string;
   percent?: string;
   reason?: string;
+  caliber_changes?: ResearchCaliberChange[];
   new_status?: string;
   old_source?: string;
   new_source?: string;
@@ -94,6 +101,7 @@ export function hasResearchDiffDetails(item: ResearchDiffItem): boolean {
     Boolean(item.new_collected_at) ||
     Boolean(item.new_status) ||
     Boolean(item.reason) ||
+    Boolean(item.caliber_changes?.length) ||
     Boolean(item.old_source) ||
     Boolean(item.new_source) ||
     Boolean(item.old_receipts?.length) ||
@@ -136,6 +144,18 @@ export function researchStatusLabel(status: string, zh: boolean) {
   const pair = labels[status];
   if (!pair) return status;
   return zh ? pair[0] : pair[1];
+}
+
+export function caliberFieldLabel(field: string, zh: boolean) {
+  const labels: Record<string, [string, string]> = {
+    unit: ["单位", "Unit"],
+    currency: ["币种", "Currency"],
+    billing_period: ["计费周期", "Billing period"],
+    conditions: ["适用条件", "Conditions"],
+    compare_basis: ["比较口径", "Compare basis"],
+  };
+  const pair = labels[field];
+  return pair ? (zh ? pair[0] : pair[1]) : field;
 }
 
 export function changeLabel(kind: string, zh: boolean) {

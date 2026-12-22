@@ -1,4 +1,5 @@
 import {
+  caliberFieldLabel,
   diffKindTone,
   filterResearchDiffItems,
   formatResearchDelta,
@@ -134,4 +135,22 @@ test("researchValueLines splits Chinese and English semicolons into bullet lines
   assert.deepEqual(researchValueLines(longChineseTwoParts), ["甲".repeat(50), "乙".repeat(45)]);
   assert.deepEqual(researchValueLines("- alpha; - beta; • gamma"), ["alpha", "beta", "gamma"]);
   assert.deepEqual(researchValueLines("短文本甲；短文本乙"), ["短文本甲；短文本乙"]);
+});
+
+test("caliberFieldLabel localizes caliber fields and details detection includes caliber_changes", () => {
+  assert.equal(caliberFieldLabel("unit", true), "单位");
+  assert.equal(caliberFieldLabel("currency", true), "币种");
+  assert.equal(caliberFieldLabel("billing_period", false), "Billing period");
+  assert.equal(caliberFieldLabel("conditions", true), "适用条件");
+  assert.equal(caliberFieldLabel("compare_basis", false), "Compare basis");
+  assert.equal(caliberFieldLabel("custom_field", true), "custom_field");
+  assert.equal(
+    hasResearchDiffDetails({
+      product_id: "p1",
+      metric_id: "m1",
+      kind: "caliber",
+      caliber_changes: [{ field: "currency", old: "USD", new: "EUR" }],
+    }),
+    true,
+  );
 });
