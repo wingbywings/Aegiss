@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -85,6 +86,7 @@ func (g *EvidenceGraph) CheckProof(goal int64, ids []int64) error {
 	}
 	review := g.review[goal]
 	target := g.fields[review].ReviewOf
+	verdictID := g.verdict[review]
 	original, verified := false, false
 	for _, id := range ids {
 		if !g.observed(id) {
@@ -92,16 +94,27 @@ func (g *EvidenceGraph) CheckProof(goal int64, ids []int64) error {
 		}
 		src := g.source[id]
 		if g.fields[src].ReviewOf != 0 {
-			if src != review || g.fields[id].ReviewOf != target || id != g.verdict[review] || g.fields[id].Result != "passed" {
-				return proofError("review_stale", "the cited review is unrelated, stale or has not passed")
+			if review == 0 || src != review {
+				return proofError("review_stale", fmt.Sprintf("fact #%d is from review intent #%d, not the latest review intent #%d", id, src, review))
 			}
-			verified = true
+			if verdictID == 0 || g.fields[verdictID].Result != "passed" {
+				return proofError("review_stale", fmt.Sprintf("the latest review intent #%d has not passed (verdict fact #%d)", review, verdictID))
+			}
+			if g.fields[id].ReviewOf != target {
+				return proofError("review_stale", fmt.Sprintf("review fact #%d does not match review target fact #%d", id, target))
+			}
+			if g.fields[id].Result != "" && g.fields[id].Result != "passed" {
+				return proofError("review_stale", fmt.Sprintf("review fact #%d did not pass", id))
+			}
+			if id == verdictID {
+				verified = true
+			}
 		} else if id == target {
 			original = true
 		}
 	}
 	if review != 0 && (!original || !verified) {
-		return proofError("review_missing", "cite the original fact and a passing result from the latest independent review")
+		return proofError("review_missing", fmt.Sprintf("cite the original fact #%d and the latest review verdict fact #%d", target, verdictID))
 	}
 	return g.checkAcceptance(goal, ids)
 }
