@@ -25,6 +25,7 @@ import {
   Languages,
   Layers,
   Library,
+  LoaderCircle,
   LogOut,
   Menu,
   MessageSquare,
@@ -54,6 +55,8 @@ import {
   createProject,
   fetchHealth,
   GLOBAL_SSE_EVENTS,
+  listConversations,
+  listExplorations,
   listProjects,
   loginSession,
   logoutSession,
@@ -147,6 +150,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectId, setProjectIdState] = useState("");
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  const [runningTasks, setRunningTasks] = useState(0);
+  const [runningConversations, setRunningConversations] = useState(0);
   const [eventTick, setEventTick] = useState(0);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -298,6 +303,20 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           if (!signal.aborted) setPendingApprovals(reqs.pending);
         })
         .catch(() => undefined);
+      if (projectId) {
+        void listExplorations(projectId, signal)
+          .then((list) => {
+            if (!signal.aborted) setRunningTasks(list.filter((item) => item.status === "open").length);
+          })
+          .catch(() => undefined);
+      } else {
+        setRunningTasks(0);
+      }
+      void listConversations(projectId || undefined, signal)
+        .then((list) => {
+          if (!signal.aborted) setRunningConversations(list.filter((item) => Boolean(item.running)).length);
+        })
+        .catch(() => undefined);
     };
     onGlobal();
     es.addEventListener("ready", onGlobal);
@@ -367,6 +386,9 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     setNeedsAuth(true);
     setProjects([]);
     setProjectIdState("");
+    setPendingApprovals(0);
+    setRunningTasks(0);
+    setRunningConversations(0);
     setMobileOpen(false);
     setCreating(false);
   }
@@ -586,6 +608,30 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 >
                   <Icon className="size-4 shrink-0" />
                   <span className={railLabel}>{copy[key]}</span>
+                  {key === "navTasks" && runningTasks > 0 && (
+                    <span
+                      role="status"
+                      aria-label={copy.runningTasksIndicator}
+                      title={copy.runningTasksIndicator}
+                      className={`ml-auto inline-flex items-center text-blue-600 dark:text-blue-400 ${
+                        collapsed ? "lg:absolute lg:top-1 lg:right-1 lg:ml-0" : ""
+                      }`}
+                    >
+                      <LoaderCircle className={`size-3.5 motion-safe:animate-spin ${collapsed ? "lg:size-3" : ""}`} />
+                    </span>
+                  )}
+                  {key === "navChat" && runningConversations > 0 && (
+                    <span
+                      role="status"
+                      aria-label={copy.runningConversationsIndicator}
+                      title={copy.runningConversationsIndicator}
+                      className={`ml-auto inline-flex items-center text-emerald-600 dark:text-emerald-400 ${
+                        collapsed ? "lg:absolute lg:top-1 lg:right-1 lg:ml-0" : ""
+                      }`}
+                    >
+                      <LoaderCircle className={`size-3.5 motion-safe:animate-spin ${collapsed ? "lg:size-3" : ""}`} />
+                    </span>
+                  )}
                   {key === "navApprovals" && pendingApprovals > 0 && (
                     <Badge
                       variant="destructive"

@@ -44,6 +44,13 @@ func (a *aegissAPI) listConversations(w http.ResponseWriter, r *http.Request) {
 		aegissStoreError(w, err)
 		return
 	}
+	if a.live != nil {
+		for i := range items {
+			if items[i].Conversation != nil {
+				items[i].Running = a.live.IsConversationRunning(items[i].ID)
+			}
+		}
+	}
 	aegissJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -263,16 +270,21 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 			cfg.SystemPrompt = expertPrompt
 			cfg.ExtraTools = a.expertTools(projID, id)
 		}
+	case "research_planner":
+		if c.AgentKey == "research_planner" && projID > 0 {
+			cfg.SystemPrompt = researchPlannerPrompt
+			cfg.ExtraTools = a.researchPlannerTools(projID, id)
+		}
 	case "custom":
 		cfg.SystemPrompt = c.AgentPrompt
 	}
 	chat := agentrt.NewChatAgent(cfg)
 	started := a.live.StartConversationTurn(a.appCtx, id, func(runCtx context.Context) {
 		a.broadcaster.PublishStatus(convStreamKey(id), StreamStatus{Status: "running", Running: true})
-		a.broadcaster.PublishGlobal(GlobalEvent{Type: "conversation_status", ConversationID: id, Status: "running"})
+		a.broadcaster.PublishGlobal(GlobalEvent{ProjectID: projID, Type: "conversation_status", ConversationID: id, Status: "running"})
 		defer func() {
 			a.broadcaster.PublishStatus(convStreamKey(id), StreamStatus{Status: "idle", Running: false})
-			a.broadcaster.PublishGlobal(GlobalEvent{Type: "conversation_status", ConversationID: id, Status: "idle"})
+			a.broadcaster.PublishGlobal(GlobalEvent{ProjectID: projID, Type: "conversation_status", ConversationID: id, Status: "idle"})
 		}()
 
 		cCtx := agentrt.WithRequestLocale(

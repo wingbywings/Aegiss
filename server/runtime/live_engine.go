@@ -515,7 +515,7 @@ func (le *LiveEngine) resolveLLM(ctx context.Context, chat *db.Conversation, rol
 	var pool *execution.PlanningModel
 	var models []execution.PlanningModel
 	var p llm.Provider
-	if chat != nil && (chat.AgentKind == "auto" || chat.AgentKind == "assistant") {
+	if chat != nil && (chat.AgentKind == "auto" || chat.AgentKind == "assistant" || chat.AgentKind == "research_planner") {
 		binding, err := le.store.GlobalRole(ctx, chat.AgentKind)
 		if err != nil {
 			return resolvedLLM{}, false
@@ -621,7 +621,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 	le.mu.Unlock()
 
 	ts := le.store.ExplorationGraph(exp.ID)
-	deadline, resetErr := le.store.PrepareResearchRun(ctx, exp.ID)
+	deadline, isResearch, resetErr := le.store.PrepareResearchRun(ctx, exp.ID)
 	if resetErr == nil {
 		_, resetErr = ts.ResetRunningIntents(ctx)
 	}
@@ -641,8 +641,10 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		return false
 	}
 	exp = current
-	if deadline > 0 {
+	if isResearch {
 		rt.periodLimit = make(chan struct{}, 1)
+	}
+	if deadline > 0 {
 		exp.DeadlineUnix = deadline
 		rt.wg.Add(1)
 		go func() {
@@ -697,21 +699,29 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 
 	// Stop claims, let workers settle their observations, then run a final
 	// evidence review with its own budget. No new intents after deadline.
-	if exp.DeadlineUnix > 0 {
+	if exp.DeadlineUnix > 0 || isResearch {
 		rt.wg.Add(1)
 		go func() {
 			defer rt.wg.Done()
-			d := time.Until(time.Unix(exp.DeadlineUnix, 0))
-			if deadline > 0 {
-				d -= min(time.Minute, d/10)
-			}
-			if d > 0 {
-				t := time.NewTimer(d)
-				defer t.Stop()
+			if exp.DeadlineUnix > 0 {
+				d := time.Until(time.Unix(exp.DeadlineUnix, 0))
+				if isResearch {
+					d -= min(time.Minute, d/10)
+				}
+				if d > 0 {
+					t := time.NewTimer(d)
+					defer t.Stop()
+					select {
+					case <-rt.ctx.Done():
+						return
+					case <-t.C:
+					case <-rt.periodLimit:
+					}
+				}
+			} else {
 				select {
 				case <-rt.ctx.Done():
 					return
-				case <-t.C:
 				case <-rt.periodLimit:
 				}
 			}
@@ -731,7 +741,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 				}
 			}
 			if current, _ := le.store.GetExploration(rt.ctx, exp.ID); current != nil && current.Status == "paused" {
-				if deadline > 0 {
+				if isResearch {
 					return
 				}
 				if le.Cancel(exp.ID, agentrt.AbortTaskTimeout) == nil {
@@ -748,7 +758,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 			case <-rt.finalDone:
 			case <-grace.C:
 			}
-			if cur, _ := le.store.GetExploration(context.Background(), exp.ID); cur != nil && (cur.Status == "open" || (deadline == 0 && cur.Status == "paused")) {
+			if cur, _ := le.store.GetExploration(context.Background(), exp.ID); cur != nil && (cur.Status == "open" || (!isResearch && cur.Status == "paused")) {
 				le.Cancel(exp.ID, agentrt.AbortTaskTimeout)
 			}
 		}()

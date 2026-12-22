@@ -45,14 +45,66 @@ export function formatResearchValue(value: unknown) {
 
 export function researchValueLines(text: string) {
   const parts = text
-    .split(/\s*;\s*/)
-    .map((part) => part.trim())
+    .split(/\s*[;；]\s*/)
+    .map((part) => part.trim().replace(/^(?:[-*•]\s+)/, ""))
     .filter(Boolean);
-  return parts.length >= 3 ? parts : [text];
+  return parts.length >= 3 || (text.length > LONG_VALUE_CHARS && parts.length >= 2) ? parts : [text];
 }
 
 export function isLongResearchValue(text: string) {
   return text.length > LONG_VALUE_CHARS || researchValueLines(text).length > 1 || text.includes("\n");
+}
+
+export type ResearchDiffTone = "positive" | "negative" | "changed" | "warning" | "neutral";
+
+export function diffKindTone(kind: string): ResearchDiffTone {
+  switch (kind) {
+    case "added":
+    case "increase":
+      return "positive";
+    case "removed":
+    case "decrease":
+      return "negative";
+    case "changed":
+    case "text_changed":
+    case "scope":
+    case "caliber":
+    case "renamed":
+      return "changed";
+    case "unverified":
+    case "missing":
+    case "inaccessible":
+    case "not_returned":
+      return "warning";
+    default:
+      return "neutral";
+  }
+}
+
+export function formatResearchDelta(absolute?: string, percent?: string): string {
+  if (absolute && percent) return `Δ ${absolute} (${percent}%)`;
+  if (absolute) return `Δ ${absolute}`;
+  if (percent) return `${percent}%`;
+  return "";
+}
+
+export function hasResearchDiffDetails(item: ResearchDiffItem): boolean {
+  const hasSecondaryFields =
+    Boolean(item.old_collected_at) ||
+    Boolean(item.new_collected_at) ||
+    Boolean(item.new_status) ||
+    Boolean(item.reason) ||
+    Boolean(item.old_source) ||
+    Boolean(item.new_source) ||
+    Boolean(item.old_receipts?.length) ||
+    Boolean(item.new_receipts?.length);
+  const hasDistinctName =
+    Boolean(item.product_name && item.product_name !== item.product_id) ||
+    Boolean(item.metric_id && item.metric_name && item.metric_name !== item.metric_id);
+  const hasLongValue =
+    isLongResearchValue(formatResearchValue(item.old_value)) ||
+    isLongResearchValue(formatResearchValue(item.new_value));
+  return hasSecondaryFields || hasDistinctName || hasLongValue;
 }
 
 export function formatResearchReceipts(ids: number[]) {

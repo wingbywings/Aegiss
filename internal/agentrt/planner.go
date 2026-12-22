@@ -120,7 +120,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 				return false, "", "", err
 			}
 		} else if proved {
-			return true, AllGoalsVerifiedMessage(exp.OutputLocale), "", nil
+			return true, p.synthesizeTaskSummary(ctx, exp, ts, AllGoalsVerifiedMessage(exp.OutputLocale)), "", nil
 		}
 	}
 	if !TaskClockFrom(ctx).Final {
@@ -291,7 +291,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		return false, stalled.Summary, reason, nil
 	}
 	if toolSet.GoalMet {
-		return true, toolSet.Reason, reason, runErr
+		return true, p.synthesizeTaskSummary(ctx, exp, ts, toolSet.Reason), reason, runErr
 	}
 	return false, firstLine(text, 240), reason, runErr
 }

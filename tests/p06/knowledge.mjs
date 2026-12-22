@@ -125,6 +125,7 @@ try {
   for (const name of ["修订","撤回记忆","使用记录"]) {
     await verified.getByRole("button",{name,exact:true}).waitFor();
   }
+  await verified.locator("summary").click();
   await text("主体别名 · 地图集 / Atlas Suite").waitFor();
   await text("关联实体别名 · 账本").waitFor();
   await panel.getByRole("button",{name:/查看前版/}).click();

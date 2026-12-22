@@ -2,15 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import {
-  ArrowLeft,
   BookOpen,
   CheckCircle2,
   ChevronRight,
   Circle,
+  Download,
   Files,
   GitBranch,
   LayoutDashboard,
@@ -23,10 +22,11 @@ import {
 
 import { ApprovalFocus, ApprovalHistory } from "@/components/console/approval-records";
 import { DeleteResource } from "@/components/console/delete-resource";
-import { ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
+import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ArtifactLibrary } from "@/components/console/domain-library";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
+import Markdown from "@/components/console/markdown";
 import { ResearchTaskPanel } from "@/components/console/research-continue";
 import { DependencyList } from "@/components/console/task-dependencies";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
@@ -36,6 +36,12 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { applySummaryActivity, emptySummary } from "@/lib/agent-activity";
 import { consoleCopy, constraintModeLabel } from "@/lib/console-i18n";
+import {
+  type DeduplicatedDelivery,
+  type DeliveryFileEntry,
+  formatDeliverySize,
+  groupDeliveriesByRevision,
+} from "@/lib/delivery-list";
 import { useLocale } from "@/lib/locale";
 import {
   type Activity,
@@ -195,15 +201,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   // Tabs share a static route. Keep the selected worker mounted in TaskDetail
   // while updating the query without a server navigation.
   const changeTab = (v: string) => window.history.replaceState(null, "", `${base}&id=${id}&tab=${v}`);
-  const top = (
-    <Link
-      href={base}
-      className="inline-flex shrink-0 items-center gap-1 text-muted-foreground text-sm hover:text-foreground"
-    >
-      <ArrowLeft className="size-4" />
-      {t("任务列表", "Tasks")}
-    </Link>
-  );
+  const top = <BackButton href={base}>{t("返回任务列表", "Back to tasks")}</BackButton>;
   if (!task || !graph)
     return (
       <div className="space-y-4">
@@ -215,12 +213,86 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   const goals = graph.nodes.filter((n) => n.kind === "goal");
   const evidenceSources = new Map(graph.edges.filter((e) => e.rel === "yields").map((e) => [e.dst_id, e.src_id]));
   const proofs = new Map(graph.nodes.filter((n) => n.kind === "fact" && n.state === "confirmed").map((n) => [n.id, n]));
+  const deliveryGroups = groupDeliveriesByRevision(graph.deliveries, task.revision ?? 1);
+  const renderDeliveryRow = (file: DeduplicatedDelivery, nested = false) => {
+    const sizeLabel = formatDeliverySize(file.size_bytes);
+    const deliveredAt = file.created_at ? new Date(file.created_at).toLocaleString(locale) : "";
+    const goalIds = file.goals.map((g) => `#${g.id}`).join("、");
+    const goalTitle = file.goals.map((g) => (g.summary ? `#${g.id} ${g.summary}` : `#${g.id}`)).join("\n");
+    const singleGoal = file.goals.length === 1 ? file.goals[0] : undefined;
+    return (
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 ${nested ? "px-2.5 py-2" : "px-3 py-2.5"} text-xs`}
+      >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              className="wrap-anywhere inline-flex items-center gap-1.5 font-medium text-foreground text-sm hover:underline"
+              download
+              href={`/api/v1/explorations/${id}/deliveries/${file.goal_id}/${file.fact_id}`}
+              title={file.sha256}
+            >
+              <Download className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>{file.name}</span>
+            </a>
+            {file.versionIndex != null && (
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                v{file.versionIndex}
+              </span>
+            )}
+            {sizeLabel && <span className="text-muted-foreground">{sizeLabel}</span>}
+          </div>
+          <p className="truncate text-muted-foreground" title={goalTitle}>
+            {singleGoal
+              ? `${t("目标", "Goal")} #${singleGoal.id}${singleGoal.summary ? ` · ${singleGoal.summary}` : ""}`
+              : `${t("关联", "Linked to")} ${file.goals.length} ${t("个目标", "goals")}：${goalIds}`}
+          </p>
+        </div>
+        <div className="shrink-0 text-right text-muted-foreground">
+          {deliveredAt ? (
+            <time dateTime={file.created_at} title={file.created_at}>
+              {t("交付于", "Delivered")} {deliveredAt}
+            </time>
+          ) : (
+            <span>{t("交付时间未记录", "Time unavailable")}</span>
+          )}
+        </div>
+      </div>
+    );
+  };
+  const renderDeliveryList = (items: DeliveryFileEntry[]) => (
+    <ul className="divide-y divide-border/70 overflow-hidden rounded-lg border border-background/70 bg-background/75 dark:border-white/10 dark:bg-background/40">
+      {items.map((file) => (
+        <li key={`${file.name}-${file.sha256}-${file.fact_id}`}>
+          {renderDeliveryRow(file)}
+          {file.olderVersions.length > 0 && (
+            <details className="group/older border-border/50 border-t bg-muted/30 px-3 py-1.5 text-xs">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="size-3 shrink-0 transition-transform group-open/older:rotate-90" />
+                <span>
+                  {t(
+                    `另有 ${file.olderVersions.length} 个早期版本（内容不同）`,
+                    `${file.olderVersions.length} older distinct ${file.olderVersions.length === 1 ? "version" : "versions"}`,
+                  )}
+                </span>
+              </summary>
+              <div className="mt-1.5 divide-y divide-border/50 rounded-md border border-border/50 bg-background/60">
+                {file.olderVersions.map((older) => (
+                  <div key={`${older.goal_id}-${older.fact_id}`}>{renderDeliveryRow(older, true)}</div>
+                ))}
+              </div>
+            </details>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div className="min-w-0 space-y-3">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 basis-full items-center gap-2 md:flex-1">
           {top}
-          <span className="text-muted-foreground">/</span>
+          <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
           <span className="font-mono text-muted-foreground text-xs">#{id}</span>
           <h1 className="truncate font-semibold text-sm" title={task.goal}>
             {task.goal}
@@ -350,9 +422,6 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               </div>
             </ModuleBlock>
           </ModuleCard>
-          <ModuleCard tone="indigo" title={t("修订与执行记录", "Revisions and execution")}>
-            <ExecutionHistory key={id} task={id} />
-          </ModuleCard>
           {!task.research_period && (
             <ModuleCard tone="amber" title={t("核对与试点", "Checks and pilots")}>
               <PriceComparison
@@ -372,20 +441,64 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               )}
             </ModuleCard>
           )}
-          {(!!graph.deliveries?.length || !!task.summary) && (
+          {(deliveryGroups.length > 0 || !!task.summary) && (
             <ModuleCard tone="emerald" title={t("交付与摘要", "Deliveries and summary")}>
-              {graph.deliveries?.map((file) => (
-                <a
-                  key={`${file.goal_id}-${file.fact_id}`}
-                  className="wrap-anywhere block text-sm underline"
-                  download
-                  href={`/api/v1/explorations/${id}/deliveries/${file.goal_id}/${file.fact_id}`}
-                  title={file.sha256}
-                >
-                  {t("已验收快照", "Accepted snapshot")} · R{file.revision} · {file.name}
-                </a>
-              ))}
-              {task.summary && <p className="wrap-anywhere whitespace-pre-wrap">{task.summary}</p>}
+              {task.summary && (
+                <ModuleBlock title={t("任务摘要", "Task summary")}>
+                  <div className="rounded-lg border border-background/70 bg-background/75 px-4 py-2 dark:border-white/10 dark:bg-background/40">
+                    <Markdown text={task.summary} className="mx-0 max-w-none" />
+                  </div>
+                </ModuleBlock>
+              )}
+              {deliveryGroups.length > 0 && (
+                <ModuleBlock title={t("交付快照", "Delivery snapshots")}>
+                  <div className="space-y-3">
+                    {deliveryGroups.map((group) =>
+                      group.isLatest ? (
+                        <div key={group.revision} className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
+                            <span className="font-medium text-foreground">
+                              {deliveryGroups.length > 1
+                                ? `${t("当前修订", "Current revision")} R${group.revision}`
+                                : `R${group.revision}`}
+                            </span>
+                            <span>
+                              · {group.items.length} {t("份交付", group.items.length === 1 ? "delivery" : "deliveries")}
+                            </span>
+                            {group.latestAt && (
+                              <span>
+                                · {t("最新交付于", "Latest")} {new Date(group.latestAt).toLocaleString(locale)}
+                              </span>
+                            )}
+                          </div>
+                          {renderDeliveryList(group.items)}
+                        </div>
+                      ) : (
+                        <details
+                          key={group.revision}
+                          className="group rounded-lg border border-background/70 bg-background/60 p-2.5 dark:border-white/10 dark:bg-background/30"
+                        >
+                          <summary className="flex cursor-pointer list-none items-center gap-2 text-muted-foreground text-xs [&::-webkit-details-marker]:hidden">
+                            <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                            <span className="font-medium text-foreground">
+                              {t("历史修订", "Past revision")} R{group.revision}
+                            </span>
+                            <span>
+                              · {group.items.length} {t("份交付", group.items.length === 1 ? "delivery" : "deliveries")}
+                            </span>
+                            {group.latestAt && (
+                              <span>
+                                · {t("最新交付于", "Latest")} {new Date(group.latestAt).toLocaleString(locale)}
+                              </span>
+                            )}
+                          </summary>
+                          <div className="mt-2.5">{renderDeliveryList(group.items)}</div>
+                        </details>
+                      ),
+                    )}
+                  </div>
+                </ModuleBlock>
+              )}
             </ModuleCard>
           )}
           <ResearchTaskPanel project={String(task.project_id)} task={id} />
@@ -518,6 +631,10 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               total={pagedConstraints.total}
               onPage={pagedConstraints.setPage}
             />
+          </ModuleCard>
+          <ModuleCard tone="indigo" title={t("修订与执行记录", "Revisions and execution")}>
+            <p className="text-muted-foreground text-xs">{t("仅供排查问题时使用", "For troubleshooting only")}</p>
+            <ExecutionHistory key={id} task={id} />
           </ModuleCard>
         </TabsContent>
         <TabsContent value="graph">

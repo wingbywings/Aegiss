@@ -49,8 +49,8 @@ func (c ResearchPlanConfig) Preview(now time.Time) ([]time.Time, error) {
 	if c.Template != ResearchTemplateV1 || len(c.Instructions) > 4000 || !c.validSchedule() ||
 		(c.Baseline != "latest" || c.Version != 0) && (c.Baseline != "fixed" || c.Version < 1) ||
 		c.Approval != "manual" && c.Approval != "review" ||
-		l.Calls < 2 || l.Calls > 10000 || l.Tokens < 4096 || l.Tokens > 1000000000 || l.Micros < 0 || l.Micros > 1000000000000 ||
-		l.Workers < 1 || l.Workers > MaxExplorationWorkers || l.Concurrent < 1 || l.Concurrent > 32 || l.Minutes < 1 || l.Minutes > 10080 {
+		(l.Calls != 0 && (l.Calls < 2 || l.Calls > 10000)) || (l.Tokens != 0 && (l.Tokens < 4096 || l.Tokens > 1000000000)) || l.Micros < 0 || l.Micros > 1000000000000 ||
+		l.Workers < 1 || l.Workers > MaxExplorationWorkers || l.Concurrent < 1 || l.Concurrent > 32 || (l.Minutes != 0 && (l.Minutes < 1 || l.Minutes > 10080)) {
 		return nil, ErrResearch
 	}
 	first, err := c.next(now)
@@ -431,7 +431,10 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 	if err != nil {
 		return f, err
 	}
-	deadline := now.Add(time.Duration(p.Config.Limits.Minutes) * time.Minute).Unix()
+	var deadline int64
+	if p.Config.Limits.Minutes > 0 {
+		deadline = now.Add(time.Duration(p.Config.Limits.Minutes) * time.Minute).Unix()
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET deadline_unix=$2 WHERE id=$1`, exp.ID, deadline); err != nil {
 		return f, err
 	}

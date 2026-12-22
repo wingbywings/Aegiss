@@ -83,7 +83,7 @@ func (s *AegissStore) CreateConversationWithModel(ctx context.Context, projectID
 	}
 	// Snapshot the selected template atomically. Editing or deleting it must
 	// never change the instructions of an existing transcript.
-	if agentKey != "assistant" && agentKey != "auto" {
+	if agentKey != "assistant" && agentKey != "auto" && agentKey != "research_planner" {
 		c, err := scanConversation(s.pool.QueryRowContext(ctx, `
             INSERT INTO public.conversations(project_id,agent_key,agent_kind,agent_name,agent_prompt,agent_instance_id,title,llm_profile_id,instance_model_id)
             SELECT project_id,agent_key,'custom',name,prompt,instance_id,$3,
@@ -113,6 +113,7 @@ type ConversationListItem struct {
 	*Conversation
 	LastModel       string `json:"last_model,omitempty"`
 	ModelActivityID int64  `json:"model_activity_id,omitempty"`
+	Running         bool   `json:"running,omitempty"`
 }
 
 func (s *AegissStore) ListConversations(ctx context.Context, projectID int64) ([]ConversationListItem, error) {

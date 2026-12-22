@@ -292,7 +292,7 @@ func (a *aegissAPI) expertPlatform(ctx context.Context, project int64) (any, err
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{"auto": "Technical expert", "assistant": "General assistant"}
+	labels := map[string]string{"auto": "Technical expert", "assistant": "General assistant", "research_planner": "Research planning agent"}
 	for _, agent := range agents {
 		labels[agent.Key] = agent.Name
 	}

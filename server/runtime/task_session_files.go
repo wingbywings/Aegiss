@@ -1,6 +1,8 @@
 package runtimeapi
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
@@ -111,6 +114,97 @@ func (a *aegissAPI) listTaskWorkspaceFiles(taskID int64, rel string) (map[string
 		"path":        cleanRel,
 		"entries":     entries,
 		"download":    "Original task files stay in the task workspace. Copy needed paths into this session with copy_task_files, then tell the user to download them from the conversation Files panel.",
+	}, nil
+}
+
+func (a *aegissAPI) readTaskWorkspaceFile(ctx context.Context, project, taskID int64, rel string, offset int64, limit int) (map[string]any, error) {
+	if offset < 0 {
+		return nil, fmt.Errorf("invalid offset")
+	}
+	if limit <= 0 {
+		limit = 16384
+	}
+	if limit > 32768 {
+		limit = 32768
+	}
+	root := a.explorationWorkspaceRoot(taskID)
+	absTarget, cleanRel, err := resolveSafeWorkspacePath(root, rel)
+	if err != nil || cleanRel == "" {
+		return nil, fmt.Errorf("invalid path")
+	}
+	if isSensitiveWorkspaceRel(cleanRel) {
+		return nil, fmt.Errorf("path_forbidden")
+	}
+	for _, seg := range strings.Split(cleanRel, "/") {
+		if skipWorkspaceInternalName(seg) {
+			return nil, fmt.Errorf("path_forbidden")
+		}
+	}
+	if _, ok := sandbox.CheckPathWithinRoot(root, absTarget); !ok {
+		return nil, fmt.Errorf("path_escapes_workspace")
+	}
+	info, err := os.Stat(absTarget)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("path_not_found")
+		}
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("path_is_directory")
+	}
+	size := info.Size()
+	if offset > size {
+		offset = size
+	}
+	f, err := os.Open(absTarget)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, limit)
+	n, readErr := io.ReadFull(f, buf)
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return nil, readErr
+	}
+	buf = buf[:n]
+	nextOffset := offset + int64(n)
+	eof := nextOffset >= size
+	if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
+		return map[string]any{
+			"task_id":     taskID,
+			"path":        cleanRel,
+			"size":        size,
+			"offset":      offset,
+			"next_offset": nextOffset,
+			"eof":         eof,
+			"encoding":    "binary",
+			"content":     "",
+			"note":        "Binary or non-UTF-8 file content is omitted. Copy the file to this session if the user needs to download it.",
+		}, nil
+	}
+	content := string(buf)
+	if a.engine.ProjectRedactor != nil && project > 0 {
+		redact, err := a.engine.ProjectRedactor(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		if redact != nil {
+			content = redact(content)
+		}
+	}
+	return map[string]any{
+		"task_id":     taskID,
+		"path":        cleanRel,
+		"size":        size,
+		"offset":      offset,
+		"next_offset": nextOffset,
+		"eof":         eof,
+		"encoding":    "utf8",
+		"content":     content,
 	}, nil
 }
 

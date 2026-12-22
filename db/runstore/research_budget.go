@@ -12,41 +12,55 @@ import (
 var ErrPeriodLimit = errors.New("research period budget reached")
 var ErrMissingPrice = errors.New("research period waiting for model pricing")
 
+type periodEditError struct {
+	msg string
+}
+
+func (e *periodEditError) Error() string { return e.msg }
+func (e *periodEditError) Unwrap() error { return ErrAegissStale }
+
+var (
+	ErrPeriodTerminal          error = &periodEditError{"research period already ended and cannot be restarted in place"}
+	ErrPeriodExpired           error = &periodEditError{"research period deadline expired"}
+	ErrPeriodSourceUnavailable error = &periodEditError{"research period source version unavailable"}
+	ErrPeriodWorkerLimit       error = &periodEditError{"worker count exceeds research period limit"}
+)
+
 // PrepareResearchRun is called once the engine owns this runtime and before
 // starting any goroutine. A reservation left by a crash remains fully charged.
-func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64, error) {
+func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64, bool, error) {
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	var fire, deadline int64
 	var available bool
-	err = tx.QueryRowContext(ctx, `SELECT f.id,f.deadline_unix,coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
+	err = tx.QueryRowContext(ctx, `SELECT f.id,coalesce(f.deadline_unix,0),coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
  FROM public.research_fires f LEFT JOIN public.research_versions v ON v.project_id=f.project_id AND v.id=f.source_version_id
  WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &deadline, &available)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE public.research_call_charges SET state='unknown',finished_at=clock_timestamp() WHERE fire_id=$1 AND state='reserved'`, fire); err != nil {
-		return 0, err
+		return 0, true, err
 	}
-	if !available || deadline <= time.Now().Unix() {
+	if !available || (deadline > 0 && deadline <= time.Now().Unix()) {
 		category, reason := "missing", "source_unavailable"
 		if available {
 			category, reason = "budget", "deadline"
 		}
 		if err = addNotice(ctx, tx, fire, category, reason, reason); err != nil {
-			return 0, err
+			return 0, true, err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2 WHERE id=$1 AND status='open'`, task, reason); err != nil {
-			return 0, err
+			return 0, true, err
 		}
 	}
-	return deadline, tx.Commit()
+	return deadline, true, tx.Commit()
 }
 
 // UsageCost returns nil for incomplete usage or unknown pricing.
@@ -89,7 +103,7 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	var fire, project, deadline int64
 	var raw []byte
 	var valid bool
-	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',f.deadline_unix,coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
+	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',coalesce(f.deadline_unix,0),coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
  FROM public.research_fires f
  LEFT JOIN public.research_versions v ON v.id=f.source_version_id AND v.project_id=f.project_id
  WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &project, &raw, &deadline, &valid)
@@ -107,9 +121,15 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	}
 	// Keep one call and 10% of the token/cost envelope for the final planner.
 	if !final {
-		l.Calls--
-		l.Tokens -= l.Tokens / 10
-		l.Micros -= l.Micros / 10
+		if l.Calls > 0 {
+			l.Calls--
+		}
+		if l.Tokens > 0 {
+			l.Tokens -= l.Tokens / 10
+		}
+		if l.Micros > 0 {
+			l.Micros -= l.Micros / 10
+		}
 	}
 	cost, err := researchCost(price, input, output)
 	if err != nil {
@@ -119,13 +139,13 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	switch {
 	case !valid:
 		reason, category, deny = "source_unavailable", "missing", ErrResearchWithdrawn
-	case deadline <= time.Now().Unix():
+	case deadline > 0 && deadline <= time.Now().Unix():
 		reason = "deadline"
 	case l.Micros > 0 && cost == nil:
 		reason, deny = "price_unknown", ErrMissingPrice
-	case calls >= l.Calls:
+	case l.Calls > 0 && calls >= l.Calls:
 		reason = "calls"
-	case input+output > l.Tokens-tokens:
+	case l.Tokens > 0 && input+output > l.Tokens-tokens:
 		reason = "tokens"
 	case l.Micros > 0 && *cost > l.Micros-spent:
 		reason = "cost"
@@ -189,18 +209,35 @@ func (s *AegissStore) SettleResearchCall(ctx context.Context, id, input, output 
 // Paused tasks retain their slot. Terminal scheduled periods are immutable:
 // a new trial must pass admission and get its own budget and evidence.
 func checkPeriodEdit(ctx context.Context, tx *sql.Tx, task int64, workers int, reopen bool) error {
-	var denied bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.research_fires f
+	var workerCap int
+	var status string
+	var expired, sourceValid bool
+	err := tx.QueryRowContext(ctx, `SELECT (f.config->'limits'->>'workers')::int, e.status,
+ (coalesce(f.deadline_unix,0)>0 AND f.deadline_unix<=extract(epoch FROM clock_timestamp())),
+ coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
+ FROM public.research_fires f
  JOIN public.explorations e ON e.id=f.exploration_id
  LEFT JOIN public.research_versions v ON v.id=f.source_version_id
- WHERE f.exploration_id=$1 AND ((f.config->'limits'->>'workers')::int < $2
- OR ($3 AND (e.status NOT IN ('open','paused') OR f.deadline_unix<=extract(epoch FROM clock_timestamp())
- OR v.status IS DISTINCT FROM 'confirmed' OR v.withdrawn_at IS NOT NULL))))`, task, workers, reopen).Scan(&denied)
+ WHERE f.exploration_id=$1`, task).Scan(&workerCap, &status, &expired, &sourceValid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if denied {
-		return ErrAegissStale
+	if workers > workerCap {
+		return ErrPeriodWorkerLimit
+	}
+	if reopen {
+		if status != "open" && status != "paused" {
+			return ErrPeriodTerminal
+		}
+		if expired {
+			return ErrPeriodExpired
+		}
+		if !sourceValid {
+			return ErrPeriodSourceUnavailable
+		}
 	}
 	return nil
 }

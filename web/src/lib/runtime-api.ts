@@ -196,9 +196,20 @@ export type TaskConstraint = {
   created_at: string;
 };
 
+export type DeliverySnapshot = {
+  goal_id: number;
+  goal_summary?: string;
+  fact_id: number;
+  revision: number;
+  name: string;
+  sha256: string;
+  size_bytes?: number;
+  created_at?: string;
+};
+
 export type ExplorationGraph = {
   goal_checks?: Record<number, string>;
-  deliveries?: { goal_id: number; fact_id: number; revision: number; name: string; sha256: string }[];
+  deliveries?: DeliverySnapshot[];
   approval_states?: Record<number, string>;
   nodes: ExplorationNode[];
   edges: ExplorationEdge[];
@@ -235,7 +246,7 @@ export type Conversation = {
   instance_model_id?: string;
   last_model?: string;
   model_activity_id?: number;
-  agent_kind: "legacy" | "auto" | "assistant" | "custom";
+  agent_kind: "legacy" | "auto" | "assistant" | "research_planner" | "custom";
   agent_name?: string;
   id: number;
   project_id?: number | null;
@@ -647,9 +658,9 @@ export function deleteExploration(id: number) {
 }
 
 // Explorations (ReAct)
-export async function listExplorations(projectId?: string | number): Promise<Exploration[]> {
+export async function listExplorations(projectId?: string | number, signal?: AbortSignal): Promise<Exploration[]> {
   const qs = projectId ? `?project_id=${encodeURIComponent(String(projectId))}` : "";
-  const res = await runtimeFetch<{ items: Exploration[] }>(`/api/v1/explorations${qs}`);
+  const res = await runtimeFetch<{ items: Exploration[] }>(`/api/v1/explorations${qs}`, { signal });
   return res.items ?? [];
 }
 
@@ -864,9 +875,9 @@ export function deleteChatAgent(project: string, key: string) {
   return runtimeMutate<void>(chatAgentPath(project, key), undefined, "DELETE");
 }
 
-export async function listConversations(projectId?: string | number): Promise<Conversation[]> {
+export async function listConversations(projectId?: string | number, signal?: AbortSignal): Promise<Conversation[]> {
   const qs = projectId ? `?project_id=${encodeURIComponent(String(projectId))}` : "";
-  const res = await runtimeFetch<{ items: Conversation[] }>(`/api/v1/conversations${qs}`);
+  const res = await runtimeFetch<{ items: Conversation[] }>(`/api/v1/conversations${qs}`, { signal });
   return res.items ?? [];
 }
 
@@ -1096,7 +1107,9 @@ export function decideApprovalRequest(id: number, decision: "approve" | "deny", 
 }
 
 // LLM Pool, Sandbox, Server Logs
-export type ChatRoleModels = Partial<Record<"auto" | "assistant", { model: string; locked: boolean }>>;
+export type ChatRoleModels = Partial<
+  Record<"auto" | "assistant" | "research_planner", { model: string; locked: boolean }>
+>;
 
 export type ModelCatalog = {
   chat_roles?: ChatRoleModels;

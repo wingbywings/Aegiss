@@ -22,7 +22,7 @@ var ErrInvalidChatAgent = errors.New("invalid_chat_agent")
 
 func validCustomKey(key string) bool {
 	switch key {
-	case "auto", "assistant", "main", "mainagent", "planner", "subplanner", "worker", "human", "system", "goals":
+	case "auto", "assistant", "research_planner", "main", "mainagent", "planner", "subplanner", "worker", "human", "system", "goals":
 		return false
 	}
 	return chatAgentKey.MatchString(key)
@@ -85,7 +85,7 @@ func (s *AegissStore) ChatAgentKeys(ctx context.Context, project int64) ([]strin
 		return nil, err
 	}
 	defer rows.Close()
-	keys := []string{"assistant", "auto"}
+	keys := []string{"assistant", "auto", "research_planner"}
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {

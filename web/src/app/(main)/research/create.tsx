@@ -2,8 +2,19 @@
 
 import { useRef, useState } from "react";
 
-import { ArrowLeft, Check, ClipboardList, LayoutGrid, LoaderCircle, PencilLine, Plus, Sparkles, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ClipboardList,
+  LayoutGrid,
+  LoaderCircle,
+  MessageSquare,
+  PencilLine,
+  Plus,
+  X,
+} from "lucide-react";
 
+import { BackButton } from "@/components/console/detail-layout";
 import { choices, DependencyPicker, dependencyError, type Selected } from "@/components/console/task-dependencies";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,12 +29,12 @@ import {
   normalizeBrief,
   researchTemplates,
 } from "@/lib/research-brief";
-import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+import { createConversation, RuntimeAPIError, runtimeFetch, sendConversationMessage } from "@/lib/runtime-api";
 
 import { CadenceFields } from "./cadence";
 
-type Mode = "ai" | "template" | "manual";
-type Proposal = { reply: string; draft: Brief | null };
+type Branch = "choose" | "planner" | "form";
+type FormMode = "template" | "manual";
 
 function Rows({
   title,
@@ -87,18 +98,16 @@ function Rows({
 export function ResearchCreator({ project }: { project: string }) {
   const zh = useLocale().locale === "zh";
   const t = (cn: string, en: string) => (zh ? cn : en);
-  const modes = [
-    ["ai", Sparkles, t("AI 帮我规划", "Plan with AI")],
+  const formModes = [
     ["template", LayoutGrid, t("从模板创建", "Use a template")],
     ["manual", PencilLine, t("手动配置", "Manual setup")],
   ] as const;
   const templates = researchTemplates(zh);
-  const [mode, setMode] = useState<Mode>("ai");
+  const [branch, setBranch] = useState<Branch>("choose");
+  const [mode, setMode] = useState<FormMode>("template");
   const [message, setMessage] = useState("");
-  const [reply, setReply] = useState("");
-  const [clarify, setClarify] = useState(false);
   const [template, setTemplate] = useState("");
-  const [drafts, setDrafts] = useState<Record<Mode, Brief | null>>({ ai: null, template: null, manual: emptyBrief() });
+  const [drafts, setDrafts] = useState<Record<FormMode, Brief | null>>({ template: null, manual: emptyBrief() });
   const [deps, setDeps] = useState<Selected[]>([]);
   const [early, setEarly] = useState(false);
   const [preview, setPreview] = useState(false);
@@ -114,7 +123,7 @@ export function ResearchCreator({ project }: { project: string }) {
     "Track Cursor Pro and GitHub Copilot Pro monthly prices, allowances and new features. Prefer official pricing pages. Compare changes each Monday at 09:00.",
   );
   const path = `/api/v1/projects/${project}/research`;
-  const draft = drafts[mode];
+  const draft = branch === "form" ? drafts[mode] : null;
   const brief = normalizeBrief(draft ?? emptyBrief());
   const issue = briefError(brief, zh);
   const cadence = brief.interval ?? brief.weekly ?? null;
@@ -123,31 +132,32 @@ export function ResearchCreator({ project }: { project: string }) {
     setDrafts((prev) => ({ ...prev, [mode]: { ...(prev[mode] ?? emptyBrief()), ...patch } }));
     setError("");
   }
-  async function plan() {
-    if (!message.trim() || busy) return;
+  async function startChatPlanning() {
+    if (busy) return;
     setBusy(true);
     setError("");
-    setReply("");
     try {
-      const res = await runtimeMutate<Proposal>(path + "/draft", { message: message.trim() });
-      setReply(res.reply);
-      setClarify(!res.draft);
-      if (res.draft) setDrafts((prev) => ({ ...prev, ai: res.draft }));
-      if (res.draft) focus();
+      const prompt = message.trim();
+      const title = prompt ? prompt.replace(/\s+/g, " ").slice(0, 32) : t("研究规划对话", "Research planning");
+      const conv = await createConversation({
+        project_id: Number(project),
+        agent_key: "research_planner",
+        title,
+      });
+      if (prompt) {
+        await sendConversationMessage(conv.id, prompt);
+      }
+      window.location.assign(`/chat/?project=${project}&agent=research_planner&conversation=${conv.id}`);
     } catch (e) {
       const code = e instanceof RuntimeAPIError ? e.code : "";
       setError(
-        code === "no_llm_configured" || code === "research_planner_locked_model_unavailable"
+        code === "no_llm_configured" || code === "chat_model_unavailable"
           ? t(
               "研究规划助手没有可用模型。请检查全局角色模型，或改用模板和手动配置。",
               "No model is available for the research planning agent. Check global role models or use another method.",
             )
-          : `${t(
-              "助手未能生成有效草稿。请写明研究对象和关注内容后重试，或使用其他方式。",
-              "Could not draft a plan. Specify subjects and measures, or use another method.",
-            )}${e instanceof RuntimeAPIError && e.reason ? ` ${t("原因：", "Reason:")} ${e.reason}` : ""}`,
+          : t("未能打开独立规划对话，请稍后重试。", "Could not open the planning conversation. Please try again."),
       );
-    } finally {
       setBusy(false);
     }
   }
@@ -196,40 +206,67 @@ export function ResearchCreator({ project }: { project: string }) {
           )}
         </p>
       </div>
-      {!preview && (
-        <fieldset
-          className="flex flex-wrap gap-1 rounded-lg bg-muted p-1"
-          aria-label={t("创建方式", "Creation method")}
-        >
-          {modes.map(([key, Icon, title]) => (
-            <Button
-              key={key}
-              size="sm"
-              variant={mode === key ? "default" : "ghost"}
-              className="flex-1"
-              aria-pressed={mode === key}
+      {!preview && branch === "choose" && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            className="flex flex-col items-start gap-2 rounded-xl border p-4 text-left transition-colors hover:border-primary hover:bg-muted/50"
+            onClick={() => {
+              setBranch("planner");
+              setError("");
+            }}
+          >
+            <span className="flex items-center gap-2 font-semibold text-base">
+              <MessageSquare className="size-4 text-primary" />
+              {t("使用研究规划助手创建", "Create with Research planning agent")}
+            </span>
+            <span className="text-muted-foreground text-xs leading-relaxed">
+              {t(
+                "在独立对话中由研究规划助手读取当前领域与任务资料，与你确认细节后自动创建连续研究任务。",
+                "Open a standalone conversation where the Research planning agent inspects domain and task data, confirms details with you, and creates the series.",
+              )}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="flex flex-col items-start gap-2 rounded-xl border p-4 text-left transition-colors hover:border-primary hover:bg-muted/50"
+            onClick={() => {
+              setBranch("form");
+              setError("");
+            }}
+          >
+            <span className="flex items-center gap-2 font-semibold text-base">
+              <LayoutGrid className="size-4 text-primary" />
+              {t("使用模板 / 手工创建", "Create from template or manually")}
+            </span>
+            <span className="text-muted-foreground text-xs leading-relaxed">
+              {t(
+                "选择预设研究模板，或手动填写研究对象、关注内容、来源与执行周期。",
+                "Start from a preset research template or manually configure subjects, measures, sources, and cadence.",
+              )}
+            </span>
+          </button>
+        </div>
+      )}
+      {!preview && branch === "planner" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <BackButton
               disabled={busy}
               onClick={() => {
-                setMode(key);
+                setBranch("choose");
                 setError("");
               }}
             >
-              <Icon />
-              {title}
-            </Button>
-          ))}
-        </fieldset>
-      )}
-      {!preview && mode === "ai" && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="font-medium" htmlFor="research-request">
-              {t("想长期关注什么？", "What would you like to track?")}
-            </label>
+              {t("返回选择创建方式", "Back to creation options")}
+            </BackButton>
             <a className="text-muted-foreground text-xs underline" href="/settings/?tab=roles">
               {t("研究规划助手 · 模型设置", "Research planning agent · Models")}
             </a>
           </div>
+          <label className="block font-medium" htmlFor="research-request">
+            {t("想长期关注什么？（可选，也可进入对话后再描述）", "What would you like to track? (Optional)")}
+          </label>
           <Textarea
             id="research-request"
             value={message}
@@ -241,32 +278,65 @@ export function ResearchCreator({ project }: { project: string }) {
           />
           <p className="text-muted-foreground text-xs">
             {t(
-              "生成草稿会调用模型，可能产生费用。助手不会启动任务或启用周期计划。",
-              "Generating a draft may incur model charges. It will not run tasks or enable schedules.",
+              "将在「独立对话 → 研究规划助手」中开启多轮对话：助手会读取本领域资料与任务信息，与你逐项确认细节后自动创建连续研究。",
+              "Starts a conversation with the Research planning agent so it can inspect this domain's data and tasks, confirm every detail with you, and create the series.",
             )}
           </p>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button variant="ghost" size="sm" disabled={busy || !!message} onClick={() => setMessage(example)}>
-              {t("填入示例", "Use example")}
-            </Button>
-            <Button size="sm" disabled={busy || !message.trim()} onClick={plan}>
-              {busy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
-              {busy
-                ? t("正在规划…", "Planning…")
-                : draft
-                  ? t("重新生成并替换草稿", "Regenerate and replace draft")
-                  : t("生成研究草稿", "Generate draft")}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="ghost" size="sm" disabled={busy || !!message} onClick={() => setMessage(example)}>
+                {t("填入示例", "Use example")}
+              </Button>
+              <a
+                className="text-muted-foreground text-xs underline"
+                href={`/chat/?project=${project}&agent=research_planner`}
+              >
+                {t("打开已有规划对话", "Open planning conversations")}
+              </a>
+            </div>
+            <Button size="sm" disabled={busy} onClick={() => void startChatPlanning()}>
+              {busy ? <LoaderCircle className="animate-spin" /> : <MessageSquare />}
+              {t("在独立对话中开始规划", "Start planning in Conversations")}
             </Button>
           </div>
-          {reply && (
-            <p className="rounded-lg bg-muted p-3" role="status">
-              {reply}
-              {clarify && t(" 请在上方补充说明后重新生成。", " Add details above and generate again.")}
-            </p>
-          )}
         </div>
       )}
-      {!preview && mode === "template" && (
+      {!preview && branch === "form" && (
+        <div className="space-y-3">
+          <BackButton
+            disabled={busy}
+            onClick={() => {
+              setBranch("choose");
+              setError("");
+            }}
+          >
+            {t("返回选择创建方式", "Back to creation options")}
+          </BackButton>
+          <fieldset
+            className="flex flex-wrap gap-1 rounded-lg bg-muted p-1"
+            aria-label={t("模板或手动配置", "Template or manual setup")}
+          >
+            {formModes.map(([key, Icon, title]) => (
+              <Button
+                key={key}
+                size="sm"
+                variant={mode === key ? "default" : "ghost"}
+                className="flex-1"
+                aria-pressed={mode === key}
+                disabled={busy}
+                onClick={() => {
+                  setMode(key);
+                  setError("");
+                }}
+              >
+                <Icon />
+                {title}
+              </Button>
+            ))}
+          </fieldset>
+        </div>
+      )}
+      {!preview && branch === "form" && mode === "template" && (
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {templates.map((v) => (
             <button

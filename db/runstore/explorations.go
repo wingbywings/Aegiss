@@ -408,7 +408,7 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 	if status == "cancelled" {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO public.research_inbox(project_id,fire_id,category,event_key,detail)
  SELECT project_id,id,'budget','deadline','deadline' FROM public.research_fires
- WHERE exploration_id=$1 AND deadline_unix<=extract(epoch FROM clock_timestamp()) ON CONFLICT DO NOTHING`, id); err != nil {
+ WHERE exploration_id=$1 AND coalesce(deadline_unix,0)>0 AND deadline_unix<=extract(epoch FROM clock_timestamp()) ON CONFLICT DO NOTHING`, id); err != nil {
 			return err
 		}
 	}

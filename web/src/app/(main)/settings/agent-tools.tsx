@@ -79,6 +79,14 @@ const labels: Record<string, string> = {
   control_worker: "管理执行者",
   create_chat_agent: "新建对话 Agent",
   inspect_platform: "查看平台配置",
+  get_domain_overview: "查看领域概览",
+  get_task_detail: "查看任务详情",
+  list_task_files: "列出任务文件",
+  read_task_file: "读取任务文件",
+  copy_task_files: "复制任务文件到会话",
+  list_research_series: "列出连续研究",
+  get_research_series: "查看连续研究详情",
+  create_research_series: "创建连续研究",
 };
 
 export function useRoleTitles(): Record<string, string> {

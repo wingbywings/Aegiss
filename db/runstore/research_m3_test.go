@@ -150,7 +150,7 @@ func TestM3TrialsAndWithdraw(t *testing.T) {
 	}
 	_, err = s.pool.ExecContext(ctx, `UPDATE public.research_versions SET withdrawn_at=now() WHERE id=$1`, v)
 	requireP0(t, err)
-	_, err = s.PrepareResearchRun(ctx, first.Task)
+	_, _, err = s.PrepareResearchRun(ctx, first.Task)
 	requireP0(t, err)
 	exp, err := s.GetExploration(ctx, first.Task)
 	requireP0(t, err)
@@ -211,7 +211,7 @@ func TestM3BudgetRace(t *testing.T) {
 	if _, err = reserve(true); !errors.Is(err, ErrPeriodLimit) {
 		t.Fatal(err)
 	}
-	_, err = s.PrepareResearchRun(ctx, f.Task)
+	_, _, err = s.PrepareResearchRun(ctx, f.Task)
 	requireP0(t, err)
 	if err = s.SettleResearchCall(ctx, final, 1, 1); err == nil {
 		t.Fatal("crashed call reused")
@@ -267,7 +267,7 @@ func TestM3ApprovalRecovery(t *testing.T) {
 	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.approval_requests(project_id,exploration_id,intent_id,tool) VALUES($1,$2,$3,'Bash')`, p.Project, f.Task, n.ID)
 	requireP0(t, err)
 	for range 2 {
-		_, err = s.PrepareResearchRun(ctx, f.Task)
+		_, _, err = s.PrepareResearchRun(ctx, f.Task)
 		requireP0(t, err)
 		_, err = g.ResetRunningIntents(ctx)
 		requireP0(t, err)
@@ -393,26 +393,26 @@ func TestM3DeadlinesAndEdits(t *testing.T) {
 	if _, err = s.SwitchResearchPlan(ctx, p.Project, p.ID, paused.Revision, true, now); !errors.Is(err, ErrResearchConflict) {
 		t.Fatal("stale preview", err)
 	}
-	if err = s.ResizeExploration(ctx, f.Task, 4); !errors.Is(err, ErrAegissStale) {
+	if err = s.ResizeExploration(ctx, f.Task, 4); !errors.Is(err, ErrAegissStale) || !errors.Is(err, ErrPeriodWorkerLimit) {
 		t.Fatal("worker cap", err)
 	}
-	if _, err = s.ReviseExploration(ctx, f.Task, ExplorationEdit{Workers: 3}); !errors.Is(err, ErrAegissStale) {
+	if _, err = s.ReviseExploration(ctx, f.Task, ExplorationEdit{Workers: 3}); !errors.Is(err, ErrAegissStale) || !errors.Is(err, ErrPeriodWorkerLimit) {
 		t.Fatal("edit worker cap", err)
 	}
 	requireP0(t, s.SetExplorationStatus(ctx, f.Task, "paused", ""))
 	requireP0(t, s.SetExplorationStatus(ctx, f.Task, "open", ""))
 	_, err = s.pool.ExecContext(ctx, `UPDATE public.research_fires SET deadline_unix=1 WHERE id=$1`, f.ID)
 	requireP0(t, err)
-	_, err = s.PrepareResearchRun(ctx, f.Task)
+	_, _, err = s.PrepareResearchRun(ctx, f.Task)
 	requireP0(t, err)
-	if err = s.SetExplorationStatus(ctx, f.Task, "open", ""); !errors.Is(err, ErrAegissStale) {
+	if err = s.SetExplorationStatus(ctx, f.Task, "open", ""); !errors.Is(err, ErrAegissStale) || !errors.Is(err, ErrPeriodExpired) {
 		t.Fatal("expired resume", err)
 	}
 	requireP0(t, s.SetExplorationStatus(ctx, f.Task, "cancelled", ""))
-	if _, err = s.RestartExploration(ctx, f.Task); !errors.Is(err, ErrAegissStale) {
+	if _, err = s.RestartExploration(ctx, f.Task); !errors.Is(err, ErrAegissStale) || !errors.Is(err, ErrPeriodTerminal) {
 		t.Fatal("expired restart", err)
 	}
-	if _, err = s.ReviseExploration(ctx, f.Task, ExplorationEdit{Restart: true}); !errors.Is(err, ErrAegissStale) {
+	if _, err = s.ReviseExploration(ctx, f.Task, ExplorationEdit{Restart: true}); !errors.Is(err, ErrAegissStale) || !errors.Is(err, ErrPeriodTerminal) {
 		t.Fatal("expired revision", err)
 	}
 	next, err := s.DispatchResearch(ctx, p.Project, p.ID, updated.Revision, "new", now)
@@ -426,4 +426,47 @@ func TestM3DeadlinesAndEdits(t *testing.T) {
 	if d.Unread != 1 {
 		t.Fatal("timeout notices", d)
 	}
+}
+
+func TestM3ZeroLimits(t *testing.T) {
+	now := time.Now()
+	cfg := m3Config()
+	cfg.Limits.Calls = 0
+	cfg.Limits.Tokens = 0
+	cfg.Limits.Micros = 0
+	cfg.Limits.Minutes = 0
+	if _, err := cfg.Preview(now); err != nil {
+		t.Fatalf("zero limits should be allowed: %v", err)
+	}
+	bad := cfg
+	bad.Limits.Calls = 1
+	if _, err := bad.Preview(now); err == nil {
+		t.Fatal("calls=1 should be rejected")
+	}
+	bad = cfg
+	bad.Limits.Tokens = 100
+	if _, err := bad.Preview(now); err == nil {
+		t.Fatal("tokens=100 should be rejected")
+	}
+
+	ctx, s, p, _, _ := m3Plan(t, cfg)
+	f, err := s.DispatchResearch(ctx, p.Project, p.ID, p.Revision, "unlimited", now)
+	requireP0(t, err)
+	deadline, isResearch, err := s.PrepareResearchRun(ctx, f.Task)
+	requireP0(t, err)
+	if !isResearch || deadline != 0 {
+		t.Fatalf("expected research run with no deadline, got deadline=%d isResearch=%v", deadline, isResearch)
+	}
+	exp, err := s.GetExploration(ctx, f.Task)
+	requireP0(t, err)
+	if exp.Status != "open" {
+		t.Fatalf("zero-minute run should stay open, got %s", exp.Status)
+	}
+	for range 5 {
+		id, err := s.ReserveResearchCall(ctx, f.Task, "glm", ModelPricing{}, 500000, 32768, false)
+		requireP0(t, err)
+		requireP0(t, s.SettleResearchCall(ctx, id, 100, 50))
+	}
+	requireP0(t, s.SetExplorationStatus(ctx, f.Task, "paused", ""))
+	requireP0(t, s.SetExplorationStatus(ctx, f.Task, "open", ""))
 }

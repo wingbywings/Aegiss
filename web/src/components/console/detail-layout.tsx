@@ -2,6 +2,10 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
+import Link from "next/link";
+
+import { ArrowLeft } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { DETAIL_LIST_PAGE_SIZE, paginateItems } from "@/lib/list-page";
 import { useLocale } from "@/lib/locale";
@@ -22,6 +26,43 @@ const TONE: Record<ModuleTone, string> = {
 
 export function moduleToneClass(tone: ModuleTone = "slate") {
   return TONE[tone];
+}
+
+export function BackButton({
+  href,
+  onClick,
+  disabled,
+  children,
+  className,
+}: {
+  href?: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  const classes = cn(
+    "group/back max-w-full gap-1.5 border-primary/25 bg-secondary/90 px-3 font-medium text-foreground shadow-xs hover:border-primary/50 hover:bg-primary/10 hover:text-primary dark:border-primary/30 dark:bg-secondary/80 dark:hover:bg-primary/20",
+    className,
+  );
+  const content = (
+    <>
+      <ArrowLeft className="size-4 shrink-0 transition-transform duration-150 group-hover/back:-translate-x-0.5" />
+      <span className="truncate">{children}</span>
+    </>
+  );
+  if (href) {
+    return (
+      <Button asChild variant="outline" size="default" className={classes}>
+        <Link href={href}>{content}</Link>
+      </Button>
+    );
+  }
+  return (
+    <Button type="button" variant="outline" size="default" disabled={disabled} onClick={onClick} className={classes}>
+      {content}
+    </Button>
+  );
 }
 
 export function ModuleCard({

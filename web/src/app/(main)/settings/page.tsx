@@ -1,12 +1,10 @@
 "use client";
 import { useState } from "react";
 
-import Link from "next/link";
 import { redirect, useSearchParams } from "next/navigation";
 
-import { ArrowLeft } from "lucide-react";
-
 import { useConsoleContext } from "@/components/console/console-shell";
+import { BackButton } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -170,12 +168,7 @@ export default function SettingsPage() {
       {header}
       {domain && (
         <div className="flex flex-wrap items-center gap-3">
-          <Button asChild size="sm" variant="outline">
-            <Link href="/settings/?tab=domains">
-              <ArrowLeft />
-              {t("返回领域列表", "Back to domains")}
-            </Link>
-          </Button>
+          <BackButton href="/settings/?tab=domains">{t("返回领域列表", "Back to domains")}</BackButton>
           <h2 className="min-w-0 font-semibold text-lg [overflow-wrap:anywhere]">{domain.name}</h2>
           <span className="text-muted-foreground text-xs">#{domain.id}</span>
         </div>

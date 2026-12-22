@@ -6,9 +6,11 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   BookOpenText,
+  ChevronRight,
   ExternalLink,
   FileText,
   Filter,
@@ -51,6 +53,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { consoleCopy } from "@/lib/console-i18n";
 import { recallReasons } from "@/lib/knowledge-copy";
 import { useLocale } from "@/lib/locale";
+import { DEFAULT_MEMORY_PAGE_SIZE, describeMemoryDetails, MEMORY_PAGE_SIZES, memoryPageState } from "@/lib/memory-list";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
 type TaskQuality = {
@@ -107,6 +110,7 @@ function TaskKnowledgeQuality({
   const [failed, setFailed] = useState(false);
   const [refreshKey, refresh] = useState(0);
   const [revision, setRevision] = useState(0);
+  const pagedRows = usePagedItems(data?.rows ?? [], `${task}-${revision}-${data?.rows.length ?? 0}`, 8);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reload immediately on manual refresh
   useEffect(() => {
     const abort = new AbortController();
@@ -202,7 +206,7 @@ function TaskKnowledgeQuality({
                   </tr>
                 </thead>
                 <tbody>
-                  {data.rows.map((row) => (
+                  {pagedRows.items.map((row) => (
                     <tr key={row.id} className="border-t">
                       <td className="py-2">
                         <button type="button" className="text-left underline" onClick={() => inspect(row.id)}>
@@ -223,6 +227,12 @@ function TaskKnowledgeQuality({
                   ))}
                 </tbody>
               </table>
+              <ListPager
+                page={pagedRows.page}
+                pages={pagedRows.pages}
+                total={pagedRows.total}
+                onPage={pagedRows.setPage}
+              />
             </div>
           )}
           {!!data.feedback.length && (
@@ -454,6 +464,16 @@ function canManageVerifiedEntry(item: Entry) {
   return item.state === "verified" && item.status !== "expired";
 }
 
+function entryBadgeClass(status: string, graph: boolean) {
+  if (graph || status === "active") {
+    return "border-emerald-200/80 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300";
+  }
+  if (status === "pending") {
+    return "border-amber-200/80 bg-amber-500/10 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300";
+  }
+  return undefined;
+}
+
 function localTime(value?: string | null) {
   if (!value) return "";
   const d = new Date(value);
@@ -604,6 +624,10 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
   const [entity, focus] = useState<{ id: number; label: string }>();
   const [q, search] = useState("");
   const [pages, page] = useState<number[]>([]);
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_MEMORY_PAGE_SIZE);
+  const [localPage, setLocalPage] = useState(0);
+  const pendingPageTarget = useRef<"first" | "last" | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [busy, wait] = useState(false);
   const [note, notice] = useState("");
   const [error, fail] = useState("");
@@ -665,7 +689,47 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
   );
   const query = params.toString();
   const items = result?.key === query ? result.rows : [];
-  const paged = usePagedItems(items, query);
+  const batchLimit = mode === "summary" ? 10 : 40;
+  const pageInfo = memoryPageState({
+    itemCount: items.length,
+    localPage,
+    pageSize,
+    batchIndex: pages.length,
+    batchLimit,
+  });
+  const visibleItems = items.slice(
+    pageInfo.clampedPage * pageInfo.effectivePageSize,
+    (pageInfo.clampedPage + 1) * pageInfo.effectivePageSize,
+  );
+  const scrollToListTop = () => listRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const goToLocalPage = (next: number) => {
+    setLocalPage(next);
+    scrollToListTop();
+  };
+  const goFirst = () => {
+    pendingPageTarget.current = "first";
+    setLocalPage(0);
+    page([]);
+    scrollToListTop();
+  };
+  const goPrev = () => {
+    if (pageInfo.clampedPage > 0) {
+      goToLocalPage(pageInfo.clampedPage - 1);
+    } else if (pages.length > 0) {
+      pendingPageTarget.current = "last";
+      page(pages.slice(0, -1));
+      scrollToListTop();
+    }
+  };
+  const goNext = () => {
+    if (pageInfo.clampedPage + 1 < pageInfo.batchPages) {
+      goToLocalPage(pageInfo.clampedPage + 1);
+    } else if (pageInfo.hasMoreServer) {
+      pendingPageTarget.current = "first";
+      page([...pages, items[items.length - 1].id]);
+      scrollToListTop();
+    }
+  };
   const auditEnabled = !task && recall.audit_enabled;
   const audit = useKnowledgeAudit(auditEnabled ? root : undefined);
   const refresh = (cursors: number[] = []) => {
@@ -686,6 +750,11 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
         .then((rows) => {
           if (controller.signal.aborted) return;
           if (!rows.length) expand(false);
+          const effectiveSize = Math.max(1, Math.min(pageSize, batchLimit));
+          const targetPage =
+            pendingPageTarget.current === "last" ? Math.max(0, Math.ceil(rows.length / effectiveSize) - 1) : 0;
+          pendingPageTarget.current = null;
+          setLocalPage(targetPage);
           show({ key: query, rows });
         })
         .catch(() => {
@@ -703,7 +772,7 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       clearTimeout(timer);
       clearInterval(interval);
     };
-  }, [root, q, status, mode, params, locale]);
+  }, [root, q, status, mode, params, locale, pageSize, batchLimit]);
   function reset(m = "hybrid", s = "active") {
     search("");
     state(s);
@@ -872,268 +941,356 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
     refresh();
   }
   function renderEntry(item: Entry) {
+    const sourceNames: Record<string, string> = {
+      research: t("研究版本", "Research version"),
+      report: t("报告事实", "Report fact"),
+      inferred: t("推断线索", "Inference"),
+    };
+    const hasActions =
+      item.state === "pending" ||
+      canManageVerifiedEntry(item) ||
+      ((item.status === "active" || item.status === "conflict") && audit.canRunManually) ||
+      (item.state !== "pending" && item.state !== "rejected");
+    const hasLinks = Boolean(item.source_task || item.artifact_id);
+    const detailInfo = describeMemoryDetails(item, mode === "summary");
+    const summaryLabels = [
+      detailInfo.hasEvidence ? t("依据", "Evidence") : "",
+      detailInfo.conditionCount ? `${t("适用条件", "Conditions")} (${detailInfo.conditionCount})` : "",
+      detailInfo.aliasCount ? `${t("别名", "Aliases")} (${detailInfo.aliasCount})` : "",
+      detailInfo.sourceCount ? `${t("来源", "Sources")} (${detailInfo.sourceCount})` : "",
+    ].filter(Boolean);
+    const badgeClass = entryBadgeClass(item.status, graph);
+
+    const actionsRow = (
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">
+        {(item.state === "pending" || canManageVerifiedEntry(item)) && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || review !== undefined}
+            onClick={() => void startReview(item)}
+          >
+            {item.state === "pending" ? t("审阅候选", "Review") : t("修订", "Revise")}
+          </Button>
+        )}
+        {(item.status === "active" || item.status === "conflict") && audit.canRunManually && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={audit.busy}
+            onClick={() => {
+              if (graph) reset();
+              void audit.act(item.id);
+              document.getElementById("knowledge-panel")?.scrollIntoView();
+            }}
+          >
+            {t("巡检此条", "Check entry")}
+          </Button>
+        )}
+        {item.state === "pending" && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => decision(item, "reject")}>
+            {t("拒绝", "Reject")}
+          </Button>
+        )}
+        {canManageVerifiedEntry(item) && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => decision(item, "withdraw")}>
+            {t("撤回记忆", "Withdraw")}
+          </Button>
+        )}
+        {item.state !== "pending" && item.state !== "rejected" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => (uses?.id === item.id ? trace(undefined) : receipts(item))}
+          >
+            {t("使用记录", "Usage")}
+          </Button>
+        )}
+      </div>
+    );
+
+    const linksRow = (
+      <div className="flex flex-wrap items-center gap-3 text-muted-foreground text-xs empty:hidden">
+        {item.source_task && (
+          <Link
+            className="underline underline-offset-2"
+            href={`/tasks/?project=${project}&id=${item.source_task}&tab=graph`}
+          >
+            {t("来源任务", "Source task")} #{item.source_task}
+            {item.source_node ? ` · ${t("证据节点", "Fact")} #${item.source_node}` : ""}
+          </Link>
+        )}
+        {item.artifact_id && (
+          <a
+            className="underline underline-offset-2"
+            href={`/api/v1/projects/${project}/artifacts/${item.artifact_id}`}
+          >
+            {t("成果版本", "Artifact")} #{item.artifact_id}
+          </a>
+        )}
+      </div>
+    );
+
+    const usagePanel = uses?.id === item.id && (
+      <div className="space-y-2 border-t pt-2 text-xs">
+        {!uses.rows.length && t("尚无使用记录", "No usage yet")}
+        {!!uses.rows.length && (
+          <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+            <strong>{t("该版本的适用范围", "Scope of this version")}</strong>
+            <ScopeSummary item={item} full />
+            {uses.evidence && (
+              <p className="whitespace-pre-wrap">
+                {t("原有证据", "Original evidence")} · {uses.evidence}
+              </p>
+            )}
+            <p className="text-muted-foreground">
+              {t(
+                "记录表示该版本已提供给模型参考，无法据此判断是否采纳。",
+                "These records show delivery to the model. Adoption is unknown.",
+              )}
+            </p>
+          </div>
+        )}
+        {uses.rows.map((u) => (
+          <div key={u.id}>
+            {u.exploration_id ? (
+              <Link className="underline" href={`/tasks/?project=${project}&id=${u.exploration_id}&tab=memory`}>
+                {t("任务", "Task")} #{u.exploration_id}
+              </Link>
+            ) : (
+              `${t("独立对话", "Chat")} #${u.conversation_id}`
+            )}
+            {" · " +
+              u.role +
+              " · " +
+              (u.channel === "context" ? t("自动召回", "Automatic") : t("主动查询", "Search")) +
+              " · " +
+              new Date(u.created_at).toLocaleString()}
+            {why(u.reason) ?? t("该记录未保存召回依据", "Recall reason unavailable for this record")}
+          </div>
+        ))}
+        {uses.more && (
+          <Button size="sm" variant="outline" onClick={() => receipts(item, true)}>
+            {t("更多记录", "More uses")}
+          </Button>
+        )}
+        <KnowledgeFeedbackPanel project={project} version={item.id} task={task} />
+      </div>
+    );
+
+    const headerRow = (
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Badge
+          className={
+            graph ? "border-0 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : badgeClass
+          }
+          variant={item.status === "conflict" ? "destructive" : "outline"}
+        >
+          {t(...states[item.status])}
+        </Badge>
+        <span className="font-medium text-foreground/80">{t(...categories[item.category])}</span>
+        <span className="font-mono text-muted-foreground">
+          #{item.id} v{item.version}
+        </span>
+        {item.prior && (
+          <Button
+            size="sm"
+            variant="link"
+            className="h-auto px-1 py-0 text-xs"
+            onClick={() => {
+              reset("hybrid", "all");
+              pick(item.prior);
+              scrollToListTop();
+            }}
+          >
+            {t("查看前版", "Previous")} #{item.prior}
+          </Button>
+        )}
+        {item.merged_into && (
+          <Button
+            size="sm"
+            variant="link"
+            className="h-auto px-1 py-0 text-xs"
+            onClick={() => {
+              reset("hybrid", "all");
+              pick(item.merged_into);
+              scrollToListTop();
+            }}
+          >
+            {t("已并入", "Merged into")} #{item.merged_into}
+          </Button>
+        )}
+        <time className="ml-auto text-muted-foreground">{new Date(item.created_at).toLocaleString()}</time>
+      </div>
+    );
+
+    if (graph) {
+      return (
+        <article key={item.id} className="wrap-anywhere min-w-0 space-y-4">
+          {headerRow}
+          <dl className="relative ml-1 space-y-3 border-l pl-5">
+            {[
+              [t("主体实体", "Subject"), item.subject, "bg-blue-600"],
+              [t("关系", "Relation"), item.predicate, "bg-violet-500"],
+              [t("关联实体", "Related entity"), item.object, "bg-sky-400"],
+            ].map(
+              ([name, value, color]) =>
+                value && (
+                  <div key={name} className="relative">
+                    <dt className="text-muted-foreground text-xs">
+                      <span className={`absolute top-1 -left-[25px] size-2.5 rounded-full ring-4 ring-card ${color}`} />
+                      {name}
+                    </dt>
+                    <dd className="mt-0.5 font-semibold">{value}</dd>
+                  </div>
+                ),
+            )}
+          </dl>
+          <div className="space-y-1 rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950">
+            <h3 className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
+              <Quote className="size-4 rotate-180 fill-current" />
+              {t("结论", "Statement")}
+            </h3>
+            <p className="whitespace-pre-wrap">{item.body}</p>
+          </div>
+          <div className="space-y-2 border-t pt-3">
+            <h3 className="flex items-center gap-2 font-medium">
+              <Filter className="size-4" />
+              {t("适用条件", "Conditions")}
+            </h3>
+            <ScopeSummary item={item} full />
+          </div>
+          <div className="space-y-2 border-t pt-3">
+            <h3 className="flex items-center gap-2 font-medium">
+              <FileText className="size-4" />
+              {t("依据", "Evidence")}
+            </h3>
+            <p className="whitespace-pre-wrap">{item.evidence}</p>
+          </div>
+          {!!item.aliases?.length && (
+            <p className="text-muted-foreground text-xs">
+              {t("主体别名", "Subject aliases")} · {item.aliases.join(" / ")}
+            </p>
+          )}
+          {!!item.object_aliases?.length && (
+            <p className="text-muted-foreground text-xs">
+              {t("关联实体别名", "Related entity aliases")} · {item.object_aliases.join(" / ")}
+            </p>
+          )}
+          {q.trim() && why(item.reason)}
+          <div className="flex flex-wrap gap-3 text-blue-600 text-sm empty:hidden dark:text-blue-400">
+            {item.sources?.map((src) => (
+              <span key={`${src.kind}-${src.id}-${src.section}`} title={src.digest}>
+                {sourceNames[src.kind] ?? t("事实", "Fact")} #{src.id} {src.section}
+              </span>
+            ))}
+            {linksRow}
+          </div>
+          {actionsRow}
+          {usagePanel}
+        </article>
+      );
+    }
+
     return (
       <article
         key={item.id}
-        className={
-          graph
-            ? "wrap-anywhere min-w-0 space-y-4"
-            : "wrap-anywhere min-w-0 space-y-2 rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
-        }
+        className="wrap-anywhere min-w-0 space-y-3 rounded-xl border border-background/70 bg-background/80 p-4 shadow-xs transition-colors dark:border-white/10 dark:bg-background/45"
       >
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Badge
-            className={
-              graph ? "border-0 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : undefined
-            }
-            variant={item.status === "conflict" ? "destructive" : "outline"}
-          >
-            {t(...states[item.status])}
-          </Badge>
-          {t(...categories[item.category])} · #{item.id} v{item.version}
-          {item.prior && (
+        {headerRow}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-sm">
+            {item.subject && <span className="font-semibold text-foreground">{item.subject}</span>}
+            {item.predicate && (
+              <span className="rounded-md bg-violet-500/10 px-2 py-0.5 font-medium text-violet-700 text-xs dark:bg-violet-500/20 dark:text-violet-300">
+                {item.predicate}
+              </span>
+            )}
+            {item.object && <span className="font-semibold text-foreground">{item.object}</span>}
+          </div>
+          <p className="whitespace-pre-wrap rounded-lg border-teal-500/70 border-l-2 bg-muted/35 px-3.5 py-2.5 text-[15px] text-foreground leading-relaxed dark:bg-muted/25">
+            {item.body}
+            {item.truncated ? "…" : ""}
+          </p>
+          {q.trim() && why(item.reason)}
+          {mode === "summary" && (
             <Button
-              size="sm"
               variant="link"
+              size="sm"
+              className="h-auto px-0 py-0"
               onClick={() => {
-                reset("hybrid", "all");
-                pick(item.prior);
+                reset();
+                pick(item.id);
               }}
             >
-              {t("查看前版", "Previous")} #{item.prior}
+              {t("查看依据", "Show evidence")}
             </Button>
           )}
-          {item.merged_into && (
-            <Button
-              size="sm"
-              variant="link"
-              onClick={() => {
-                reset("hybrid", "all");
-                pick(item.merged_into);
-              }}
-            >
-              {t("已并入", "Merged into")} #{item.merged_into}
-            </Button>
-          )}
-          <time className="ml-auto text-muted-foreground">{new Date(item.created_at).toLocaleString()}</time>
         </div>
-        {graph ? (
-          <>
-            <dl className="relative ml-1 space-y-3 border-l pl-5">
-              {[
-                [t("主体实体", "Subject"), item.subject, "bg-blue-600"],
-                [t("关系", "Relation"), item.predicate, "bg-violet-500"],
-                [t("关联实体", "Related entity"), item.object, "bg-sky-400"],
-              ].map(
-                ([name, value, color]) =>
-                  value && (
-                    <div key={name} className="relative">
-                      <dt className="text-muted-foreground text-xs">
-                        <span
-                          className={`absolute top-1 -left-[25px] size-2.5 rounded-full ring-4 ring-card ${color}`}
-                        />
-                        {name}
-                      </dt>
-                      <dd className="mt-0.5 font-semibold">{value}</dd>
-                    </div>
-                  ),
+        {detailInfo.hasAny && (
+          <details className="group rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+              <span>
+                {t("详情：", "Details: ")}
+                {summaryLabels.join(" · ")}
+              </span>
+            </summary>
+            <div className="mt-3 space-y-3 border-border/60 border-t pt-2.5">
+              {detailInfo.hasEvidence && (
+                <div className="space-y-1">
+                  <div className="font-medium text-muted-foreground">{t("依据", "Evidence")}</div>
+                  <p className="whitespace-pre-wrap text-foreground/90 leading-relaxed">{item.evidence}</p>
+                </div>
               )}
-            </dl>
-            <div className="space-y-1 rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950">
-              <h3 className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
-                <Quote className="size-4 rotate-180 fill-current" />
-                {t("结论", "Statement")}
-              </h3>
-              <p className="whitespace-pre-wrap">{item.body}</p>
-            </div>
-            <div className="space-y-2 border-t pt-3">
-              <h3 className="flex items-center gap-2 font-medium">
-                <Filter className="size-4" />
-                {t("适用条件", "Conditions")}
-              </h3>
-              <ScopeSummary item={item} full />
-            </div>
-            <div className="space-y-2 border-t pt-3">
-              <h3 className="flex items-center gap-2 font-medium">
-                <FileText className="size-4" />
-                {t("依据", "Evidence")}
-              </h3>
-              <p className="whitespace-pre-wrap">{item.evidence}</p>
-            </div>
-          </>
-        ) : (
-          <strong>{[item.subject, item.predicate, item.object].filter(Boolean).join(" · ")}</strong>
-        )}
-        {!!item.aliases?.length && (
-          <p className="text-muted-foreground text-xs">
-            {t("主体别名", "Subject aliases")} · {item.aliases.join(" / ")}
-          </p>
-        )}
-        {!!item.object_aliases?.length && (
-          <p className="text-muted-foreground text-xs">
-            {t("关联实体别名", "Related entity aliases")} · {item.object_aliases.join(" / ")}
-          </p>
-        )}
-        {!graph && <ScopeSummary item={item} />}
-        {q.trim() && why(item.reason)}
-        {!graph && (
-          <ModuleBlock title={t("结论", "Statement")}>
-            <p className="whitespace-pre-wrap">
-              {item.body}
-              {item.truncated ? "…" : ""}
-            </p>
-          </ModuleBlock>
-        )}
-        {mode === "summary" && (
-          <Button
-            variant="link"
-            size="sm"
-            onClick={() => {
-              reset();
-              pick(item.id);
-            }}
-          >
-            {t("查看依据", "Show evidence")}
-          </Button>
-        )}
-        <div
-          className={
-            graph
-              ? "flex flex-wrap gap-3 text-blue-600 text-sm empty:hidden dark:text-blue-400"
-              : "flex flex-wrap gap-3 text-muted-foreground text-xs"
-          }
-        >
-          {item.sources?.map((src) => (
-            <span key={`${src.kind}-${src.id}-${src.section}`} title={src.digest}>
-              {(
-                {
-                  research: t("研究版本", "Research version"),
-                  report: t("报告事实", "Report fact"),
-                  inferred: t("推断线索", "Inference"),
-                } as Record<string, string>
-              )[src.kind] ?? t("事实", "Fact")}{" "}
-              #{src.id} {src.section}
-            </span>
-          ))}
-          {!graph && item.applies && (
-            <span>
-              {t("适用", "Requires")} · {item.applies}
-            </span>
-          )}
-          {!graph && item.expires_at && (
-            <span>
-              {t("过期", "Expires")} · {new Date(item.expires_at).toLocaleString()}
-            </span>
-          )}
-          {item.source_task && (
-            <Link className="underline" href={`/tasks/?project=${project}&id=${item.source_task}&tab=graph`}>
-              {t("来源任务", "Source task")} #{item.source_task}
-              {item.source_node ? ` · ${t("证据节点", "Fact")} #${item.source_node}` : ""}
-            </Link>
-          )}
-          {item.artifact_id && (
-            <a className="underline" href={`/api/v1/projects/${project}/artifacts/${item.artifact_id}`}>
-              {t("成果版本", "Artifact")} #{item.artifact_id}
-            </a>
-          )}
-        </div>
-        {!graph && mode !== "summary" && (
-          <ModuleBlock title={t("依据", "Evidence")}>
-            <p className="whitespace-pre-wrap text-muted-foreground text-xs">{item.evidence}</p>
-          </ModuleBlock>
-        )}
-        <div className="flex flex-wrap gap-2 empty:hidden">
-          {(item.state === "pending" || canManageVerifiedEntry(item)) && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy || review !== undefined}
-              onClick={() => void startReview(item)}
-            >
-              {item.state === "pending" ? t("审阅候选", "Review") : t("修订", "Revise")}
-            </Button>
-          )}
-          {(item.status === "active" || item.status === "conflict") && audit.canRunManually && (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={audit.busy}
-              onClick={() => {
-                if (graph) reset();
-                void audit.act(item.id);
-                document.getElementById("knowledge-panel")?.scrollIntoView();
-              }}
-            >
-              {t("巡检此条", "Check entry")}
-            </Button>
-          )}
-          {item.state === "pending" && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => decision(item, "reject")}>
-              {t("拒绝", "Reject")}
-            </Button>
-          )}
-          {canManageVerifiedEntry(item) && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => decision(item, "withdraw")}>
-              {t("撤回记忆", "Withdraw")}
-            </Button>
-          )}
-          {item.state !== "pending" && item.state !== "rejected" && (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => (uses?.id === item.id ? trace(undefined) : receipts(item))}
-            >
-              {t("使用记录", "Usage")}
-            </Button>
-          )}
-        </div>
-        {uses?.id === item.id && (
-          <div className="space-y-2 border-t pt-2 text-xs">
-            {!uses.rows.length && t("尚无使用记录", "No usage yet")}
-            {!!uses.rows.length && (
-              <div className="space-y-2 rounded-lg bg-muted/40 p-3">
-                <strong>{t("该版本的适用范围", "Scope of this version")}</strong>
-                <ScopeSummary item={item} full />
-                {uses.evidence && (
-                  <p className="whitespace-pre-wrap">
-                    {t("原有证据", "Original evidence")} · {uses.evidence}
-                  </p>
-                )}
-                <p className="text-muted-foreground">
-                  {t(
-                    "记录表示该版本已提供给模型参考，无法据此判断是否采纳。",
-                    "These records show delivery to the model. Adoption is unknown.",
+              {detailInfo.conditionCount > 0 && (
+                <div className="space-y-1">
+                  <div className="font-medium text-muted-foreground">{t("适用条件", "Conditions")}</div>
+                  <ScopeSummary item={item} full />
+                </div>
+              )}
+              {detailInfo.aliasCount > 0 && (
+                <div className="space-y-1">
+                  <div className="font-medium text-muted-foreground">{t("实体别名", "Aliases")}</div>
+                  {!!item.aliases?.length && (
+                    <p className="text-muted-foreground">
+                      {t("主体别名", "Subject aliases")} · {item.aliases.join(" / ")}
+                    </p>
                   )}
-                </p>
-              </div>
-            )}
-            {uses.rows.map((u) => (
-              <div key={u.id}>
-                {u.exploration_id ? (
-                  <Link className="underline" href={`/tasks/?project=${project}&id=${u.exploration_id}&tab=memory`}>
-                    {t("任务", "Task")} #{u.exploration_id}
-                  </Link>
-                ) : (
-                  `${t("独立对话", "Chat")} #${u.conversation_id}`
-                )}
-                {" · " +
-                  u.role +
-                  " · " +
-                  (u.channel === "context" ? t("自动召回", "Automatic") : t("主动查询", "Search")) +
-                  " · " +
-                  new Date(u.created_at).toLocaleString()}
-                {why(u.reason) ?? t("该记录未保存召回依据", "Recall reason unavailable for this record")}
-              </div>
-            ))}
-            {uses.more && (
-              <Button size="sm" variant="outline" onClick={() => receipts(item, true)}>
-                {t("更多记录", "More uses")}
-              </Button>
-            )}
-            <KnowledgeFeedbackPanel project={project} version={item.id} task={task} />
+                  {!!item.object_aliases?.length && (
+                    <p className="text-muted-foreground">
+                      {t("关联实体别名", "Related entity aliases")} · {item.object_aliases.join(" / ")}
+                    </p>
+                  )}
+                </div>
+              )}
+              {detailInfo.sourceCount > 0 && (
+                <div className="space-y-1">
+                  <div className="font-medium text-muted-foreground">{t("提取来源", "Sources")}</div>
+                  <div className="flex flex-wrap gap-2 text-muted-foreground">
+                    {item.sources?.map((src) => (
+                      <span
+                        key={`${src.kind}-${src.id}-${src.section}`}
+                        title={src.digest}
+                        className="rounded border bg-background/80 px-2 py-0.5"
+                      >
+                        {sourceNames[src.kind] ?? t("事实", "Fact")} #{src.id} {src.section}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </details>
+        )}
+        {(hasActions || hasLinks) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            {actionsRow}
+            {linksRow}
           </div>
         )}
+        {usagePanel}
       </article>
     );
   }
@@ -1657,59 +1814,147 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
             {t("清除聚焦", "Clear focus")}
           </Button>
         )}
-        {!graph && (exact || isLiveView) && (
+        {!graph && !exact && isLiveView && (
           <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
-            {exact ? `#${exact}` : t(...modes[mode])}
-            <Button size="sm" variant="ghost" onClick={() => reset()}>
+            {t(...modes[mode])}
+            <Button size="sm" variant="outline" onClick={() => reset()}>
+              <ArrowLeft className="size-3.5" />
               {t("返回列表", "Back to list")}
             </Button>
           </div>
         )}
       </ModuleCard>
-      <ModuleCard
-        tone={graph ? "violet" : "teal"}
-        title={graph ? t("知识图", "Knowledge graph") : t("记忆列表", "Memory list")}
-      >
-        {result?.key !== query && !error && <p role="status">{t("加载中…", "Loading…")}</p>}
-        {result?.key === query && items.length === 0 && (
-          <p className="text-muted-foreground">
-            {mode === "vector" && !q.trim()
-              ? t("输入关键词，按本地字符向量相似度检索。", "Type a query to search by local character similarity.")
-              : t("暂无匹配的记忆", "No matching memories")}
-          </p>
-        )}
-        {graph && items.length > 0 ? (
-          <KnowledgeGraph
-            key={query}
-            items={items}
-            expanded={expanded}
-            expand={expand}
-            onExplore={(next) => {
-              reset("graph");
-              focus(next);
-            }}
-          >
-            {renderEntry}
-          </KnowledgeGraph>
-        ) : (
-          paged.items.map(renderEntry)
-        )}
-        <ListPager
-          page={graph ? 0 : paged.page}
-          pages={graph ? 1 : paged.pages}
-          total={items.length}
-          hasPrev={pages.length > 0 || (!graph && paged.page > 0)}
-          hasNext={items.length === (mode === "summary" ? 10 : 40) || (!graph && paged.page + 1 < paged.pages)}
-          onPrev={() => {
-            if (!graph && paged.page > 0) paged.setPage(paged.page - 1);
-            else page(pages.slice(0, -1));
-          }}
-          onNext={() => {
-            if (!graph && paged.page + 1 < paged.pages) paged.setPage(paged.page + 1);
-            else if (items.length === (mode === "summary" ? 10 : 40)) page([...pages, items[items.length - 1].id]);
-          }}
-        />
-      </ModuleCard>
+      <div ref={listRef} className="scroll-mt-4">
+        <ModuleCard
+          tone={graph ? "violet" : "teal"}
+          title={graph ? t("知识图", "Knowledge graph") : t("记忆列表", "Memory list")}
+          actions={
+            !graph ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {items.length > 0 && (
+                  <span className="text-muted-foreground tabular-nums">
+                    {t(
+                      `第 ${pageInfo.globalStart}–${pageInfo.globalEnd} 条`,
+                      `${pageInfo.globalStart}–${pageInfo.globalEnd}`,
+                    )}
+                  </span>
+                )}
+                {mode !== "summary" && (
+                  <select
+                    aria-label={t("每页条数", "Items per page")}
+                    className="h-8 rounded-md border bg-background px-2 text-xs"
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setLocalPage(0);
+                    }}
+                  >
+                    {MEMORY_PAGE_SIZES.map((n) => (
+                      <option key={n} value={n}>
+                        {t(`每页 ${n} 条`, `${n} / page`)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            ) : undefined
+          }
+        >
+          {!graph && exact && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-background/95 px-3.5 py-2.5 shadow-2xs dark:border-primary/40 dark:bg-background/80">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-medium text-foreground">
+                  {t(`正在查看指定记忆版本 #${exact}`, `Viewing memory version #${exact}`)}
+                </span>
+              </div>
+              <Button size="sm" onClick={() => reset()}>
+                <ArrowLeft className="size-4" />
+                {t("返回列表", "Back to list")}
+              </Button>
+            </div>
+          )}
+          {result?.key !== query && !error && <p role="status">{t("加载中…", "Loading…")}</p>}
+          {result?.key === query && items.length === 0 && (
+            <p className="text-muted-foreground">
+              {mode === "vector" && !q.trim()
+                ? t("输入关键词，按本地字符向量相似度检索。", "Type a query to search by local character similarity.")
+                : t("暂无匹配的记忆", "No matching memories")}
+            </p>
+          )}
+          {graph && items.length > 0 ? (
+            <KnowledgeGraph
+              key={query}
+              items={items}
+              expanded={expanded}
+              expand={expand}
+              onExplore={(next) => {
+                reset("graph");
+                focus(next);
+              }}
+            >
+              {renderEntry}
+            </KnowledgeGraph>
+          ) : (
+            <div className="space-y-3">{visibleItems.map(renderEntry)}</div>
+          )}
+          {graph ? (
+            <ListPager
+              page={0}
+              pages={1}
+              total={items.length}
+              hasPrev={pages.length > 0}
+              hasNext={items.length === batchLimit}
+              onPrev={() => page(pages.slice(0, -1))}
+              onNext={() => {
+                if (items.length === batchLimit) page([...pages, items[items.length - 1].id]);
+              }}
+            />
+          ) : (
+            items.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {pageInfo.hasMoreServer
+                    ? t(
+                        `第 ${pageInfo.globalStart}–${pageInfo.globalEnd} 条（已加载 ${pageInfo.knownTotal}+ 条） · 第 ${pageInfo.globalPage} 页`,
+                        `Showing ${pageInfo.globalStart}–${pageInfo.globalEnd} (${pageInfo.knownTotal}+ loaded) · Page ${pageInfo.globalPage}`,
+                      )
+                    : t(
+                        `第 ${pageInfo.globalStart}–${pageInfo.globalEnd} 条，共 ${pageInfo.knownTotal} 条 · 第 ${pageInfo.globalPage} / ${pageInfo.knownTotalPages} 页`,
+                        `Showing ${pageInfo.globalStart}–${pageInfo.globalEnd} of ${pageInfo.knownTotal} · Page ${pageInfo.globalPage} of ${pageInfo.knownTotalPages}`,
+                      )}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {pages.length > 0 && (
+                    <Button type="button" variant="outline" size="sm" onClick={goFirst}>
+                      {t("首页", "First")}
+                    </Button>
+                  )}
+                  <Button type="button" variant="outline" size="sm" disabled={!pageInfo.hasPrev} onClick={goPrev}>
+                    {t("上一页", "Previous")}
+                  </Button>
+                  {pageInfo.batchPages > 1 &&
+                    pageInfo.pageNumbers.map((num) => (
+                      <Button
+                        key={num.local}
+                        type="button"
+                        variant={num.local === pageInfo.clampedPage ? "default" : "outline"}
+                        size="sm"
+                        className="min-w-8 px-2 tabular-nums"
+                        aria-current={num.local === pageInfo.clampedPage ? "page" : undefined}
+                        onClick={() => goToLocalPage(num.local)}
+                      >
+                        {num.global}
+                      </Button>
+                    ))}
+                  <Button type="button" variant="outline" size="sm" disabled={!pageInfo.hasNext} onClick={goNext}>
+                    {t("下一页", "Next")}
+                  </Button>
+                </div>
+              </div>
+            )
+          )}
+        </ModuleCard>
+      </div>
     </>
   );
 }

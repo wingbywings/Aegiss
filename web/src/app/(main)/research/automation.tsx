@@ -358,10 +358,10 @@ export function ResearchAutomation({
             </label>
             {(
               [
-                ["calls", t("每期调用次数", "Calls per period"), 80, 2, 10000],
-                ["tokens", t("每期 Token", "Tokens per period"), 500000, 4096, 1000000000],
+                ["calls", t("每期调用次数（0 不限）", "Calls per period (0 off)"), 80, 0, 10000],
+                ["tokens", t("每期 Token（0 不限）", "Tokens per period (0 off)"), 500000, 0, 1000000000],
                 ["micros", t("金额上限（微单位，0 不限）", "Cost cap (microunits, 0 off)"), 0, 0, 1000000000000],
-                ["minutes", t("最长运行分钟数", "Runtime (minutes)"), 60, 1, 10080],
+                ["minutes", t("最长运行分钟数（0 不限）", "Runtime (minutes, 0 off)"), 60, 0, 10080],
                 ["workers", t("每期 Worker 数", "Workers per task"), 2, 1, 16],
                 ["concurrent", t("领域自动任务上限", "Concurrent domain tasks"), 1, 1, 32],
               ] as const
@@ -492,8 +492,15 @@ export function ResearchAutomation({
             </p>
           )}
           <p className="text-xs">
-            {p.config.limits.minutes} min · {p.config.limits.calls} {t("次调用", "calls")} ·{" "}
-            {p.config.limits.tokens.toLocaleString()} tokens · {p.config.limits.workers} Workers ·{" "}
+            {p.config.limits.minutes > 0 ? `${p.config.limits.minutes} min` : t("不限时", "No time limit")} ·{" "}
+            {p.config.limits.calls > 0
+              ? `${p.config.limits.calls} ${t("次调用", "calls")}`
+              : t("调用不限", "Unlimited calls")}{" "}
+            ·{" "}
+            {p.config.limits.tokens > 0
+              ? `${p.config.limits.tokens.toLocaleString()} tokens`
+              : t("Token 不限", "Unlimited tokens")}{" "}
+            · {p.config.limits.workers} Workers ·{" "}
             {t("领域并发", "Domain concurrency")} {p.config.limits.concurrent} ·{" "}
             {p.config.limits.micros > 0
               ? p.config.limits.micros.toLocaleString() + t(" 微单位", " microunits")
@@ -599,8 +606,10 @@ export function ResearchAutomation({
                 <Link className="underline" href={`/tasks/?project=${project}&id=${f.exploration_id}`}>
                   #{f.exploration_id} · {label(f.task_status ?? "")}
                 </Link>{" "}
-                · V{f.source_version_id} · {f.calls}/{f.limits.calls} {t("次调用", "calls")} · {f.tokens}/
-                {f.limits.tokens} tokens {f.estimated > 0 ? t("（含预留）", "(incl. reserves)") : ""} ·{" "}
+                · V{f.source_version_id} ·{" "}
+                {f.limits.calls > 0 ? `${f.calls}/${f.limits.calls}` : f.calls} {t("次调用", "calls")} ·{" "}
+                {f.limits.tokens > 0 ? `${f.tokens}/${f.limits.tokens}` : f.tokens} tokens{" "}
+                {f.estimated > 0 ? t("（含预留）", "(incl. reserves)") : ""} ·{" "}
                 {f.cost_micros == null
                   ? t("费用未知", "Cost unavailable")
                   : f.cost_micros + t(" 微单位", " microunits")}

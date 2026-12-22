@@ -207,3 +207,47 @@ func TestM3ScheduledDispatch(t *testing.T) {
 	}
 	t.Fatal("scheduler did not start live engine")
 }
+
+func TestM3StreamMissingInputTokensFallback(t *testing.T) {
+	ctx, s, draft := m3RuntimeFixture(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	draft.Config.Limits.Calls = 0
+	draft.Config.Limits.Tokens = 0
+	draft.Config.Limits.Minutes = 0
+	plan, err := s.SaveResearchPlan(ctx, draft, time.Now())
+	must(err)
+	fire, err := s.DispatchResearch(ctx, draft.Project, plan.ID, plan.Revision, "missing-usage", time.Now())
+	must(err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","content":"hello world"}}]}
+
+data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":5}}
+
+data: [DONE]
+
+`)
+	}))
+	defer srv.Close()
+	_, err = s.SaveLLMProfile(ctx, &db.LLMProfile{Name: "no-input", Model: "glm-test", APIKey: "fixture", BaseURL: srv.URL, Streaming: true, Format: "openai", Priority: 1, IsDefault: true})
+	must(err)
+	engine := execution.Engine{Store: s, LLMLimiters: execution.NewLimiterCache()}
+	pool, _ := engine.ResolveLLMPool(ctx, db.AgentRole{})
+	budget := execution.WithResearchMeter(ctx, s, fire.Task, false, nil)
+	req := llm.CompletionRequest{MaxTokens: 32768, Messages: []llm.Message{llm.UserText("ping")}}
+	for _, err := range pool.Stream(budget, req) {
+		must(err)
+	}
+	dashboard, err := s.ResearchDashboard(ctx, draft.Project, 0)
+	must(err)
+	var counts struct{ Calls, Estimated, Tokens int }
+	must(json.Unmarshal(dashboard.Fires[0], &counts))
+	if counts.Calls != 1 || counts.Estimated != 0 || counts.Tokens <= 0 || counts.Tokens >= 32768 {
+		t.Fatalf("expected settled fallback usage releasing MaxTokens reserve, got %s", dashboard.Fires[0])
+	}
+}

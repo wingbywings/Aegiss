@@ -88,7 +88,8 @@ export function RoleModels() {
     if (!r) return null;
     const invalid = !!r.model && !models.includes(r.model);
     const title = titles[k];
-    const draftsOnly = k === "memory" || k === "research_planner";
+    const draftsOnly = k === "memory";
+    const hasThinkingToggle = k === "memory" || k === "research_planner";
     const lockLabel = t("固定使用此模型", "Use only this model");
     const thinkingLabel = t("关闭思考模式", "Disable thinking");
     return (
@@ -177,7 +178,7 @@ export function RoleModels() {
             </Button>
           )}
         </div>
-        {draftsOnly && (
+        {hasThinkingToggle && (
           <label className="flex min-h-8 items-center gap-2">
             <input
               type="checkbox"

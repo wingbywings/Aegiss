@@ -110,8 +110,8 @@ func TestP15PlanningHTTP(t *testing.T) {
 	if all, err := s.ListResearch(ctx, p.Project); err != nil || len(all) != 1 {
 		t.Fatal("draft wrote to series", err)
 	}
-	if db.SessionAgentKey("research_planner") != "" || db.ValidAgentTemplateKey("research_planner") {
-		t.Fatal("planning role received interactive tools")
+	if db.SessionAgentKey("research_planner") != "research_planner" || db.ValidAgentTemplateKey("research_planner") {
+		t.Fatal("research_planner should be a built-in session role and reserved template key")
 	}
 	proposal.Draft.Title = "Edited title"
 	body, _ := json.Marshal(map[string]any{"brief": proposal.Draft, "auto_start": false})

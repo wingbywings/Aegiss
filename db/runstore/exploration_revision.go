@@ -288,7 +288,19 @@ func (es *ExplorationStore) RevisionHistory(ctx context.Context, before int64) (
 }
 
 func (es *ExplorationStore) DeliveryList(ctx context.Context) ([]json.RawMessage, error) {
-	rows, err := es.store.pool.QueryContext(ctx, `SELECT jsonb_build_object('revision',revision,'goal_id',goal_id,'fact_id',fact_id,'name',name,'sha256',digest) FROM public.exploration_deliveries WHERE exploration_id=$1 ORDER BY revision DESC,goal_id,fact_id`, es.expID)
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT jsonb_build_object(
+		'revision', d.revision,
+		'goal_id', d.goal_id,
+		'goal_summary', COALESCE(g.payload->>'summary', ''),
+		'fact_id', d.fact_id,
+		'name', d.name,
+		'sha256', d.digest,
+		'size_bytes', octet_length(d.content),
+		'created_at', d.created_at
+	) FROM public.exploration_deliveries d
+	LEFT JOIN public.exploration_nodes g ON g.id = d.goal_id
+	WHERE d.exploration_id=$1
+	ORDER BY d.revision DESC, d.created_at DESC, d.goal_id ASC, d.fact_id DESC`, es.expID)
 	if err != nil {
 		return nil, err
 	}

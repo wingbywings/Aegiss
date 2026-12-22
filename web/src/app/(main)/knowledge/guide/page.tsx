@@ -2,22 +2,13 @@
 
 import Link from "next/link";
 
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  BookmarkCheck,
-  ClipboardCheck,
-  FolderOpen,
-  History,
-  MessageCircle,
-} from "lucide-react";
+import { ArrowDown, ArrowRight, BookmarkCheck, ClipboardCheck, FolderOpen, History, MessageCircle } from "lucide-react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
+import { BackButton } from "@/components/console/detail-layout";
 import { categories } from "@/components/console/memory-agent";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { consoleCopy } from "@/lib/console-i18n";
 import { recallReasons } from "@/lib/knowledge-copy";
 import { useLocale } from "@/lib/locale";
 
@@ -181,10 +172,7 @@ export default function MemoryGuidePage() {
     <article className="mx-auto max-w-4xl space-y-7 pb-8 text-sm">
       <header className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
-          <Link href={back} className="inline-flex items-center gap-2 hover:text-foreground">
-            <ArrowLeft className="size-4" />
-            {consoleCopy[locale].navKnowledge}
-          </Link>
+          <BackButton href={back}>{t("返回记忆列表", "Back to memories")}</BackButton>
           {domain && (
             <span className="wrap-anywhere inline-flex min-w-0 items-center gap-2">
               <FolderOpen className="size-4 shrink-0" />

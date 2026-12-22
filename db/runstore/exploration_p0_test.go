@@ -401,3 +401,47 @@ func TestP0RevisionSettlementRace(t *testing.T) {
 		t.Fatal(cur)
 	}
 }
+
+func TestP0DeliveryListMetadata(t *testing.T) {
+	ctx, s, e := p0Task(t)
+	g := s.ExplorationGraph(e.ID)
+	goal1, n1 := p0Claim(t, ctx, g)
+	attempt1 := WithExecution(ctx, n1.Revision, n1.AttemptID)
+	f1, err := g.RecordWorkerFact(attempt1, n1.ID, n1.Owner, map[string]any{"evidence": "r1"})
+	requireP0(t, err)
+	requireP0(t, g.SetIntentState(attempt1, n1.ID, []string{"running"}, "done", "ok"))
+	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content,created_at) VALUES ($1,1,$2,$3,'report-v1.md',$4,$5,now() - interval '1 hour')`, e.ID, goal1, f1, toolreceipt.Hash([]byte("v1")), []byte("v1"))
+	requireP0(t, err)
+
+	goal2, err := g.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "Deliver final report"}, 0, StateGoalOpen, "test")
+	requireP0(t, err)
+	f2, err := g.RecordWorkerFact(attempt1, n1.ID, n1.Owner, map[string]any{"evidence": "r2"})
+	requireP0(t, err)
+	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content,created_at) VALUES ($1,2,$2,$3,'report-v2.md',$4,$5,now())`, e.ID, goal2, f2, toolreceipt.Hash([]byte("final")), []byte("final"))
+	requireP0(t, err)
+
+	items, err := g.DeliveryList(ctx)
+	requireP0(t, err)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 deliveries, got %d", len(items))
+	}
+	var first, second struct {
+		Revision    int64  `json:"revision"`
+		GoalID      int64  `json:"goal_id"`
+		GoalSummary string `json:"goal_summary"`
+		Name        string `json:"name"`
+		SizeBytes   int64  `json:"size_bytes"`
+		CreatedAt   string `json:"created_at"`
+	}
+	requireP0(t, json.Unmarshal(items[0], &first))
+	requireP0(t, json.Unmarshal(items[1], &second))
+	if first.Revision != 2 || second.Revision != 1 {
+		t.Fatalf("expected revision DESC order, got %d then %d", first.Revision, second.Revision)
+	}
+	if first.GoalSummary != "Deliver final report" || first.SizeBytes != 5 || first.CreatedAt == "" {
+		t.Fatalf("unexpected first delivery metadata: %+v", first)
+	}
+	if second.Name != "report-v1.md" || second.SizeBytes != 2 || second.CreatedAt == "" {
+		t.Fatalf("unexpected second delivery metadata: %+v", second)
+	}
+}

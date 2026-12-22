@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
-import { controlExploration, type Exploration, type ExplorationNode } from "@/lib/runtime-api";
+import { controlExploration, type Exploration, type ExplorationNode, RuntimeAPIError } from "@/lib/runtime-api";
 import { statusBadgeClass, statusTextColors } from "@/lib/task-status";
 
 const labels: Record<string, string> = {
@@ -89,6 +89,34 @@ export function field(n: ExplorationNode, k = "summary") {
   const v = (n.payload as Record<string, unknown> | null)?.[k];
   return typeof v === "string" ? v : "";
 }
+function formatTaskControlError(err: unknown, locale: "zh" | "en"): string {
+  if (err instanceof RuntimeAPIError) {
+    switch (err.code) {
+      case "research_period_terminal":
+        return locale === "zh"
+          ? "周期研究任务结束后不可原地重启，请前往「连续研究 → 周期研究计划」点击「立即执行一次」以独立预算重新触发。"
+          : "Ended recurring research periods cannot be restarted in place. Trigger a new run from Continuous Research → Recurring plan.";
+      case "research_period_expired":
+        return locale === "zh"
+          ? "该周期研究任务已超过截止时间，无法继续恢复，请在周期研究计划中重新触发新一期。"
+          : "This recurring research period has passed its deadline and cannot be resumed. Trigger a new run from the recurring plan.";
+      case "research_period_source_unavailable":
+        return locale === "zh"
+          ? "该周期研究任务依赖的基线版本不可用或已撤回，无法恢复。"
+          : "The baseline version for this research period is unavailable or withdrawn.";
+      case "research_period_worker_limit":
+        return locale === "zh"
+          ? "Worker 数量超过该周期研究计划允许的上限。"
+          : "Worker count exceeds the limit configured in the recurring research plan.";
+      case "revision_changed":
+        return locale === "zh" ? "任务状态已变更，请刷新页面后重试。" : "Task state has changed. Refresh the page and try again.";
+      default:
+        return err.message;
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function TaskControls({
   task,
   reload,
@@ -122,7 +150,7 @@ export function TaskControls({
       await controlExploration(task.id, action);
       await reload();
     } catch (e) {
-      setError(String(e));
+      setError(formatTaskControlError(e, locale));
     } finally {
       setBusy(false);
     }

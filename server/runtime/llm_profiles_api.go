@@ -124,7 +124,7 @@ func (a *aegissAPI) listLLMProfiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	chatRoles := map[string]any{}
-	for _, key := range []string{"auto", "assistant"} {
+	for _, key := range []string{"auto", "assistant", "research_planner"} {
 		role, err := a.store.GlobalRole(r.Context(), key)
 		if err != nil {
 			aegissStoreError(w, err)
