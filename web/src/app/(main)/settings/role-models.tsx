@@ -16,6 +16,7 @@ type Role = {
   version: number;
   model: string;
   model_locked: boolean;
+  thinking_disabled: boolean;
 };
 type Data = { items: Role[] };
 
@@ -48,7 +49,12 @@ export function RoleModels() {
   function modify(row: Role) {
     const next = { ...edits };
     const old = original[row.key];
-    if (row.model === old.model && row.model_locked === old.model_locked) delete next[row.key];
+    if (
+      row.model === old.model &&
+      row.model_locked === old.model_locked &&
+      (row.thinking_disabled !== false) === (old.thinking_disabled !== false)
+    )
+      delete next[row.key];
     else next[row.key] = row;
     set(next);
     notice(false);
@@ -82,7 +88,9 @@ export function RoleModels() {
     if (!r) return null;
     const invalid = !!r.model && !models.includes(r.model);
     const title = titles[k];
+    const draftsOnly = k === "memory" || k === "research_planner";
     const lockLabel = t("固定使用此模型", "Use only this model");
+    const thinkingLabel = t("关闭思考模式", "Disable thinking");
     return (
       <div key={k} className="space-y-2 border-b py-3 last:border-0">
         <div className="grid grid-cols-[1fr_auto] items-center gap-2 xl:grid-cols-[minmax(8rem,12rem)_minmax(8rem,1fr)_auto_auto_4rem] xl:gap-3">
@@ -124,7 +132,7 @@ export function RoleModels() {
             {lockLabel}
           </label>
           <div className="col-span-2 flex flex-wrap items-center gap-2 xl:col-span-1">
-            {k === "memory" ? (
+            {draftsOnly ? (
               <span className="text-center text-muted-foreground text-xs">{t("无会话工具", "No session tools")}</span>
             ) : (
               <Button
@@ -140,7 +148,7 @@ export function RoleModels() {
               size="sm"
               variant="outline"
               aria-label={title + t(" MCP 服务", " MCP services")}
-              disabled={k === "memory"}
+              disabled={draftsOnly}
               onClick={() => showMCP(k)}
             >
               {t("MCP 服务", "MCP services")}
@@ -149,7 +157,7 @@ export function RoleModels() {
               size="sm"
               variant="outline"
               aria-label={title + t(" 技能", " Skills")}
-              disabled={k === "memory"}
+              disabled={draftsOnly}
               onClick={() => showSkills(k)}
             >
               {t("技能", "Skills")}
@@ -169,6 +177,18 @@ export function RoleModels() {
             </Button>
           )}
         </div>
+        {draftsOnly && (
+          <label className="flex min-h-8 items-center gap-2">
+            <input
+              type="checkbox"
+              className="size-4 accent-primary"
+              aria-label={`${title} ${thinkingLabel}`}
+              checked={r.thinking_disabled !== false}
+              onChange={(e) => modify({ ...r, thinking_disabled: e.target.checked })}
+            />
+            {thinkingLabel}
+          </label>
+        )}
         {invalid && (
           <p className="text-destructive text-xs">{t("绑定失效，请重新选择", "Model unavailable. Select another.")}</p>
         )}

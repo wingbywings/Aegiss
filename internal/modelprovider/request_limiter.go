@@ -117,6 +117,13 @@ func (l *RequestLimiter) Wait(ctx context.Context) error {
 	}
 }
 
+type attemptHookKey struct{}
+
+// WithAttemptHook lets a metered caller account for SDK-internal HTTP retries.
+func WithAttemptHook(ctx context.Context, hook func() error) context.Context {
+	return context.WithValue(ctx, attemptHookKey{}, hook)
+}
+
 type rateLimitedTransport struct {
 	base    http.RoundTripper
 	limiter *RequestLimiter
@@ -125,6 +132,11 @@ type rateLimitedTransport struct {
 func (t rateLimitedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.limiter.Wait(req.Context()); err != nil {
 		return nil, err
+	}
+	if hook, ok := req.Context().Value(attemptHookKey{}).(func() error); ok {
+		if err := hook(); err != nil {
+			return nil, err
+		}
 	}
 	return t.base.RoundTrip(req)
 }

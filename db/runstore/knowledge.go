@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -67,6 +68,11 @@ func (s *AegissStore) SaveKnowledgeSettings(ctx context.Context, p int64, k Know
 	if err != nil {
 		return k, err
 	}
+	if !k.Recall || !k.Extract {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.knowledge_extractions SET state='cancelled',lease=lease+1 WHERE project_id=$1 AND state IN ('queued','running') AND (automatic OR NOT $2)`, p, k.Recall); err != nil {
+			return k, err
+		}
+	}
 	if !k.Recall || !prev.Recall {
 		if err := resetAuditSchedule(ctx, tx, p, k.Recall); err != nil {
 			return k, err
@@ -76,22 +82,24 @@ func (s *AegissStore) SaveKnowledgeSettings(ctx context.Context, p int64, k Know
 }
 
 type KnowledgeForm struct {
-	Scope         KnowledgeScope `json:"scope"`
-	StartsAt      *time.Time     `json:"starts_at"`
-	Aliases       []string       `json:"aliases"`
-	ObjectAliases []string       `json:"object_aliases"`
-	Kind          string         `json:"kind"`
-	Subject       string         `json:"subject"`
-	Predicate     string         `json:"predicate"`
-	ObjectKind    string         `json:"object_kind"`
-	Object        string         `json:"object"`
-	Category      string         `json:"category"`
-	Body          string         `json:"body"`
-	Evidence      string         `json:"evidence"`
-	Applies       string         `json:"applies"`
-	ExpiresAt     *time.Time     `json:"expires_at"`
-	SourceTask    int64          `json:"source_task"`
-	Artifact      int64          `json:"artifact_id"`
+	Scope               KnowledgeScope `json:"scope"`
+	StartsAt            *time.Time     `json:"starts_at"`
+	Aliases             []string       `json:"aliases"`
+	ObjectAliases       []string       `json:"object_aliases"`
+	DistinctNames       []string       `json:"distinct_names"`
+	ObjectDistinctNames []string       `json:"object_distinct_names"`
+	Kind                string         `json:"kind"`
+	Subject             string         `json:"subject"`
+	Predicate           string         `json:"predicate"`
+	ObjectKind          string         `json:"object_kind"`
+	Object              string         `json:"object"`
+	Category            string         `json:"category"`
+	Body                string         `json:"body"`
+	Evidence            string         `json:"evidence"`
+	Applies             string         `json:"applies"`
+	ExpiresAt           *time.Time     `json:"expires_at"`
+	SourceTask          int64          `json:"source_task"`
+	Artifact            int64          `json:"artifact_id"`
 }
 
 // KnowledgeCandidate contains only the extracted data needed to draft a review.
@@ -103,7 +111,7 @@ type KnowledgeCandidate struct {
 
 func (s *AegissStore) PendingKnowledge(ctx context.Context, project, version int64) (c KnowledgeCandidate, err error) {
 	err = s.pool.QueryRowContext(ctx, `SELECT category,body,evidence FROM public.knowledge_versions
- WHERE project_id=$1 AND id=$2 AND state='pending'`, project, version).Scan(&c.Category, &c.Body, &c.Evidence)
+ WHERE project_id=$1 AND id=$2 AND state='pending' AND public.knowledge_sources_valid(project_id,source_task,extraction_sources)`, project, version).Scan(&c.Category, &c.Body, &c.Evidence)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrAegissStale
 	}
@@ -139,6 +147,22 @@ func normalizeKnowledgeTerms(names []string, entity string, clean func(string) s
 	return out, nil
 }
 
+func normalizeDistinctNames(names []string, entity string, aliases []string, clean func(string) string) ([]string, error) {
+	if entity == "" && len(names) > 0 {
+		return nil, ErrKnowledge
+	}
+	result, err := normalizeKnowledgeTerms(names, "", clean)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range result {
+		if strings.EqualFold(name, entity) || slices.ContainsFunc(aliases, func(alias string) bool { return strings.EqualFold(alias, name) }) {
+			return nil, ErrKnowledge
+		}
+	}
+	return result, nil
+}
+
 func (f *KnowledgeForm) Normalize(clean func(string) string) error {
 	if err := f.Scope.Normalize(clean); err != nil {
 		return err
@@ -163,6 +187,12 @@ func (f *KnowledgeForm) Normalize(clean func(string) string) error {
 		return err
 	}
 	if f.ObjectAliases, err = normalizeAliases(f.ObjectAliases, f.Object, clean); err != nil {
+		return err
+	}
+	if f.DistinctNames, err = normalizeDistinctNames(f.DistinctNames, f.Subject, f.Aliases, clean); err != nil {
+		return err
+	}
+	if f.ObjectDistinctNames, err = normalizeDistinctNames(f.ObjectDistinctNames, f.Object, f.ObjectAliases, clean); err != nil {
 		return err
 	}
 	if f.Category == "" {
@@ -222,16 +252,38 @@ func (s *AegissStore) VerifyKnowledge(ctx context.Context, p, prior int64, f Kno
 	if err != nil {
 		return 0, err
 	}
+	var sources []byte
+	var correction sql.NullInt64
 	version := 1
 	if prior > 0 {
 		err = tx.QueryRowContext(ctx, `UPDATE public.knowledge_versions SET state='superseded',decided_at=now(),features=NULL
- WHERE project_id=$1 AND id=$2 AND state IN ('pending','verified')
- RETURNING version+1,coalesce(source_task,0),coalesce(source_node,0),coalesce(artifact_id,0)`, p, prior).Scan(&version, &f.SourceTask, &node, &f.Artifact)
+ WHERE project_id=$1 AND id=$2 AND state IN ('pending','verified') AND public.knowledge_sources_valid(project_id,source_task,extraction_sources)
+ RETURNING version+1,coalesce(source_task,0),coalesce(source_node,0),coalesce(artifact_id,0),extraction_sources,correction_of`, p, prior).Scan(&version, &f.SourceTask, &node, &f.Artifact, &sources, &correction)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrAegissStale
 		}
 		if err != nil {
 			return 0, err
+		}
+	}
+	if correction.Valid {
+		// A later grounded review can corroborate the same pending correction
+		// with another fact in the source task (including another revision).
+		// Keep these sources on the approved successor as well as in feedback.
+		sources, err = correctionSources(ctx, tx, p, prior, f.SourceTask, sources)
+		if err != nil {
+			return 0, err
+		}
+		res, e := tx.ExecContext(ctx, `UPDATE public.knowledge_versions SET state='superseded',decided_at=now(),features=NULL WHERE project_id=$1 AND id=$2 AND state='verified'`, p, correction.Int64)
+		if e != nil {
+			return 0, e
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return 0, e
+		}
+		if n != 1 {
+			return 0, ErrAegissStale
 		}
 	}
 	var valid bool
@@ -254,9 +306,9 @@ func (s *AegissStore) VerifyKnowledge(ctx context.Context, p, prior int64, f Kno
 		return 0, err
 	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO public.knowledge_versions
- (project_id,prior,version,subject_id,object_id,predicate,category,body,applies,evidence,expires_at,source_task,source_node,artifact_id,state,features,decided_at,aliases,object_aliases,scope,starts_at)
- VALUES($1,NULLIF($2::bigint,0),$3,$4,NULLIF($5::bigint,0),$6,$7,$8,$9,$10,$11,NULLIF($12::bigint,0),NULLIF($13::bigint,0),NULLIF($14::bigint,0),'verified',$15,now(),$16,$17,$18::jsonb,$19) RETURNING id`,
-		p, prior, version, subject, object, f.Predicate, f.Category, f.Body, f.Applies, f.Evidence, f.ExpiresAt, f.SourceTask, node, f.Artifact, knowledgeVector(f.Subject+" "+f.Predicate+" "+f.Object+" "+f.Body), f.Aliases, f.ObjectAliases, string(scope), f.StartsAt).Scan(&id)
+ (project_id,prior,version,subject_id,object_id,predicate,category,body,applies,evidence,expires_at,source_task,source_node,artifact_id,state,features,decided_at,aliases,object_aliases,scope,starts_at,extraction_sources,distinct_names,object_distinct_names)
+ VALUES($1,NULLIF($2::bigint,0),$3,$4,NULLIF($5::bigint,0),$6,$7,$8,$9,$10,$11,NULLIF($12::bigint,0),NULLIF($13::bigint,0),NULLIF($14::bigint,0),'verified',$15,now(),$16,$17,$18::jsonb,$19,$20,$21,$22) RETURNING id`,
+		p, prior, version, subject, object, f.Predicate, f.Category, f.Body, f.Applies, f.Evidence, f.ExpiresAt, f.SourceTask, node, f.Artifact, knowledgeVector(f.Subject+" "+f.Predicate+" "+f.Object+" "+f.Body), f.Aliases, f.ObjectAliases, string(scope), f.StartsAt, sources, f.DistinctNames, f.ObjectDistinctNames).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -284,43 +336,32 @@ func (s *AegissStore) CloseKnowledge(ctx context.Context, p, id int64, reject bo
 	return err
 }
 
-// Select only observed facts with evidence. Do not mine messages, prompts,
-// constraints, or raw output. Replays never reopen a rejected candidate.
-func extractKnowledge(ctx context.Context, tx *sql.Tx, p, task int64, automatic bool) (int64, error) {
-	res, err := tx.ExecContext(ctx, `INSERT INTO public.knowledge_versions(project_id,source_task,source_node,category,body,evidence,state)
- SELECT e.project_id,e.id,n.id,CASE WHEN e.status='achieved' THEN 'fact' ELSE 'warning' END,
- left(n.payload->>'summary',1600),left(n.payload->>'evidence',800),'pending'
- FROM public.explorations e JOIN public.exploration_nodes n ON n.exploration_id=e.id
- WHERE e.id=$2 AND ($1::bigint=0 OR e.project_id=$1) AND e.status IN ('achieved','failed','cancelled')
- AND (NOT $3 OR EXISTS(SELECT 1 FROM public.knowledge_settings WHERE project_id=e.project_id AND recall AND extract FOR SHARE))
- AND n.kind='fact' AND n.state='confirmed' AND coalesce(n.payload->>'confidence','observed') IN ('observed','')
- AND btrim(n.payload->>'summary')<>'' AND btrim(n.payload->>'evidence')<>''
- AND NOT EXISTS(SELECT 1 FROM public.knowledge_versions v WHERE v.source_node=n.id AND v.prior IS NULL)
- ORDER BY n.id LIMIT 50 ON CONFLICT DO NOTHING`, p, task, automatic)
-	if err != nil {
-		return 0, err
+// MergeKnowledgeCandidate archives a redundant pending proposal and retains
+// its own evidence and the version chosen by the reviewer. A correction must
+// be reviewed through VerifyKnowledge so that its supersession is atomic.
+func (s *AegissStore) MergeKnowledgeCandidate(ctx context.Context, project, candidate, target int64) error {
+	if project <= 0 || candidate <= 0 || target <= 0 || candidate == target {
+		return ErrKnowledge
 	}
-	return res.RowsAffected()
-}
-
-func (s *AegissStore) ExtractKnowledge(ctx context.Context, p, task int64) (int64, error) {
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer tx.Rollback()
-	var status string
-	if err = tx.QueryRowContext(ctx, `SELECT status FROM public.explorations WHERE project_id=$1 AND id=$2`, p, task).Scan(&status); err != nil {
-		return 0, err
+	var locked int64
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.projects WHERE id=$1 FOR UPDATE`, project).Scan(&locked); err != nil {
+		return err
 	}
-	if status == "open" || status == "paused" {
-		return 0, ErrKnowledge
+	err = tx.QueryRowContext(ctx, `UPDATE public.knowledge_versions SET state='superseded',merged_into=$3,decided_at=now(),features=NULL
+ WHERE project_id=$1 AND id=$2 AND state='pending' AND correction_of IS NULL
+ AND EXISTS(SELECT FROM public.knowledge_live WHERE project_id=$1 AND id=$3 AND status='active') RETURNING id`, project, candidate, target).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAegissStale
 	}
-	n, err := extractKnowledge(ctx, tx, p, task, false)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return n, tx.Commit()
+	return tx.Commit()
 }
 
 // Local character unigram/bigram feature hashing. Cosine similarity is a
@@ -387,6 +428,8 @@ type KnowledgeQuery struct {
 type KnowledgeReader struct {
 	Task, Conversation int64
 	Role, Context      string
+	Focus              string
+	FocusDetail        string
 	Auto               bool
 }
 
@@ -397,16 +440,20 @@ func (s *AegissStore) Knowledge(ctx context.Context, p int64, q KnowledgeQuery, 
 		return nil, ErrKnowledge
 	}
 	var err error
-	var task, conv int64
-	var scope, role, channel string
+	var task, conv, rev, attempt int64
+	var scope, role, channel, focus, focusDetail string
 	limit := 40
 	if reader != nil {
 		task, conv, role, scope = reader.Task, reader.Conversation, reader.Role, reader.Context
 		if task > 0 && conv == 0 {
 			var goal string
-			if err = s.pool.QueryRowContext(ctx, `SELECT goal FROM public.explorations WHERE project_id=$1 AND id=$2`, p, task).Scan(&goal); err != nil {
+			if err = s.pool.QueryRowContext(ctx, `SELECT goal,revision FROM public.explorations WHERE project_id=$1 AND id=$2`, p, task).Scan(&goal, &rev); err != nil {
 				return nil, err
 			}
+			if r := ExecutionRevision(ctx); r > 0 && r != rev {
+				return nil, ErrAegissStale
+			}
+			attempt = ExecutionAttempt(ctx)
 			scope = goal + " " + scope
 		} else if conv > 0 && task == 0 {
 			if err = s.pool.QueryRowContext(ctx, `SELECT id FROM public.conversations WHERE project_id=$1 AND id=$2 AND agent_key=$3`, p, conv, role).Scan(&conv); err != nil {
@@ -414,6 +461,14 @@ func (s *AegissStore) Knowledge(ctx context.Context, p int64, q KnowledgeQuery, 
 			}
 		} else {
 			return nil, ErrKnowledge
+		}
+		if strings.HasPrefix(role, "worker") {
+			title := strings.Join(strings.Fields(reader.Focus), " ")
+			detail := strings.Join(strings.Fields(reader.FocusDetail), " ")
+			scope += " " + title + " " + detail
+			if reader.Auto {
+				focus, focusDetail = title, detail
+			}
 		}
 		scope = strings.Join(strings.Fields(scope), " ")
 		q.Status = "active"
@@ -435,13 +490,19 @@ func (s *AegissStore) Knowledge(ctx context.Context, p int64, q KnowledgeQuery, 
 	var ids []int64
 	var scores []float64
 	if q.Status == "active" && (q.Mode == "" || q.Mode == "hybrid") {
-		ids, scores = s.knowledgeSemantic(ctx, p, q.Index, q.Query)
+		query := q.Query
+		if focus != "" {
+			query = focus
+		} else if focusDetail != "" {
+			query = focusDetail
+		}
+		ids, scores = s.knowledgeSemantic(ctx, p, q.Index, query)
 	}
 	// Receipts and results share one statement snapshot. Include no raw goal,
 	// private task notes, or query in the usage log.
 	var out json.RawMessage
 	err = s.pool.QueryRowContext(ctx, knowledgeRecallSQL,
-		p, q.Query, q.Status, q.Before, q.Entity, q.Task, q.ID, channel, scope, knowledgeVector(q.Query), q.Mode, limit, task, conv, role, ids, scores, knowledgeTerms(q.Query), knowledgeSignals(scope)).Scan(&out)
+		p, q.Query, q.Status, q.Before, q.Entity, q.Task, q.ID, channel, scope, knowledgeVector(q.Query), q.Mode, limit, task, conv, role, ids, scores, knowledgeTerms(q.Query), knowledgeSignals(scope), focus, knowledgeSignals(focus), knowledgeVector(focus), focusDetail, knowledgeSignals(focusDetail), knowledgeVector(focusDetail), rev, attempt).Scan(&out)
 	return out, err
 }
 
@@ -450,16 +511,17 @@ func (s *AegissStore) Knowledge(ctx context.Context, p int64, q KnowledgeQuery, 
 const knowledgeRecallSQL = `WITH eligible AS MATERIALIZED (
  SELECT k.id,k.version,k.prior,k.subject_id,k.kind,k.subject,k.predicate,k.object_id,k.object_kind,k.object,
  k.category,k.applies,k.expires_at,k.body,k.evidence,k.state,k.status,k.source_task,k.source_node,k.artifact_id,
- k.created_at,k.decided_at,v.aliases,v.object_aliases,k.starts_at,k.scope,k.relation_key,
+ k.created_at,k.decided_at,CASE WHEN $8='' THEN v.extraction_sources END AS sources,CASE WHEN $8='' THEN v.merged_into END AS merged_into,v.aliases,v.object_aliases,v.distinct_names,v.object_distinct_names,k.starts_at,k.scope,k.relation_key,
  CASE WHEN $8<>'' THEN ARRAY(SELECT DISTINCT t FROM jsonb_array_elements_text(
  coalesce(k.scope->'task_types','[]')||coalesce(k.scope->'scenarios','[]')||coalesce(k.scope->'operations','[]')) t
  WHERE public.knowledge_mentions($19,t) ORDER BY t) END AS hints,
  CASE WHEN $8<>'' THEN CASE
  WHEN $15='planner' THEN k.category IN ('convention','decision','lesson','warning')
- WHEN $15 LIKE 'worker%' THEN k.category IN ('fact','lesson','warning')
+ WHEN $15 LIKE 'worker%' THEN k.category IN ('fact','convention','lesson','warning')
  WHEN $15='main' THEN k.category IN ('convention','preference','decision')
  ELSE k.category IN ('preference','fact') END ELSE false END AS role_match,
  CASE WHEN $8<>'' THEN public.knowledge_mentions($2,k.predicate) ELSE false END AS predicate_match,
+ k.features,
  CASE WHEN $2='' OR $3<>'active' OR $11 IN ('graph','summary','text') THEN 0 ELSE
  (SELECT sum(x*y) FROM unnest(k.features,$10::real[]) v(x,y)) END AS cosine,
  ($2<>'' AND (strpos(lower(concat_ws(' ',k.subject,k.predicate,k.object,k.body)),lower($2))>0 OR
@@ -469,6 +531,8 @@ const knowledgeRecallSQL = `WITH eligible AS MATERIALIZED (
  AND ($5::bigint=0 OR k.subject_id=$5 OR k.object_id=$5)
  AND ($6::bigint=0 OR k.source_task=$6 OR EXISTS(SELECT 1 FROM public.knowledge_uses u WHERE u.project_id=$1 AND u.version_id=k.id AND u.exploration_id=$6))
  AND ($7::bigint=0 OR k.id=$7)
+ AND ($13::bigint=0 OR EXISTS(SELECT FROM public.explorations x WHERE x.project_id=$1 AND x.id=$13 AND x.revision=$26
+ AND ($27::bigint=0 OR EXISTS(SELECT FROM public.exploration_attempts a WHERE a.exploration_id=x.id AND a.revision=x.revision AND a.id=$27 AND a.state='running'))))
  AND ($8='' OR (coalesce((SELECT recall FROM public.knowledge_settings WHERE project_id=$1),true)
  AND public.knowledge_in_scope($9,k.applies,k.scope)
  AND NOT EXISTS (
@@ -477,30 +541,95 @@ const knowledgeRecallSQL = `WITH eligible AS MATERIALIZED (
     AND public.knowledge_in_scope($9,x.applies,x.scope)
     AND (x.body,x.object_id) IS DISTINCT FROM (k.body,k.object_id)
  )))
- ), names AS (
- SELECT subject_id AS entity,unnest(aliases) AS label FROM eligible WHERE $2<>''
- UNION ALL
- SELECT object_id,unnest(object_aliases) FROM eligible WHERE $2<>''
- ), unambiguous AS (
- SELECT lower(label) AS label FROM names
- WHERE $8<>'' AND public.knowledge_mentions($2,label)
- GROUP BY lower(label) HAVING count(DISTINCT entity)=1
- ), matched AS MATERIALIZED (
- SELECT DISTINCT ON (entity) entity,label FROM names
- WHERE $3='active' AND public.knowledge_mentions($2,label)
- AND ($8='' OR lower(label) IN (SELECT label FROM unambiguous))
- ORDER BY entity,length(label) DESC,label
+ ), names AS MATERIALIZED (
+ SELECT entity,coalesce(min(label) FILTER(WHERE canonical),min(label)) AS label,bool_or(canonical) AS canonical
+ FROM (
+ SELECT subject_id AS entity,subject AS label,true AS canonical FROM eligible
+ UNION ALL SELECT object_id,object,true FROM eligible
+ UNION ALL SELECT subject_id,unnest(aliases),false FROM eligible
+ UNION ALL SELECT object_id,unnest(object_aliases),false FROM eligible
+ ) n WHERE entity IS NOT NULL AND label<>'' AND $2<>'' GROUP BY entity,lower(label)
+ ), distinct_labels AS MATERIALIZED (
+ SELECT DISTINCT entity,lower(label) AS label FROM (
+ SELECT subject_id AS entity,unnest(distinct_names) AS label FROM eligible
+ UNION ALL SELECT object_id,unnest(object_distinct_names) FROM eligible
+ ) n WHERE entity IS NOT NULL AND label<>'' AND $8<>'' AND $2<>'' AND public.knowledge_mentions($2,label)
+ ), mentioned_names AS MATERIALIZED (
+ SELECT * FROM names WHERE $8<>'' AND public.knowledge_mentions($2,label)
+ ), ambiguous AS (
+ SELECT lower(label) AS label FROM mentioned_names GROUP BY lower(label) HAVING count(DISTINCT entity)>1
+ ), name_context AS MATERIALIZED (
+ SELECT n.*,
+ ARRAY(SELECT d.label FROM distinct_labels d WHERE d.entity=n.entity) ||
+ ARRAY(SELECT DISTINCT other.label FROM mentioned_names other
+ WHERE other.entity<>n.entity AND length(other.label)>length(n.label)
+ AND public.knowledge_mentions(other.label,n.label)
+ AND NOT EXISTS(SELECT 1 FROM names own WHERE own.entity=n.entity AND lower(own.label)=lower(other.label))) AS masks,
+ EXISTS(SELECT 1 FROM ambiguous a WHERE a.label=lower(n.label)) AS ambiguous
+ FROM names n WHERE $8<>'' AND n.entity IN (
+ SELECT entity FROM mentioned_names UNION SELECT entity FROM distinct_labels)
+ ), mention_signals AS MATERIALIZED (
+ SELECT n.entity,n.label,n.canonical,
+ public.knowledge_mentions(public.knowledge_remove_names($2,n.masks),n.label) AND NOT n.ambiguous AS full_match,
+ $20<>'' AND public.knowledge_mentions(public.knowledge_remove_names($20,n.masks),n.label) AND NOT n.ambiguous AS title_match,
+ $23<>'' AND public.knowledge_mentions(public.knowledge_remove_names($23,n.masks),n.label) AND NOT n.ambiguous AS detail_match,
+ (n.ambiguous AND public.knowledge_mentions($2,n.label)) OR EXISTS(
+ SELECT 1 FROM unnest(n.masks) m WHERE public.knowledge_mentions($2,m)) AS full_block,
+ $20<>'' AND ((n.ambiguous AND public.knowledge_mentions($20,n.label)) OR EXISTS(
+ SELECT 1 FROM unnest(n.masks) m WHERE public.knowledge_mentions($20,m))) AS title_block,
+ $23<>'' AND ((n.ambiguous AND public.knowledge_mentions($23,n.label)) OR EXISTS(
+ SELECT 1 FROM unnest(n.masks) m WHERE public.knowledge_mentions($23,m))) AS detail_block
+ FROM name_context n
+ ), matched_title_operations AS MATERIALIZED (
+ SELECT e.id,e.subject_id,length(t) AS specificity FROM eligible e
+ CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(e.scope->'operations','[]')) t
+ WHERE $20<>'' AND length(t)>=3 AND public.knowledge_mentions($21,t)
+ ), title_operations AS (
+ SELECT count(DISTINCT subject_id) AS subjects,max(specificity) AS specificity FROM matched_title_operations
+ WHERE specificity=(SELECT max(specificity) FROM matched_title_operations)
+ ), focus_choice AS (
+ SELECT coalesce(bool_or(title_match OR title_block),false) OR $23='' OR
+ ((SELECT subjects FROM title_operations)=1 AND count(DISTINCT entity) FILTER(WHERE detail_match)<>1) AS use_title
+ FROM mention_signals
+ ), effective_mentions AS MATERIALIZED (
+ SELECT m.*,CASE WHEN c.use_title THEN title_match ELSE detail_match END AS focus_match,
+ CASE WHEN c.use_title THEN title_block ELSE detail_block END AS focus_block
+ FROM mention_signals m CROSS JOIN focus_choice c
+ ), focused_context AS (
+ SELECT coalesce(bool_or(focus_match OR focus_block),false) AS has_identity FROM effective_mentions
+ ), entity_matches AS MATERIALIZED (
+ SELECT entity,
+ (array_agg(label ORDER BY length(label) DESC,label) FILTER(WHERE full_match AND canonical))[1] AS direct,
+ (array_agg(label ORDER BY length(label) DESC,label) FILTER(WHERE full_match AND NOT canonical))[1] AS alias,
+ bool_or(focus_match) AS focus_match,
+ (bool_or(full_block) AND NOT bool_or(full_match)) OR
+ (bool_or(focus_block) AND NOT bool_or(focus_match)) AS blocked
+ FROM effective_mentions GROUP BY entity
  ), signals AS MATERIALIZED (
  SELECT e.*,s.similarity,
- CASE WHEN public.knowledge_mentions($2,subject) THEN subject
+ fc.use_title AND (SELECT subjects FROM title_operations)=1 AND EXISTS(
+ SELECT 1 FROM matched_title_operations m WHERE m.id=e.id AND m.specificity=(SELECT specificity FROM title_operations)) AS title_operation,
+ CASE WHEN $20<>'' OR $23<>'' THEN public.knowledge_mentions(CASE WHEN fc.use_title THEN $20 ELSE $23 END,e.predicate) ELSE false END AS focus_predicate,
+ CASE WHEN $20<>'' OR $23<>'' THEN ARRAY(SELECT DISTINCT t FROM jsonb_array_elements_text(
+ coalesce(e.scope->'task_types','[]')||coalesce(e.scope->'scenarios','[]')||coalesce(e.scope->'operations','[]')) t
+ WHERE public.knowledge_mentions(CASE WHEN fc.use_title THEN $21 ELSE $24 END,t) ORDER BY t) END AS focus_hints,
+ CASE WHEN $20<>'' OR $23<>'' THEN
+ (SELECT sum(x*y) FROM unnest(e.features,CASE WHEN fc.use_title THEN $22::real[] ELSE $25::real[] END) v(x,y)) END AS focus_cosine,
+ CASE WHEN $8<>'' THEN coalesce(a.direct,b.direct)
+      WHEN public.knowledge_mentions($2,subject) THEN subject
       WHEN public.knowledge_mentions($2,object) THEN object END AS entity_match,
- coalesce(a.label,b.label) AS alias_match,
+ CASE WHEN $8<>'' THEN coalesce(a.alias,b.alias)
+      ELSE (SELECT label FROM names n WHERE (n.entity=e.subject_id OR n.entity=e.object_id)
+         AND NOT n.canonical AND public.knowledge_mentions($2,n.label) ORDER BY length(n.label) DESC,label LIMIT 1) END AS alias_match,
+ CASE WHEN $8<>'' AND ($20<>'' OR $23<>'') THEN
+  CASE WHEN a.focus_match THEN e.subject_id WHEN b.focus_match THEN e.object_id END END AS focus_entity,
  CASE WHEN $8='context' AND cosine>=0.32 THEN
    (SELECT count(*) FROM unnest($18::text[]) t(term) WHERE strpos(concat_ws(' ',subject,object,predicate,body),term)>0)>=2
  ELSE false END AS near_text
- FROM eligible e
- LEFT JOIN matched a ON a.entity=e.subject_id LEFT JOIN matched b ON b.entity=e.object_id
+ FROM eligible e CROSS JOIN focus_choice fc
+ LEFT JOIN entity_matches a ON a.entity=e.subject_id LEFT JOIN entity_matches b ON b.entity=e.object_id
  LEFT JOIN unnest($16::bigint[],$17::float8[]) s(version_id,similarity) ON s.version_id=e.id
+ WHERE $8='' OR ($2='' OR NOT (coalesce(a.blocked,false) OR coalesce(b.blocked,false)))
  ), neighbors AS MATERIALIZED (
  SELECT DISTINCT unnest(ARRAY[subject_id,object_id]) AS entity FROM signals
  WHERE $8='context' AND (entity_match IS NOT NULL OR alias_match IS NOT NULL)
@@ -514,42 +643,63 @@ const knowledgeRecallSQL = `WITH eligible AS MATERIALIZED (
  WHEN similarity IS NOT NULL THEN 'semantic'
  WHEN near_text AND (subject_id IN (SELECT entity FROM neighbors) OR object_id IN (SELECT entity FROM neighbors)) THEN 'graph'
  WHEN (near_text AND cosine>=0.58) OR ($8<>'context' AND cosine>=0.45) THEN 'character'
+ WHEN $8<>'' AND length(predicate)>=3 AND (CASE WHEN $20<>'' OR $23<>'' THEN focus_predicate ELSE predicate_match END) THEN 'relation'
+ WHEN title_operation THEN 'operation'
  END AS route
  FROM signals
  ), unique_hits AS (
  SELECT *,row_number() OVER(PARTITION BY CASE WHEN $8='' THEN id END,subject_id,relation_key,object_id,body,category,applies,scope
  ORDER BY CASE route WHEN 'entity' THEN 4 WHEN 'alias' THEN 3 WHEN 'text' THEN 2 ELSE 0 END DESC, id DESC) AS copy_no
- FROM scored WHERE route IS NOT NULL
+ FROM scored CROSS JOIN focused_context fc
+ WHERE route IS NOT NULL
+ AND (NOT fc.has_identity OR focus_entity IS NOT NULL OR
+      (entity_match IS NULL AND alias_match IS NULL AND (focus_predicate OR title_operation OR similarity IS NOT NULL)))
+ ), prioritized AS MATERIALIZED (
+ SELECT *,row_number() OVER(PARTITION BY focus_entity ORDER BY
+   focus_predicate::int DESC,coalesce(cardinality(focus_hints),0) DESC,
+   CASE WHEN cardinality(focus_hints)>0 AND category='convention' THEN 2
+        WHEN cardinality(focus_hints)>0 AND category='fact' THEN 1 ELSE 0 END DESC,
+   CASE route WHEN 'entity' THEN 4 WHEN 'alias' THEN 3 WHEN 'relation' THEN 2 ELSE 0 END DESC,
+   role_match DESC,coalesce(focus_cosine,0) DESC,id DESC) AS focus_position
+ FROM unique_hits WHERE copy_no=1
  ), ranked AS MATERIALIZED (
  SELECT *,jsonb_strip_nulls(jsonb_build_object('kind',route,
  'hints',CASE WHEN cardinality(hints)>0 THEN hints END,
+ 'focus_match',CASE WHEN focus_entity IS NOT NULL THEN true END,
+ 'focus_hints',CASE WHEN cardinality(focus_hints)>0 THEN focus_hints END,
  'role_match',nullif(role_match,false),'predicate_match',nullif(predicate_match,false),
  'label',CASE route WHEN 'entity' THEN entity_match WHEN 'alias' THEN alias_match END,
  'semantic',round(similarity::numeric,4),
  'character',CASE WHEN route='character' OR (route='graph' AND near_text) THEN round(cosine::numeric,4) END)) AS reason,
  row_number() OVER(ORDER BY
- CASE route WHEN 'entity' THEN 4 WHEN 'alias' THEN 3 WHEN 'text' THEN 2 ELSE 0 END DESC,
+ (focus_entity IS NOT NULL) DESC,
+ CASE WHEN focus_entity IS NOT NULL THEN focus_position END ASC NULLS LAST,
+ CASE WHEN ($20<>'' OR $23<>'') AND focus_predicate THEN 1 ELSE 0 END DESC,
+ title_operation DESC,
+ CASE WHEN ($20<>'' OR $23<>'') THEN coalesce(cardinality(focus_hints),0) ELSE 0 END DESC,
+ CASE route WHEN 'entity' THEN 4 WHEN 'alias' THEN 3 WHEN 'relation' THEN 2 WHEN 'text' THEN 2 ELSE 0 END DESC,
  (least(coalesce(cardinality(hints),0),3)*0.15+predicate_match::int*0.18+role_match::int*0.08+
  coalesce(similarity,0)*0.8+coalesce(cosine,0)*0.2) DESC,id DESC) AS position
- FROM unique_hits WHERE copy_no=1
+ FROM prioritized
  ), hits AS MATERIALIZED (
  SELECT * FROM ranked WHERE $4::bigint=0 OR position>(SELECT position FROM ranked WHERE id=$4)
  ORDER BY position LIMIT $12
  ), receipts AS (
- INSERT INTO public.knowledge_uses(project_id,version_id,exploration_id,conversation_id,role,channel,reason)
- SELECT $1,id,NULLIF($13::bigint,0),NULLIF($14::bigint,0),$15,$8,reason FROM hits WHERE $8<>''
+ INSERT INTO public.knowledge_uses(project_id,version_id,exploration_id,conversation_id,role,channel,reason,revision,attempt_id)
+ SELECT $1,id,NULLIF($13::bigint,0),NULLIF($14::bigint,0),$15,$8,reason,NULLIF($26::bigint,0),NULLIF($27::bigint,0) FROM hits WHERE $8 IN ('context','search')
  )
  SELECT coalesce(json_agg((to_jsonb(h)
- - CASE WHEN $8='' THEN ARRAY[]::text[] ELSE ARRAY['aliases','object_aliases'] END
- - ARRAY['hints','role_match','predicate_match','copy_no','relation_key','lexical','cosine','position','route','entity_match','alias_match','similarity','near_text']) ||
- CASE WHEN $11='summary' THEN jsonb_build_object('body',left(body,140),'evidence',NULL,'truncated',length(body)>140)
+ - CASE WHEN $8='' THEN ARRAY[]::text[] ELSE ARRAY['aliases','object_aliases','distinct_names','object_distinct_names','sources','merged_into'] END
+ - ARRAY['hints','features','has_identity','focus_entity','focus_position','focus_predicate','title_operation','focus_hints','focus_cosine','role_match','predicate_match','copy_no','relation_key','lexical','cosine','position','route','entity_match','alias_match','similarity','near_text']) ||
+ CASE WHEN $8='reference' THEN jsonb_build_object('body',left(body,240),'evidence',NULL)
+ WHEN $11='summary' THEN jsonb_build_object('body',left(body,140),'evidence',NULL,'truncated',length(body)>140)
  WHEN $8='context' THEN jsonb_build_object('body',left(body,480),'evidence',left(evidence,180),'truncated',length(body)>480 OR length(evidence)>180)
  ELSE '{}'::jsonb END ORDER BY position),'[]') FROM hits h`
 
 func (s *AegissStore) KnowledgeUses(ctx context.Context, p, id, before int64) (json.RawMessage, error) {
 	var out json.RawMessage
 	err := s.pool.QueryRowContext(ctx, `SELECT coalesce(json_agg(x),'[]') FROM (
- SELECT id,version_id,exploration_id,conversation_id,role,channel,created_at,reason FROM public.knowledge_uses
+ SELECT id,version_id,exploration_id,conversation_id,role,channel,created_at,reason,revision,attempt_id FROM public.knowledge_uses
  WHERE project_id=$1 AND version_id=$2 AND ($3::bigint=0 OR id<$3) ORDER BY id DESC LIMIT 50) x`, p, id, before).Scan(&out)
 	return out, err
 }

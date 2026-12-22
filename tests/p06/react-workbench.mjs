@@ -387,7 +387,7 @@ async function verify() {
   const roles = await (await page.request.get(base + "/api/v1/role-models")).json();
   assert.deepEqual(
     roles.items.map((r) => r.key),
-    ["assistant", "auto", "goals", "main", "memory", "planner", "worker"],
+    ["assistant", "auto", "goals", "main", "memory", "planner", "research_planner", "worker"],
   );
   const role = roles.items.find((r) => r.key === "planner");
   assert.equal(role.model, "stub-openai");

@@ -452,6 +452,19 @@ func TestDomainLibraryRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := func(input any) actool.Result { return callSession(t, ctx, tools, cfg.WorkDir, "domain_library", input) }
+	for _, tc := range []struct {
+		input map[string]any
+		code  string
+	}{
+		{map[string]any{"source_task": 2, "id": a1.ID}, "library_invalid_arguments"},
+		{map[string]any{"source_task": 2, "query": "README"}, "library_invalid_arguments"},
+		{map[string]any{"source_task": 2}, "library_unauthorized"},
+		{map[string]any{"id": 99999}, "library_artifact_unavailable"},
+	} {
+		if r := read(tc.input); !r.IsError || !strings.Contains(r.Flatten(), tc.code) {
+			t.Fatal(tc, r.Flatten())
+		}
+	}
 	if r := read(map[string]string{"query": "version"}); !strings.Contains(r.Flatten(), "version A") {
 		t.Fatal(r.Flatten())
 	}

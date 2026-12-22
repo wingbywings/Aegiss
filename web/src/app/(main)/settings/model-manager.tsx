@@ -39,6 +39,8 @@ import {
   canReuseKey,
   draftRequest,
   linkedModelRequest,
+  llmAdvancedMetricDefaults,
+  llmAdvancedMetricValue,
   modelHealthAlertLevel,
   modelSettingKey,
 } from "./llm-models";
@@ -452,8 +454,8 @@ export function ModelManager({ focus }: { focus: string }) {
                   </summary>
                   <p className="mt-2 text-muted-foreground text-xs">
                     {t(
-                      "每秒与每分钟限制同时生效。报价按整数美元／百万 token 成对填写，留空表示未定价，两个零表示免费。",
-                      "Both rate limits apply. Enter paired whole USD per million tokens. Blank means unpriced. Two zeros mean free.",
+                      "留空时使用灰色默认值：上下文窗口 200K，输出上限 32768，每秒和每分钟限制为 0（不限制）。报价按整数美元／百万 token 成对填写，留空表示未定价，两个零表示免费。",
+                      "Blank fields use the grey defaults: context 200K, max tokens 32768, and rate limits 0 (unlimited). Enter paired whole USD per million tokens. Blank means unpriced. Two zeros mean free.",
                     )}
                   </p>
                   <div className="mt-3 grid gap-3 md:grid-cols-3">
@@ -526,7 +528,12 @@ export function ModelManager({ focus }: { focus: string }) {
                           min="0"
                           step={field.startsWith("rate") ? "any" : 1}
                           {...fieldProps(field)}
-                          value={draft[field] ?? ""}
+                          placeholder={
+                            field in llmAdvancedMetricDefaults
+                              ? llmAdvancedMetricDefaults[field as keyof typeof llmAdvancedMetricDefaults]
+                              : undefined
+                          }
+                          value={llmAdvancedMetricValue(field, draft[field])}
                           onChange={(e) =>
                             setDraft({ ...draft, [field]: e.target.value === "" ? undefined : Number(e.target.value) })
                           }

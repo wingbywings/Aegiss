@@ -12,7 +12,7 @@
     "check": "biome check",
     "check:fix": "biome check --write",
     "test:i18n": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test \"src/app/(main)/settings/settings-copy.test.mjs\" src/lib/console-i18n.test.mjs",
-    "test:utils": "node --experimental-strip-types --test \"src/app/(main)/mcp/config.test.mjs\" src/lib/activity-merge.test.mjs src/lib/agent-activity.test.mjs src/lib/exploration-layout.test.mjs src/lib/knowledge-layout.test.mjs src/lib/file-preview.test.mjs src/lib/idempotency-key.test.mjs src/lib/runtime-api.test.mjs src/lib/schedule-calendar.test.mjs src/lib/task-status.test.mjs \"src/app/(main)/settings/llm-models.test.mjs\""
+    "test:utils": "node --experimental-strip-types --test \"src/app/(main)/mcp/config.test.mjs\" src/lib/activity-merge.test.mjs src/lib/agent-activity.test.mjs src/lib/exploration-layout.test.mjs src/lib/knowledge-layout.test.mjs src/lib/file-preview.test.mjs src/lib/idempotency-key.test.mjs src/lib/runtime-api.test.mjs src/lib/schedule-calendar.test.mjs src/lib/task-status.test.mjs src/lib/research-diff.test.mjs src/lib/research-brief.test.mjs src/lib/tool-error.test.mjs src/lib/list-page.test.mjs \"src/app/(main)/settings/llm-models.test.mjs\""
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

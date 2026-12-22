@@ -21,8 +21,18 @@ import (
 )
 
 func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/explorations/{id}/native-jobs", a.auth(a.withWorkspace(a.nativeJobs)))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/native-jobs", a.auth(a.nativeJobs))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/price-comparisons", a.auth(a.withWorkspace(a.priceComparisons)))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/price-comparisons", a.auth(a.priceComparisons))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/attempts", a.auth(a.listAttempts))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/receipts", a.auth(a.listReceipts))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/revisions", a.auth(a.listRevisions))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/deliveries/{goal}/{fact}", a.auth(a.downloadDelivery))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/goals/{goal}/decision", a.auth(a.decideGoal))
 	mux.HandleFunc("GET /api/v1/explorations", a.auth(a.listExplorations))
 	mux.HandleFunc("POST /api/v1/explorations", a.auth(a.withWorkspace(a.createExploration)))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/artifacts/import", a.auth(a.withWorkspace(a.importArtifacts)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/files/upload", a.auth(a.withWorkspace(a.uploadTaskFiles)))
 	mux.HandleFunc("DELETE /api/v1/explorations/{id}", a.auth(a.deleteExploration))
 	mux.HandleFunc("GET /api/v1/explorations/{id}", a.auth(a.getExploration))
@@ -30,6 +40,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/explorations/{id}/workers", a.auth(a.resizeExploration))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals", a.auth(a.addExplorationGoal))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/graph", a.auth(a.getExplorationGraph))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/worker-history", a.auth(a.listWorkerHistory))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/activities", a.auth(a.listExplorationActivities))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/activity-summary", a.auth(a.getExplorationActivitySummary))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/events", a.auth(a.streamExplorationEvents))
@@ -71,6 +82,8 @@ func (a *aegissAPI) listExplorations(w http.ResponseWriter, r *http.Request) {
 }
 
 type explorationRequest struct {
+	Dependencies []db.DependencyChoice `json:"dependencies,omitempty"`
+	Acceptance   db.Acceptance         `json:"acceptance,omitempty"`
 	upload       *taskUpload
 	ProjectID    int64  `json:"project_id"`
 	TaskID       *int64 `json:"task_id"`
@@ -116,7 +129,7 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 	}
 	exp, err := a.launchExploration(r.Context(), req)
 	if err != nil {
-		if req.upload != nil {
+		if req.upload != nil || len(req.Dependencies) > 0 {
 			taskFileError(w, err)
 			return
 		}
@@ -130,14 +143,13 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 // tasks under the application lifetime, independent of the initiating turn.
 func (a *aegissAPI) launchExploration(ctx context.Context, req explorationRequest) (*db.Exploration, error) {
 	paused := req.AutoStart != nil && !*req.AutoStart
-	var batch *db.TaskFileBatch
-	if req.upload != nil {
-		batch = &req.upload.TaskFileBatch
+	b := a.taskInputs(ctx, req.upload)
+	b.Dependencies = req.Dependencies
+	if err := validateAcceptance(req.Acceptance); err != nil {
+		return nil, err
 	}
-	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, batch, agentrt.NormalizeLocale(req.OutputLocale))
-	if req.upload != nil {
-		req.upload.finish(err == nil)
-	}
+	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.Acceptance)
+	b.finish(err == nil)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +188,7 @@ func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Revision    int64   `json:"revision"`
 		Goal        *string `json:"goal"`
 		Description *string `json:"description"`
 	}
@@ -194,7 +207,16 @@ func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, http.StatusUnprocessableEntity, "invalid_description")
 		return
 	}
-	exp, err := a.store.UpdateExplorationDetails(r.Context(), id, req.Goal, req.Description)
+	if req.Revision < 1 {
+		aegissError(w, 422, "revision_required")
+		return
+	}
+	edit, err := a.store.ReviseExploration(r.Context(), id, db.ExplorationEdit{Goal: req.Goal, Description: req.Description, Expected: req.Revision})
+	if errors.Is(err, db.ErrAegissStale) {
+		current, _ := a.store.GetExploration(r.Context(), id)
+		aegissJSON(w, 409, map[string]any{"error": "stale_revision", "current": current})
+		return
+	}
 	if errors.Is(err, db.ErrExplorationNotFound) {
 		aegissError(w, http.StatusNotFound, "not_found")
 		return
@@ -203,13 +225,8 @@ func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
 		aegissStoreError(w, err)
 		return
 	}
-	if a.live != nil {
-		a.live.Wake(id, agentrt.TriggerEvent{Kind: "hint", Detail: "Operator updated task details"})
-	}
-	if a.broadcaster != nil {
-		a.broadcaster.PublishStatus(expStreamKey(id), StreamStatus{Status: exp.Status})
-	}
-	aegissJSON(w, http.StatusOK, exp)
+	a.applyExplorationEdit(edit)
+	aegissJSON(w, http.StatusOK, edit.Task)
 }
 
 func (a *aegissAPI) resizeExploration(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +257,8 @@ func (a *aegissAPI) addExplorationGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Summary string `json:"summary"`
+		Acceptance db.Acceptance `json:"acceptance"`
+		Summary    string        `json:"summary"`
 	}
 	if !aegissDecode(w, r, &req) {
 		return
@@ -250,7 +268,15 @@ func (a *aegissAPI) addExplorationGoal(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, 422, "invalid_goal")
 		return
 	}
-	node, err := a.store.ExplorationGraph(id).AddNode(r.Context(), db.NodeKindGoal, map[string]any{"summary": goal}, 0, db.StateGoalOpen, "user")
+	payload := map[string]any{"summary": goal}
+	if req.Acceptance != (db.Acceptance{}) {
+		if err := validateAcceptance(req.Acceptance); err != nil {
+			aegissError(w, 422, "invalid_acceptance")
+			return
+		}
+		payload["acceptance"] = req.Acceptance
+	}
+	node, err := a.store.ExplorationGraph(id).AddNode(r.Context(), db.NodeKindGoal, payload, 0, db.StateGoalOpen, "user")
 	if err != nil {
 		aegissError(w, 409, "active_exploration_required")
 		return
@@ -286,7 +312,14 @@ func (a *aegissAPI) getExplorationGraph(w http.ResponseWriter, r *http.Request) 
 		aegissStoreError(w, err)
 		return
 	}
+	deliveries, err := ts.DeliveryList(r.Context())
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
 	aegissJSON(w, http.StatusOK, map[string]any{
+		"deliveries":      deliveries,
+		"goal_checks":     db.IndexEvidence(nodes, edges).GoalChecks(),
 		"nodes":           nodes,
 		"edges":           edges,
 		"constraints":     constraints,
@@ -303,6 +336,56 @@ func activityPageLimit(raw string) int {
 		return 200
 	}
 	return n
+}
+
+func (a *aegissAPI) listWorkerHistory(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	if exp == nil {
+		aegissError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	q := r.URL.Query()
+	before := int64(0)
+	if raw := q.Get("before"); raw != "" {
+		before, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || before < 0 {
+			aegissError(w, http.StatusBadRequest, "invalid_cursor")
+			return
+		}
+	}
+	query := q.Get("q")
+	if utf8.RuneCountInString(query) > 200 {
+		aegissError(w, http.StatusBadRequest, "query_too_long")
+		return
+	}
+	scope, ok := db.NormalizeWorkerHistoryScope(q.Get("scope"))
+	if !ok {
+		aegissError(w, http.StatusBadRequest, "invalid_scope")
+		return
+	}
+	items, more, err := a.store.ExplorationGraph(id).WorkerHistory(r.Context(), db.WorkerHistoryFilter{
+		Before: before,
+		Query:  query,
+		Limit:  activityPageLimit(q.Get("limit")),
+		Scope:  scope,
+	})
+	if errors.Is(err, db.ErrInvalidWorkerHistoryScope) {
+		aegissError(w, http.StatusBadRequest, "invalid_scope")
+		return
+	}
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, http.StatusOK, map[string]any{"items": items, "has_more": more})
 }
 
 func (a *aegissAPI) listExplorationActivities(w http.ResponseWriter, r *http.Request) {

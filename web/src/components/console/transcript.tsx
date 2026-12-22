@@ -10,6 +10,7 @@ import { activityAgent, groupAgentTools } from "@/lib/agent-activity";
 import { consoleCopy, taskAgentLabel, taskRoundTitle } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { type Activity, decideApprovalRequest } from "@/lib/runtime-api";
+import { toolResultPreview } from "@/lib/tool-error";
 
 import Markdown from "./markdown";
 import { AttachmentActivity } from "./task-attachments";
@@ -191,7 +192,17 @@ export function ActivityTranscript({
               {worker && agent !== "chat" && (
                 <span className="shrink-0 whitespace-nowrap text-muted-foreground">@{worker}</span>
               )}
-              {!thinking && <span className="truncate font-mono text-foreground/90">{item.summary}</span>}
+              {!thinking && (
+                <span
+                  className={
+                    item.kind === "tool_result" && item.is_error
+                      ? "line-clamp-2 font-mono text-destructive"
+                      : "truncate font-mono text-foreground/90"
+                  }
+                >
+                  {item.kind === "tool_result" ? toolResultPreview(item) : item.summary}
+                </span>
+              )}
             </div>
             <span className="shrink-0 text-[11px] text-muted-foreground">
               {new Date(item.created_at).toLocaleTimeString()}

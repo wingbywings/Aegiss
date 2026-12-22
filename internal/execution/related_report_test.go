@@ -94,6 +94,40 @@ func TestRelatedReportSkyDive(t *testing.T) {
 		}
 		return data
 	}
+	// Replay the task #3 request shape through a claimed worker, including
+	// the mixed parameters which used to be reported as workspace denials.
+	alias := create(p.ID, fmt.Sprintf("请读取 source_task=%d 的发布成果，复用任务 #1 的程序", prior.ID))
+	aliasGraph := s.ExplorationGraph(alias.ID)
+	node(aliasGraph, "intent", "open", "verify published results")
+	claim, err := aliasGraph.ClaimNextIntent(ctx, "work#1")
+	check(err)
+	if claim == nil {
+		t.Fatal("no worker claim")
+	}
+	workerCtx := db.WithExecution(run, claim.Revision, claim.AttemptID)
+	aliasDir := filepath.Join(parent, fmt.Sprint(alias.ID))
+	aliasSet, err := AssembleSessionTools(workerCtx, AssemblyConfig{Store: s, DataDir: root, ProjectID: p.ID, TaskID: alias.ID, IntentID: claim.ID, AgentRole: "worker", WorkDir: aliasDir})
+	check(err)
+	defer aliasSet.Cleanup()
+	guide, err := s.PublishDomainArtifact(ctx, p.ID, db.DomainArtifact{Name: "guide", Task: &prior.ID, Path: "README.md"}, []byte("published guide"))
+	check(err)
+	read := func(q map[string]any, expected string, failed bool) {
+		t.Helper()
+		result := callSession(t, workerCtx, aliasSet, aliasDir, "domain_library", q)
+		if result.IsError != failed || !strings.Contains(result.Flatten(), expected) {
+			t.Fatalf("lookup %v: %v", q, result.Flatten())
+		}
+	}
+	read(map[string]any{"source_task": prior.ID, "id": guide.ID}, "library_invalid_arguments", true)
+	read(map[string]any{"source_task": prior.ID}, "report.md", false)
+	read(map[string]any{"id": guide.ID}, "published guide", false)
+	read(map[string]any{"source_task": alias.ID}, "library_unauthorized", true)
+	check(aliasGraph.SetIntentState(workerCtx, claim.ID, []string{"running"}, "done", ""))
+	// The execution receipt guard rejects a stale attempt before the tool runs.
+	read(map[string]any{"source_task": prior.ID}, "Receipt unavailable", true)
+	if _, err := s.RelatedReport(workerCtx, p.ID, alias.ID, claim.ID, prior.ID); err != db.ErrReportUnauthorized {
+		t.Fatalf("stale lookup: %v", err)
+	}
 	r := library(cfg)
 	t.Logf("source #%d %s: %d bytes, sha256=%s, items=%v", prior.ID, r.Name, len(r.Content), r.Digest, r.Items)
 	intent := node(g, "intent", "open", "extend")
@@ -102,6 +136,7 @@ func TestRelatedReportSkyDive(t *testing.T) {
 	if w == nil || w.ID != intent {
 		t.Fatal("claim")
 	}
+	run = db.WithExecution(run, w.Revision, w.AttemptID)
 	record := func(text string) int64 {
 		payload := map[string]any{"summary": "compared", "evidence": "read report", "confidence": "observed"}
 		if text != "" {
@@ -118,7 +153,7 @@ func TestRelatedReportSkyDive(t *testing.T) {
 	library(cfg)
 	source := record("")
 	bad := record(wrong)
-	check(g.SetIntentState(ctx, intent, []string{"running"}, "done", ""))
+	check(g.SetIntentState(run, intent, []string{"running"}, "done", ""))
 	if err := g.ProveGoal(run, retrieve, []int64{fake}, "rebuilt missing report"); err == nil {
 		t.Fatal("planner preview or later read counted as prior worker read")
 	} else {
@@ -142,11 +177,12 @@ func TestRelatedReportSkyDive(t *testing.T) {
 	if w == nil || w.ID != intent {
 		t.Fatal("claim repair")
 	}
+	run = db.WithExecution(run, w.Revision, w.AttemptID)
 	cfg.IntentID = intent
 	library(cfg)
 	good := old + "\n## SkyDive 补充评估\n| 产品 | 能力 | 订阅价格 |\n|---|---|---|\n| SkyDive | 语音操作 | 待核验 |\n"
 	corrected := record(good)
-	check(g.SetIntentState(ctx, intent, []string{"running"}, "done", ""))
+	check(g.SetIntentState(run, intent, []string{"running"}, "done", ""))
 	check(g.ProveGoal(run, deliver, []int64{corrected}, "extended original"))
 	check(os.WriteFile(filepath.Join(target, "updated.md"), []byte(wrong), 0600))
 	if s.SetExplorationStatus(run, current.ID, "achieved", "changed") == nil {

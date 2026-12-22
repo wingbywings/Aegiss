@@ -280,6 +280,7 @@ func NewAegissHandler(engine execution.Engine, version string, vault *credential
 	a.registerMCPServers(mux)
 	a.registerDomains(mux)
 	a.registerKnowledge(mux)
+	a.registerResearch(mux)
 	a.registerSandbox(mux)
 	a.registerAPITokens(mux)
 	a.registerReactRuntime(mux)

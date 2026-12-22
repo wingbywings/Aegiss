@@ -128,7 +128,7 @@ func CaptureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			lastTool.done(ev.ToolResult.ToolUseID)
 			rec(db.Activity{
 				Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out,
+				IsError: ev.ToolResult.IsError, Summary: toolResultSummary(out, ev.ToolResult.IsError), Detail: out,
 			})
 		case harness.KindText:
 			addDelta("text", ev.Text)
@@ -211,6 +211,24 @@ func firstLine(s string, max int) string {
 		return string(r[:max]) + "…"
 	}
 	return s
+}
+
+func toolResultSummary(out string, isError bool) string {
+	if !isError {
+		return firstLine(out, 200)
+	}
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+		if len(lines) == 3 {
+			break
+		}
+	}
+	return firstLine(strings.Join(lines, " · "), 240)
 }
 func approvalHistory(messages []llm.Message) []db.InterceptContextEntry {
 	var entries []db.InterceptContextEntry

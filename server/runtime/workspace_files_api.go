@@ -96,13 +96,17 @@ func (a *aegissAPI) resolveWorkspaceRoot(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *aegissAPI) explorationWorkspaceRoot(expID int64) string {
-	if sb := a.activeSandbox(); sb != nil && sb.Enabled() {
+	return taskWorkspaceRoot(a.dataDir, a.activeSandbox(), expID)
+}
+
+func taskWorkspaceRoot(dataDir string, sb *sandbox.Manager, expID int64) string {
+	if sb != nil && sb.Enabled() {
 		return sb.Config().LocalRootFor(sandbox.Target{
 			Scope:   sandbox.ScopeTask,
 			OwnerID: strconv.FormatInt(expID, 10),
 		})
 	}
-	return filepath.Join(a.dataDir, "explorations", strconv.FormatInt(expID, 10))
+	return filepath.Join(dataDir, "explorations", strconv.FormatInt(expID, 10))
 }
 
 func (a *aegissAPI) projectWorkspaceRoot(projectID int64) string {

@@ -58,10 +58,227 @@ Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 
 ### 任务附件
 
 - `POST /explorations` 保留 JSON 创建方式。带附件时使用 `multipart/form-data`，`task` 字段为原创建参数的 JSON 字符串，每个原件使用一个 `files` 字段。保存成功返回 201 和任务对象。`auto_start=false` 时任务保持暂停。
-- `PATCH /explorations/{id}` 可在任务为 `open` 或 `paused` 时更新 `goal` 和/或 `description`。已结束的任务需先 `POST /explorations/{id}/restart`。更新成功后会唤醒规划者。
+- `PATCH /explorations/{id}` 可在任务为 `open` 或 `paused` 时更新 `goal` 和/或 `description`。已结束的任务需先 `POST /explorations/{id}/restart`。请求体须带上读取任务时的 `revision`。缺少修订号返回 422，版本冲突返回 409 和 `current`。替换总目标、描述或追加附件都会建立新修订。运行中的任务会按新要求重新规划。
 - `POST /explorations/{id}/files/upload?path=inputs` 使用相同的 `files` 字段，省略 `task`。路径为已存在的任务相对目录，默认根目录。201 响应含 `status` 和 `files`，每项包含 `path`、`size`、`type` 及可选的 `text_path`、`warning`。成功写入的批次会生成 `attachments` 活动，运行中的任务会唤醒规划者。
 - 任务、领域资料和独立对话分别使用 `/explorations/{id}/files*`、`P/files*` 与 `/conversations/{id}/files*` 浏览工作区。`GET .../files/download?path=` 下载单个文件；路径指向目录或省略时打包为 ZIP。会话工作区与任务工作区相互隔离。
 - 每批 1–16 份，单份最多 32 MiB，总计最多 64 MiB。超限返回 413，非法路径返回 422，重名或任务已结束返回 409。附件不会自动发布到领域。模型请求附带最近 16 批、最多 32 份附件的元数据，文件内容由 Agent 按现有权限读取。
+
+### ReAct 验收、历史与回执
+
+`POST /explorations` 和 `POST /explorations/{id}/goals` 可携带 `acceptance`。以下是追加目标的请求体示例。
+
+```json
+{
+  "summary": "交付可解析的源数据并复核",
+  "acceptance": {
+    "file": "prices.json",
+    "url": "https://example.org/prices",
+    "review": true,
+    "confirm": true
+  }
+}
+```
+
+所有指定条件都必须满足。`file` 是相对任务根目录的非空文件，最大 32 MiB，扩展名为 `.json` 时检查语法。`command` 精确匹配前台 Bash 命令并要求退出码 0。`url` 匹配重定向后的最终 HTTP(S) 地址和 2xx 响应，配置时不能带凭据、查询或片段。`artifact_id` 指定同领域仍有效的成果版本。命令、路径和网址会出现在目标要求中，请勿填入密钥。系统回执只保留命令摘要及来源主机和地址摘要，抓取成功仅证明访问结果。
+
+Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执。要求独立复核时，被复核的原始事实须包含所有指定回执。用户确认按照目标的 `content_version` 生效。驳回后需要新的观测。未设置条件的普通探索仍可使用已完成工作的观测说明。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /explorations/{id}/graph` | `goal_checks` 按目标 ID 给出当前证明状态，`deliveries` 列出已结算快照。MCP 的 `get_task_graph` 也提供这两项。最终结算会再次校验文件和来源。 |
+| `GET /explorations/{id}/revisions` | 只读历史修订，含旧节点与证明边。每页最多 10 版，用 `before` 传上页末尾的修订号。 |
+| `GET /explorations/{id}/worker-history` | 列出执行者及结果。默认 `scope=historical` 只返回旧修订；`current` 为当前修订，`all` 为全部。支持 `q` 搜索意图摘要、输出、错误、状态和编号，`before` 取上一页最后一项 `intent_id`，每页最多 200 条。修订后当前图不再包含旧执行者，仍可用本接口和 `activities?session=<intent>` 查看其轨迹。 |
+| `GET /explorations/{id}/attempts` 和 `GET /explorations/{id}/receipts` | 按 ID 倒序，每页最多 100 条，`before` 取上页最后一项 ID。状态为 `pending`、`failed` 或 `unknown` 的回执不可用于验收。 |
+| `POST /explorations/{id}/goals/{goal}/decision` | 提交 `{"version":3,"approve":true}` 或将 `approve` 设为 `false` 退回。证明已过期或确认时文件已变更返回 409。 |
+| `GET /explorations/{id}/deliveries/{goal}/{fact}` | 下载通过摘要校验的结算快照。工作区的后续编辑不影响该文件。 |
+
+### 竞品价格核对
+
+`POST /api/v1/explorations/{id}/price-comparisons` 使用控制台会话，必须提供 `Content-Type: application/json` 和 1 至 128 字节的 `Idempotency-Key`。仅支持开放的手动任务。示例中的 `revision` 必须取自任务当前修订。
+
+```json
+{
+  "revision": 1,
+  "backend": "native",
+  "currency": "USD",
+  "rows": [
+    {"id": "basic", "before": 990, "after": 1290},
+    {"id": "pro", "before": 2490, "after": 1990}
+  ]
+}
+```
+
+- `backend` 可取 `native` 或 `claude-code`。后者需要服务端预先配置。币种使用三个大写字母。每次 1 至 24 行，ID 由英文字母或数字开头，后续可含下划线、短横线，总长不超过 32，不能重复。价格统一用最小货币单位的整数，范围 0 至 10¹²。
+- 成功返回 HTTP 202，包含 `intent_id`、`revision` 和 `backend`。同一任务、修订、键和内容重放时返回原工作项。输入错误返回 422 或 400，不可用的执行器、重复键冲突和不满足派发条件返回 409，未匹配到任务或修订返回 404。任务排队后策略仍可能阻止执行，请查询状态。
+- `GET /api/v1/explorations/{id}/price-comparisons?before={intent_id}` 返回 `claude_enabled` 和按工作项 ID 倒序的 `items`，每页最多 100 条。首次查询省略 `before`。`state` 和 `reason` 说明执行状态，`result` 包含模型、尝试、调用数、Token、耗时、费用、核验结果及交付文件、事实与回执编号。费用未知时 `cost_micros` 为 null。请求结果不明时先查原工作项，避免换键重复消费。
+- 现有 MCP 客户端仍可使用 `spawn_task`、`get_task`、`get_task_graph`、`add_task_hint`、`pause_task` 等工具。价格核对的授权入口限控制台会话，MCP 参数、Planner 和 Worker 提示均无法指定外部程序。
+
+### 外部智能体原生执行
+
+`POST /api/v1/explorations/{id}/native-jobs` 仅接受已登录控制台会话。请求使用 `application/json`，附带 1 至 128 字节的 `Idempotency-Key`。仅支持开放的手动任务。客户端不能指定程序路径、参数、模型、凭据或输出路径。
+
+```json
+{
+  "revision": 1,
+  "backend": "codex-native",
+  "mode": "draft",
+  "instruction": "按产品分组，列出需要人工跟进的定价变化。",
+  "material": "Basic 由 990 调至 1290，Pro 由 2490 调至 1990。",
+  "confirm_external": true
+}
+```
+
+- `backend` 可取 `claude-native`、`codex-native` 或 `grok-native`。`confirm_external` 必须为 true。`draft` 模式要求非空指令，指令和选填材料按 UTF-8 分别限 4 KiB、32 KiB。输出限 60 KiB。`price` 模式使用上节的 `currency` 与 `rows`，省略 `instruction` 和 `material`。两种模式不能混用。
+- 排队成功返回 202 和 `intent_id`、`revision`、`backend`。相同修订、幂等键和输入复用已有工作项。键冲突、任务不满足条件、需要登录或程序不可用时返回 409。非法 JSON 或未知字段返回 400，无明确授权或参数越界返回 422。执行时会重新检查权限和登录状态。请求中断后先查询记录，避免更换幂等键重复派发。
+- `GET /api/v1/explorations/{id}/native-jobs` 按编号倒序返回 `items`，每页最多 100 项，使用 `before` 翻页。`status=1` 追加 `agents`，只返回后端标识、可选配置模型和状态。`disabled` 表示未启用，`unavailable` 表示配置或预检失败，`login_required` 表示需要登录，`ready` 表示登录检查通过，`unchecked` 表示无法预检。普通轮询不启动 CLI。
+- `result` 包含 `attempt_id`、`launched`、`elapsed_ms`、`usage`、`verified`，以及已生成的 `receipt_id`、`delivery`、`fact_id`。`usage.estimated_usd` 记录 CLI 报告的估算值。费用或 Token 缺失时为 null。草稿执行结束后仍需复核，`verified` 仅在价格逐行复算和本机交付成功后为 true。
+
+### 任务依赖
+
+发布成果的 `POST /api/v1/projects/{project}/artifacts` 支持 `kind`。省略或空字符串时按文件名识别。`material` 用于引用资料，`file` 用于复制文件或程序。列表返回实际类型，可用 `?kind=material` 或 `?kind=file` 筛选，筛选在分页前执行。`is_material` 仍表示发布来源。
+
+- `POST /api/v1/projects/{project}/artifacts/{id}/reference` 提交 `{"task":3}` 引用资料。
+- 同路径 `DELETE` 提交 `{"task":3,"revision":2}` 取消引用。普通取消不修改任务修订号。移除运行中或暂停任务的正式依赖须明确传入 `"remove_dependency":true`，成功后产生一次修订并保留本地副本。修订冲突返回 `409 stale_revision`。
+- 资料须传 `import=false`，文件和程序须传 `import=true`。错误组合返回 `422 artifact_kind_mismatch`。升级前已提交的研究版本继续按其冻结策略继承。跟随最新版时也要求成果类型一致。
+
+`POST /api/v1/explorations` 的 JSON 或 multipart 的 `task` 字段，以及 `POST /api/v1/projects/{project}/research` 的顶层请求均接受可选的 `dependencies`。从同领域 `GET /api/v1/projects/{project}/artifacts` 获取候选。下例假设选中了成果版本 ID 3 和 5。
+
+```json
+{
+  "dependencies": [
+    {"artifact_id": 3, "import": true, "inherit": true, "latest": false},
+    {"artifact_id": 5, "import": false, "inherit": true, "latest": true}
+  ]
+}
+```
+
+- `artifact_id` 指向已发布的具体版本。服务端解析文件名、来源、摘要和版本。`import` 为真时将完整原始字节复制为 `dep-<ID>-<文件名>`，否则只登记引用。具体路径见任务返回的 `dependencies[].workspace_path`。
+- `inherit` 表示后续研究沿用，`latest` 需与 `inherit` 同时启用，限同领域、同名、同来源任务、相同资料类型的有效版本，不回退到比上期旧的版本。布尔值省略时为假。`continue-preview` 返回预估依赖，正式创建和调度时重新解析并冻结。重复提交相同幂等键不会重新导入。
+- 同一次请求最多 16 个不同版本，导入合计最多 64 MiB。`422 invalid_dependencies` 表示配置或数量不合法。`409 dependency_unavailable` 表示跨领域、已撤回、缺失或校验失败。`409 dependency_import_failed` 表示文件冲突或写入失败。定时触发时对应记录为 `skipped` 并产生收件箱提示。
+- `domain_library` 的三种模式互斥。`{"source_task":2}` 读取任务请求中明确引用的同领域历史报告，`{"query":"README"}` 搜索已发布的文件，`{"id":5,"offset":0}` 按版本读取。错误前缀分别为 `library_invalid_arguments`、`library_unauthorized`、`library_report_unavailable` 和 `library_artifact_unavailable`。这些错误独立于沙箱工作区越权计数。
+
+#### 已有任务批量导入
+
+工作区选择器使用 `GET /api/v1/projects/{project}/artifacts?task={id}&kind=file&active_only=true`，在分页前排除资料和已撤回版本。已结束任务只接受整批 `import=true` 且 `dependency`、`inherit`、`latest` 均为假或省略的文件复制。复制会记录导入路径和附件活动，保留历史依赖、状态及修订号。此时 `changed=true` 表示有新文件写入。
+
+`POST /api/v1/explorations/{id}/artifacts/import` 接受当前修订号和最多 16 项操作。以下示例对版本 3 导入并设为固定继承的依赖，对版本 5 只复制文件，对版本 8 只添加引用型依赖。
+
+```json
+{
+  "revision": 2,
+  "items": [
+    {"artifact_id": 3, "import": true, "dependency": true, "inherit": true},
+    {"artifact_id": 5, "import": true},
+    {"artifact_id": 8, "dependency": true}
+  ]
+}
+```
+
+- 每项至少启用 `import` 或 `dependency` 之一。`dependency` 为真时添加或更新依赖，资料自动引用，导入的文件不会额外创建引用。未选中的依赖保留。只有研究任务的依赖可开启 `inherit`。单批和任务依赖清单各自受 16 项和 64 MiB 导入上限约束。
+- 成功返回 200，含 `revision`、`changed`、`status`、`files` 和 `dependencies`。`files` 只列出本次实际写入的文件。请求使用最新修订且内容已就绪时 `changed=false`。请求可携带确认时的 `status`。修订号或指定状态发生变化，或在已结束任务上变更依赖时，返回 `409 stale_revision`。文件冲突、无效选择或不可用版本导致整批回滚。
+- `GET /api/v1/projects/{project}/artifacts?task={id}` 的 `referenced_at` 表示已引用。`imported_path` 表示曾导入，路径当前缺失或不是普通文件时 `import_missing=true`。任务依赖以任务详情的 `dependencies` 为准。
+- 独立成果库依据 `research_version_id` 或 `research_report` 显示新任务入口。任务内的成果列表不返回这两个字段。`continue-preview` 和 `continue` 按 `artifact_id` 重新校验。传入的 `version_id` 必须与成果匹配，不能按来源任务直接套用最新版本。
+
+### 研究规划与第一期创建
+
+登录后调用 `POST /api/v1/projects/{project}/research/draft`，提交 `{"message":"每周三跟踪两个编辑器的月付价格和额度"}`。输入长度为 1 至 4000 字符。`X-Aegiss-Locale` 指定界面语言。固定角色 `research_planner` 使用全局模型配置、领域脱敏及调用超时。该角色默认 `thinking_disabled=true`，请求按此发送思考开关。返回 `reply` 和 `draft`，信息不足时 `draft` 为 null，补充原请求后重新提交。该接口不启动任务，不创建系列或计划。模型不可用返回 503，模型调用失败或格式无效返回 502，并在 `reason` 中给出脱敏后的具体原因。规划调用可能计费。
+
+用户核对后，将编辑好的草稿作为 `brief` 提交到 `POST /api/v1/projects/{project}/research`。以下示例创建暂停任务。默认 `auto_start` 为 true。沿用原有 `Idempotency-Key` 机制，重复确认同一请求时复用原键。旧版 `title` 和 `scope` 请求仍受支持，避免与 `brief` 混用。
+
+```json
+{
+  "brief": {
+    "title": "编程助手个人版价格跟踪",
+    "subjects": ["Cursor Pro", "GitHub Copilot Pro"],
+    "metrics": ["月付价格（美元/月）", "月度使用额度"],
+    "sources": [],
+    "instructions": "优先查阅官方定价页并注明采集时间",
+    "weekly": {"weekday": 3, "at": "09:00"}
+  },
+  "draft_timezone": "Asia/Shanghai",
+  "auto_start": false
+}
+```
+
+标题最多 160 字，补充要求最多 2000 字。对象与关注内容各至少一项，分别最多 64 和 32 项，每项最多 96 字。来源选填，最多 128 条，每条最多 512 字。只接受不含登录信息、查询参数和片段的 HTTP(S) 地址。指定的来源标记为必查。`weekly` 可省略，采用周一为 1 的星期编号及当地时间。也可改用 `brief.interval`，两者互斥。两者均省略时仅创建本期。
+
+`draft_timezone` 是与 `brief` 同级的 IANA 时区，仅在指定周期时使用。提供时在创建第一期的同一事务中保存计划，默认停用，默认使用最新确认版、人工验收及下方计划示例的用量上限。省略时保留原有行为，只在第一期冻结输入中记录建议周期。任务列表和详情的 `research_period` 字段为关联期号，普通任务省略。
+
+同时传 `"enable_when_ready":true` 可在创建时提前启用。必须同时指定周期和 `draft_timezone`。`auto_start` 只影响第一期任务。研究详情的 `periods` 额外返回关联任务的 `task_status` 和 `task_revision`。
+
+### 周期研究计划
+
+以下路径以 `/api/v1/projects/{project}` 为前缀，使用控制台登录会话。最新确认版模式允许提前启用。固定版本仍须有效且已确认。试跑和定时派发均要求同领域有效的确认版本。试跑会实际启动新任务并消耗预算。
+
+| 方法 | 相对路径 | 行为 |
+| --- | --- | --- |
+| GET | `/research-plans?before={notice_id}` | 返回 `plans`、最近 100 条 `fires`、最多 100 条 `inbox` 和领域 `unread`。可省略游标，翻页时使用当前页最小消息 ID |
+| POST | `/research-plans` | 创建停用草稿。编辑时同时提供 `id`、`revision`、当前 `enabled`、`series_id` 和完整配置。修订或启用状态不符返回冲突。返回配置、修订和未来三次执行时间 |
+| POST | `/research-plans/{plan}/enable` 或 `/pause` | 请求体为 `{"revision":1}`，成功返回新修订。暂停会跳过尚未启动的等待时隙 |
+| POST | `/research-plans/{plan}/trial` | 提供当前 `revision` 和必填的 `Idempotency-Key`。同计划重放相同键返回原记录，繁忙时记为跳过。试跑不改变下次执行时间 |
+| POST | `/research-inbox/{notice}/read` | 将本领域消息标记为已读，可重复调用。该操作不授予工具权限 |
+
+创建每周一上海时间上午九点执行的草稿时，将示例中的 `series_id` 换为实际研究编号。
+
+```json
+{
+  "series_id": 1,
+  "config": {
+    "template": "competitor_tracking_v1",
+    "instructions": "重新核查产品价格与功能",
+    "baseline": "latest",
+    "approval": "manual",
+    "schedule": {
+      "timezone": "Asia/Shanghai", "at": "09:00",
+      "weekdays": [1], "window_minutes": 60, "misfire": "latest"
+    },
+    "limits": {
+      "calls": 80, "tokens": 500000, "micros": 0,
+      "workers": 2, "concurrent": 1, "minutes": 60
+    }
+  }
+}
+```
+
+每周计划的 `schedule.weekdays` 仅接受一个 1 至 7 的整数，周一为 1。按间隔执行时去掉 `schedule.weekdays` 和 `schedule.at`，保留时区、窗口和错过规则，在 `config` 下与 `schedule` 并列提供以下任一种 `interval`，格式与 `brief.interval` 相同。
+
+- `{"unit":"days","every":3,"at":"09:00"}` 表示每隔 3 个当地日历日在 09:00 执行。间隔为 1 至 3650 的整数。夏令时缺失的时刻跳过，重复时刻执行一次。
+- `{"unit":"hours","every":6}` 表示每隔 6 小时执行，间隔为 1 至 87600 的整数，不填 `at`。
+
+提前启用时仍调用 `/enable`。系列尚无对比基准时返回 `enabled=true`、`waiting_for_baseline=true`、`preview=[]`，省略 `next_slot`。等待时可改期或暂停，试跑返回冲突，不创建触发记录。首次确认基准后，等待计划自动获得下一次时间，修订号递增。等待期间无补跑，重复确认不重置时间。
+
+存在基准时，启用、恢复或保存已启用计划时重新计算 `next_slot`，此后按上一计划时刻递推。停用时的间隔预览按现在启用估算。在线修改保留启用状态，跳过旧计划等待中的触发，已启动任务沿用原配置。
+
+`misfire` 使用 `latest` 补最近一期或 `skip` 跳过过期窗口。`baseline` 选 `fixed` 时须同时指定 `version`。`approval` 选 `review` 时增加独立复核。两种策略都需要人工验收和确认基线。`micros` 为模型价格使用的微单位，0 表示不设金额上限。每次调用按序列化请求字节数加 512 估算输入，按请求输出上限预留输出，未指定时取 4096。实际用量以供应商回报为准。未返回完整用量时保留预留量，费用显示未知。
+
+### 连续研究与知识反馈
+
+连续研究沿用领域鉴权。创建和继续请求可带 `Idempotency-Key`。同一键重复提交返回原期次和任务。正式基线确认需要已验收版本、已达成任务和完整必需证据。冲突返回 409 及当前基线。模型工具只能提交和读取，不能确认基线。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET/POST P/research` | 列出研究，或创建第一期并启动独立 ReAct 任务。列表可带 `page`（从 0 起）和 `page_size`（默认 10，最大 50），返回 `items` 与 `total`。不带分页参数时返回该领域全部研究。创建需提交标题、产品和指标稳定 ID。 |
+| `GET/DELETE P/research/{series}` | 返回研究、期次时间线和成果版本，或删除该连续研究。删除会去掉期次、成果版本、对比记录和周期计划，已创建的任务保留。仍有执行中任务时返回 409。 |
+| `POST P/research/continue-preview` 与 `POST P/research/continue` | 预览或创建下一期。可指定成果版本、任务或成果库版本，并补充本期要求、新增或移除对象。来源撤回返回 409。 |
+| `GET /explorations/{id}/research` | 读取该任务所属期次、冻结来源和最新成果。 |
+| `POST /explorations/{id}/research/submit` | 提交 `competitor_tracking_v1` JSON。服务端核验结构、回执归属、修订和尝试。 |
+| `POST P/research/versions/{version}/accept` | 在任务达成且校验通过后验收不可变快照。 |
+| `POST P/research/{series}/baseline` 与 `POST P/research/{series}/reject` | 确认正式基线，或拒绝/要求返工并保留原基线。确认需携带预期旧基线。 |
+| `GET P/research/diff?from=&to=` | 按稳定 ID 返回确定性差异、检查记录和回执编号。 |
+| `GET P/research/versions/{version}/data` 与 `…/report` | 下载机器可读 JSON 或 Markdown 报告。 |
+| `GET/POST P/knowledge/{version}/feedback` | 读取反馈，或提交过期、冲突和纠正。纠正会生成待审候选，不覆盖原版本。 |
+| `POST P/knowledge/{version}/merge` | 将待审的重复候选归档并关联同一领域的有效版本，传 `target`；保留候选原始证据。纠错候选仍需通过审阅保存。 |
+| `GET /explorations/{id}/knowledge-citations` | 查看该任务记录的知识引用。 |
+| `GET /explorations/{id}/knowledge-quality` | 默认按当前修订统计召回版本、有证据的引用、关联已校验结果的版本及纠错候选，含事实、执行者和召回记录。传 `revision` 可查看同一任务的历史修订，不混合各修订证据。 |
+
+Agent 在连续研究任务中使用 `research_context`、`research_submit`、`research_status` 和 `knowledge_cite`。召回记录由知识使用写入。Agent 的 `knowledge_cite` 必须提供当前观察事实的编号、实际用途、同角色与尝试中的已召回版本。冲突或纠错需另给修订建议。
+
+#### Agent 提交与修正
+
+1. 读取 `research_context` 的 `frozen_input.scope`，按每个对象及其所有指标组织数据。`current_receipts` 列出当前修订、已完成尝试中成功的回执摘要，优先列出 WebFetch，最多 64 条。引用回执时以该次实际采集内容为准。
+2. 调用 `research_submit`。`data.products[]` 传对象 `id` 和 `metrics[]`。每项提供 `id` 和 `status`。`verified`、`zero` 需要真实值与本期成功的 `evidence.receipt_ids`，数值另需单位或币种。指标可引用本期采集回执；若引用 WebFetch，回执须对上该指标声明的来源地址。无法核实的指标不填数值，保留状态、原因、来源和实际检查时间。必查网址必须有匹配的成功 WebFetch 回执，请求地址或跳转后的最终地址均可，并兼容 www 与末尾斜杠。服务端可补全模板、结构版本、冻结名称、可确定的值类型和匹配回执的来源及时间。不会推测状态、事实值或回执编号。
+3. 失败时工具返回错误标志，含字段路径、问题代码和修正建议。生成草稿时返回 `repair_version_id`，可在下次调用与 `data` 同级提交。仅可修正同一任务当前修订的最新草稿，以对象编号替换整行或追加对象，未提及的对象继续保留。提供 `checks` 时替换检查列表。每次写入新版本，完整校验后才可达成。格式错误未落库时直接修正请求。完整错误可从 `research_status` 查看。
+4. 成功返回 `ok=true`、`status="validated"` 和 `version_id`，验收及确认基准仍由用户进行。
 
 ### 领域资料与正文检索
 
@@ -98,6 +315,7 @@ Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 
 | 资料索引与记忆 | GET `P/index`，POST `P/index/documents`、`P/index/search`，GET/PATCH `P/memories/{id}` | 脱敏向量检索、记忆修订、作用域检索与知识图谱查询 |
 | 技能管理 | POST/GET `/skills`，POST `/skills/inline`，GET/PUT `/skills/{skill}/content`，POST `/skills/{skill}/review`，DELETE `/skills/{skill}`，GET/PUT `/role-models/{role}/skills`、`P/chat-agents/{agent}/skills` | 全局技能导入、在线编辑、审核、调用统计、包下载与角色/Agent 授权 |
 | 角色工具 | GET/PUT `/api/v1/role-models/{role}/tools`、`P/session-tools?agent=…` | 配置内置角色全局工具或领域自定义 Agent 工具授权 |
+| 角色模型 | GET/PATCH `/api/v1/role-models` | 读取或保存角色模型。记忆管理助手和研究规划助手另含 `thinking_disabled`，默认 true。记忆草稿失败返回 502 `knowledge_draft_failed`，并附脱敏 `reason`。 |
 | 定时与 Webhook | GET/POST `P/objectives`，GET/PATCH `P/objectives/{objective}`，POST `P/events`、`POST /webhooks/projects/{project}` | 定时或事件触发目标，按领域 Bearer 令牌接入外部 Webhook |
 | 证据、分叉与收件箱 | GET/POST `R/reviews`、`R/forks`、`R/takeover`，GET `R/graph`、`R/timeline`，GET `/inbox` | 独立证据评审、分叉重跑、人工接管与站内收件箱 |
 

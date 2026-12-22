@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
-	"github.com/wingbywings/Aegiss/internal/agentrt"
+
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/material"
 )
@@ -44,6 +44,14 @@ type taskUpload struct {
 func taskFileError(w http.ResponseWriter, err error) {
 	var large *http.MaxBytesError
 	switch {
+	case errors.Is(err, db.ErrArtifactKind):
+		aegissError(w, 422, db.ErrArtifactKind.Error())
+	case errors.Is(err, db.ErrDependencyInvalid):
+		aegissError(w, 422, db.ErrDependencyInvalid.Error())
+	case errors.Is(err, db.ErrDependencyUnavailable):
+		aegissError(w, 409, db.ErrDependencyUnavailable.Error())
+	case errors.Is(err, db.ErrDependencyImport):
+		aegissError(w, 409, db.ErrDependencyImport.Error())
 	case errors.Is(err, os.ErrExist):
 		aegissError(w, 409, "file_exists")
 	case errors.Is(err, db.ErrTaskClosed):
@@ -297,15 +305,102 @@ func (a *aegissAPI) uploadTaskFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	// Match publication lock order: workspace before the existing task row.
 	batch.unlock = execution.LockWorkspace(a.explorationWorkspaceRoot(id))
-	status, err := a.store.ExplorationGraph(id).AppendFiles(r.Context(), &batch.TaskFileBatch)
+	edit, err := a.store.ReviseExploration(r.Context(), id, db.ExplorationEdit{Expected: exp.Revision, Files: &batch.TaskFileBatch})
 	batch.finish(err == nil)
+	if errors.Is(err, db.ErrAegissStale) {
+		aegissError(w, 409, "stale_revision")
+		return
+	}
 	if err != nil {
 		taskFileError(w, err)
 		return
 	}
 	a.broadcaster.Publish(expStreamKey(id), batch.Activity)
-	if status == "open" {
-		a.live.Wake(id, agentrt.TriggerEvent{Kind: "attachments", Detail: "New task files are available. Check recent task attachments and account for relevant changes."})
+	a.applyExplorationEdit(edit)
+	aegissJSON(w, 201, map[string]any{"files": batch.Files, "status": edit.Task.Status, "revision": edit.Task.Revision})
+}
+
+// Imported bytes follow the same exclusive creation, locking and rollback
+// path as uploads. Only the server chooses their workspace names.
+func (a *aegissAPI) taskInputs(ctx context.Context, b *taskUpload) *taskUpload {
+	return prepareTaskInputs(ctx, b, a.explorationWorkspaceRoot)
+}
+
+func prepareTaskInputs(ctx context.Context, b *taskUpload, root func(int64) string) *taskUpload {
+	if b == nil {
+		b = &taskUpload{contents: map[string]io.Reader{}}
 	}
-	aegissJSON(w, 201, map[string]any{"files": batch.Files, "status": status})
+	b.Stage = func(name string, data []byte) error {
+		if strings.Contains(name, "/") || !validTaskPath(name) {
+			return errTaskPath
+		}
+		if b.contents[name] != nil {
+			return os.ErrExist
+		}
+		b.contents[name] = bytes.NewReader(data)
+		return nil
+	}
+	b.Install = func(id int64) error { return b.install(ctx, root(id)) }
+	return b
+}
+
+func importedFilePresent(root, name string) bool {
+	if name == "" || strings.Contains(name, "/") || !validTaskPath(name) {
+		return false
+	}
+	if st, err := os.Lstat(root); err != nil || !st.IsDir() {
+		return false
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	st, err := dir.Lstat(name)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func (a *aegissAPI) importArtifacts(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Revision int64               `json:"revision"`
+		Status   string              `json:"status"`
+		Items    []db.ArtifactChange `json:"items"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.Revision < 1 || len(req.Items) == 0 || len(req.Items) > 16 {
+		taskFileError(w, db.ErrDependencyInvalid)
+		return
+	}
+	root := a.explorationWorkspaceRoot(id)
+	batch := a.taskInputs(r.Context(), nil)
+	batch.Present = func(name string) bool { return importedFilePresent(root, name) }
+	// Same lock order and revision boundary as a multipart attachment batch.
+	batch.unlock = execution.LockWorkspace(root)
+	edit, err := a.store.ReviseExploration(r.Context(), id, db.ExplorationEdit{Expected: req.Revision, ExpectedStatus: req.Status, Files: &batch.TaskFileBatch, Artifacts: req.Items})
+	batch.finish(err == nil)
+	if errors.Is(err, db.ErrAegissStale) {
+		aegissError(w, 409, "stale_revision")
+		return
+	}
+	if errors.Is(err, db.ErrExplorationNotFound) {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	if err != nil {
+		taskFileError(w, err)
+		return
+	}
+	if batch.Activity.ID != 0 {
+		a.broadcaster.Publish(expStreamKey(id), batch.Activity)
+	}
+	if edit.Replaced {
+		a.applyExplorationEdit(edit)
+	}
+	aegissJSON(w, 200, map[string]any{"revision": edit.Task.Revision, "changed": edit.Replaced || len(batch.Files) > 0, "files": batch.Files, "dependencies": edit.Task.Dependencies, "status": edit.Task.Status})
 }

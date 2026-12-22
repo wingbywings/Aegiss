@@ -104,7 +104,41 @@ export type ProjectSummary = {
   mcp_visible: boolean;
 };
 
+export type Acceptance = {
+  file?: string;
+  command?: string;
+  url?: string;
+  artifact_id?: number;
+  review?: boolean;
+  confirm?: boolean;
+};
+export type Receipt = {
+  id: number;
+  revision: number;
+  attempt_id: number;
+  tool: string;
+  state: string;
+  target: string;
+  size_bytes: number;
+  sha256: string;
+  exit_code?: number;
+  http_status?: number;
+  started_at: string;
+};
+export type DependencyChoice = { artifact_id: number; import: boolean; inherit: boolean; latest: boolean };
+export type TaskDependency = DependencyChoice & {
+  name: string;
+  source_task?: number;
+  source_path: string;
+  workspace_path?: string;
+  version: number;
+  sha256: string;
+  size: number;
+};
 export type Exploration = {
+  dependencies?: TaskDependency[];
+  research_period?: number;
+  revision?: number;
   goals: number;
   met: number;
   running: number;
@@ -127,6 +161,8 @@ export type Exploration = {
 };
 
 export type ExplorationNode = {
+  revision?: number;
+  attempt_id?: number;
   id: number;
   exploration_id: number;
   kind: string;
@@ -161,6 +197,8 @@ export type TaskConstraint = {
 };
 
 export type ExplorationGraph = {
+  goal_checks?: Record<number, string>;
+  deliveries?: { goal_id: number; fact_id: number; revision: number; name: string; sha256: string }[];
   approval_states?: Record<number, string>;
   nodes: ExplorationNode[];
   edges: ExplorationEdge[];
@@ -616,6 +654,8 @@ export async function listExplorations(projectId?: string | number): Promise<Exp
 }
 
 export function createExploration(payload: {
+  dependencies?: DependencyChoice[];
+  acceptance?: Acceptance;
   project_id: number;
   goal: string;
   description?: string;
@@ -631,8 +671,8 @@ export function resizeExploration(id: number, limit: number) {
   return runtimeMutate<{ max_workers: number }>(`/api/v1/explorations/${id}/workers`, { max_workers: limit }, "PATCH");
 }
 
-export function addExplorationGoal(id: number, summary: string) {
-  return runtimeMutate<{ id: number }>(`/api/v1/explorations/${id}/goals`, { summary });
+export function addExplorationGoal(id: number, summary: string, acceptance?: Acceptance) {
+  return runtimeMutate<{ id: number }>(`/api/v1/explorations/${id}/goals`, { summary, acceptance });
 }
 
 export function getExploration(id: number) {
@@ -641,6 +681,50 @@ export function getExploration(id: number) {
 
 export function getExplorationGraph(id: number) {
   return runtimeFetch<ExplorationGraph>(`/api/v1/explorations/${id}/graph`);
+}
+
+export type WorkerHistoryItem = {
+  intent_id: number;
+  revision: number;
+  attempt_id?: number;
+  owner?: string;
+  state: string;
+  summary?: string;
+  detail?: string;
+  blocked_reason?: string;
+  output?: string;
+  last_error?: string;
+  latest?: string;
+  steps: number;
+  current: boolean;
+  started_at?: string | null;
+  finished_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+};
+
+export type WorkerHistoryPage = { items: WorkerHistoryItem[]; has_more: boolean };
+
+export async function getExplorationWorkerHistory(
+  id: number,
+  {
+    before = 0,
+    limit = 50,
+    q = "",
+    scope = "historical",
+  }: { before?: number; limit?: number; q?: string; scope?: "historical" | "current" | "all" } = {},
+): Promise<WorkerHistoryPage> {
+  const params = new URLSearchParams({
+    before: String(before),
+    limit: String(limit),
+    scope,
+  });
+  const trimmed = q.trim();
+  if (trimmed) params.set("q", trimmed);
+  const res = await runtimeFetch<Partial<WorkerHistoryPage>>(
+    `/api/v1/explorations/${id}/worker-history?${params.toString()}`,
+  );
+  return { items: res.items ?? [], has_more: !!res.has_more };
 }
 
 export type TodoStatus = "pending" | "in_progress" | "completed" | (string & {});

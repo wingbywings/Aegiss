@@ -19,3 +19,7 @@
 - [06 · 统一能力注册中心](Aegiss/06-CapabilitySystem.md)
 - [07 · 验收与能力隔离](Aegiss/07-EvaluationAndEvolution.md)
 - [09 · 数据库设计与迁移协议](Aegiss/09-DatabaseDesign.md)
+
+## 三、开发规划
+
+- [12 · 开发路线图建议](Aegiss/12-Roadmap.md) · 任务验收、跨期成果复用、自动运行的开发顺序与验收用例

@@ -1,4 +1,5 @@
 "use client";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
@@ -22,9 +23,12 @@ import {
 
 import { ApprovalFocus, ApprovalHistory } from "@/components/console/approval-records";
 import { DeleteResource } from "@/components/console/delete-resource";
+import { ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ArtifactLibrary } from "@/components/console/domain-library";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
+import { ResearchTaskPanel } from "@/components/console/research-continue";
+import { DependencyList } from "@/components/console/task-dependencies";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
 import { Button } from "@/components/ui/button";
@@ -45,6 +49,10 @@ import {
   resizeExploration,
 } from "@/lib/runtime-api";
 
+import { AcceptanceFields, acceptanceFrom, EvidenceDetails, ExecutionHistory, GoalCheckLabel } from "./acceptance";
+import { showExternalAgents } from "./m4-ui";
+import { NativeJobs } from "./native-jobs";
+import { PriceComparison } from "./price-comparison";
 import { Sessions } from "./sessions";
 import { field, TaskControls, TaskStatus } from "./task-controls";
 
@@ -174,18 +182,23 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   const current = tabs.find((x) => x[0] === params.get("tab"))?.[0] ?? "sessions";
   const pending = Object.values(graph?.approval_states ?? {}).filter((s) => s === "pending").length;
 
+  const [imports, setImports] = useState(0);
+  const [fileChanges, setFileChanges] = useState(0);
   const [session, setSession] = useState("mainagent");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
   const [workerError, setWorkerError] = useState("");
   const [goalError, setGoalError] = useState("");
+  const overviewGoals = graph?.nodes.filter((n) => n.kind === "goal") ?? [];
+  const pagedGoals = usePagedItems(overviewGoals, `${id}-${overviewGoals.length}`);
+  const pagedConstraints = usePagedItems(graph?.constraints ?? [], `${id}-${graph?.constraints.length ?? 0}`);
   // Tabs share a static route. Keep the selected worker mounted in TaskDetail
   // while updating the query without a server navigation.
   const changeTab = (v: string) => window.history.replaceState(null, "", `${base}&id=${id}&tab=${v}`);
   const top = (
     <Link
       href={base}
-      className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+      className="inline-flex shrink-0 items-center gap-1 text-muted-foreground text-sm hover:text-foreground"
     >
       <ArrowLeft className="size-4" />
       {t("任务列表", "Tasks")}
@@ -208,14 +221,14 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
         <div className="flex min-w-0 basis-full items-center gap-2 md:flex-1">
           {top}
           <span className="text-muted-foreground">/</span>
-          <span className="font-mono text-xs text-muted-foreground">#{id}</span>
-          <h1 className="truncate text-sm font-semibold" title={task.goal}>
+          <span className="font-mono text-muted-foreground text-xs">#{id}</span>
+          <h1 className="truncate font-semibold text-sm" title={task.goal}>
             {task.goal}
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <TaskStatus task={task} />
-          <span className="text-xs text-muted-foreground">
+          <span className="text-muted-foreground text-xs">
             {task.met}/{task.goals} {t("目标", "goals")} · {task.running}/{task.max_workers} {copy.tasks.worker}
           </span>
           <TaskControls task={task} reload={reload} />
@@ -238,13 +251,13 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                 <TabsTrigger className="px-3" key={key} value={key}>
                   <Icon />
                   {title}
-                  {key === "intercept" && pending > 0 ? " (" + pending + ")" : ""}
+                  {key === "intercept" && pending > 0 ? ` (${pending})` : ""}
                 </TabsTrigger>
               ))}
             </TabsList>
           </div>
-          <span className="hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-            <span className={"size-1.5 rounded-full " + (online ? "bg-emerald-500" : "bg-amber-500")} />
+          <span className="hidden shrink-0 items-center gap-1.5 text-muted-foreground text-xs sm:flex">
+            <span className={`size-1.5 rounded-full${online ? "bg-emerald-500" : "bg-amber-500"}`} />
             {online ? t("实时", "Live") : t("连接中", "Connecting")} · {t("轮次", "Round")} {task.round_no}
           </span>
         </div>
@@ -264,10 +277,11 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           />
         </TabsContent>
         <TabsContent value="overview" className="space-y-4">
-          <section className="space-y-3 rounded-lg border bg-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-semibold">{t("任务信息", "Task information")}</h2>
-              {["open", "paused"].includes(task.status) && (
+          <ModuleCard
+            tone="sky"
+            title={t("任务信息", "Task information")}
+            actions={
+              ["open", "paused"].includes(task.status) ? (
                 <form
                   key={task.max_workers}
                   className="flex items-center gap-2"
@@ -303,54 +317,111 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                     {t("应用", "Apply")}
                   </Button>
                 </form>
-              )}
-            </div>
+              ) : undefined
+            }
+          >
             {workerError && (
               <p className="text-destructive" role="alert">
                 {workerError}
               </p>
             )}
-            <p className="whitespace-pre-wrap wrap-anywhere">{task.goal}</p>
-            {task.description && (
-              <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">{task.description}</p>
-            )}
-            <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
-              <span>
-                {t("创建于", "Created")} {new Date(task.created_at).toLocaleString(locale)}
-              </span>
-              <span>
-                {t("截止时间", "Deadline")}{" "}
-                {task.deadline_unix ? new Date(task.deadline_unix * 1000).toLocaleString(locale) : t("不限时", "None")}
-              </span>
-              <span>Token {summary.tokens.toLocaleString()}</span>
-            </div>
-            {task.summary && <p className="whitespace-pre-wrap wrap-anywhere border-t pt-3">{task.summary}</p>}
-          </section>
-          <section className="space-y-3 rounded-lg border bg-card p-5">
-            <h2 className="font-semibold">
-              {t("目标与证据", "Goals and evidence")} · {task.met}/{task.goals}
-            </h2>
-            {!goals.length && <p className="text-xs text-muted-foreground">{copy.emptyState}</p>}
-            {goals.map((n) => {
+            <ModuleBlock title={t("目标与描述", "Goal and description")}>
+              <p className="wrap-anywhere whitespace-pre-wrap">{task.goal}</p>
+              {task.description && (
+                <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground">{task.description}</p>
+              )}
+              <DependencyList items={task.dependencies} />
+            </ModuleBlock>
+            <ModuleBlock title={t("运行参数", "Runtime")}>
+              <div className="flex flex-wrap gap-4 text-muted-foreground text-xs">
+                <span>
+                  {t("创建于", "Created")} {new Date(task.created_at).toLocaleString(locale)}
+                </span>
+                <span>
+                  {t("截止时间", "Deadline")}{" "}
+                  {task.deadline_unix
+                    ? new Date(task.deadline_unix * 1000).toLocaleString(locale)
+                    : t("不限时", "None")}
+                </span>
+                <span>Token {summary.tokens.toLocaleString()}</span>
+                <span>
+                  {t("修订", "Revision")} {task.revision ?? 1}
+                </span>
+              </div>
+            </ModuleBlock>
+          </ModuleCard>
+          <ModuleCard tone="indigo" title={t("修订与执行记录", "Revisions and execution")}>
+            <ExecutionHistory key={id} task={id} />
+          </ModuleCard>
+          {!task.research_period && (
+            <ModuleCard tone="amber" title={t("核对与试点", "Checks and pilots")}>
+              <PriceComparison
+                key={`${id}-${task.revision}`}
+                id={id}
+                revision={task.revision ?? 1}
+                active={task.status === "open"}
+              />
+              {showExternalAgents && (
+                <NativeJobs
+                  key={`native-${id}-${task.revision}`}
+                  id={id}
+                  revision={task.revision ?? 1}
+                  active={task.status === "open"}
+                  openFiles={() => changeTab("files")}
+                />
+              )}
+            </ModuleCard>
+          )}
+          {(!!graph.deliveries?.length || !!task.summary) && (
+            <ModuleCard tone="emerald" title={t("交付与摘要", "Deliveries and summary")}>
+              {graph.deliveries?.map((file) => (
+                <a
+                  key={`${file.goal_id}-${file.fact_id}`}
+                  className="wrap-anywhere block text-sm underline"
+                  download
+                  href={`/api/v1/explorations/${id}/deliveries/${file.goal_id}/${file.fact_id}`}
+                  title={file.sha256}
+                >
+                  {t("已验收快照", "Accepted snapshot")} · R{file.revision} · {file.name}
+                </a>
+              ))}
+              {task.summary && <p className="wrap-anywhere whitespace-pre-wrap">{task.summary}</p>}
+            </ModuleCard>
+          )}
+          <ResearchTaskPanel project={String(task.project_id)} task={id} />
+          <ModuleCard
+            tone="teal"
+            title={
+              <>
+                {t("目标与证据", "Goals and evidence")} · {task.met}/{task.goals}
+              </>
+            }
+          >
+            {!goals.length && <p className="text-muted-foreground text-xs">{copy.emptyState}</p>}
+            {pagedGoals.items.map((n) => {
               const resolution = field(n, "resolution");
               const evidence = graph.edges
                 .filter((e) => e.dst_id === n.id && e.rel === "proves")
                 .map((e) => proofs.get(e.src_id))
                 .filter((f) => f !== undefined);
               return (
-                <details key={n.id} className="group border-t pt-3">
+                <details
+                  key={n.id}
+                  className="group rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+                >
                   <summary className="flex cursor-pointer list-none items-start gap-2 [&::-webkit-details-marker]:hidden">
                     {n.state === "met" ? (
                       <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600" />
                     ) : (
                       <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     )}
-                    <span className="min-w-0 flex-1 wrap-anywhere">
-                      #{n.id} {field(n)}
+                    <span className="wrap-anywhere min-w-0 flex-1">
+                      #{n.id} {field(n)} <GoalCheckLabel state={graph.goal_checks?.[n.id]} />
                     </span>
                     <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
                   </summary>
-                  <div className="mt-2 ml-6 space-y-2 wrap-anywhere text-xs">
+                  <div className="wrap-anywhere mt-2 ml-6 space-y-2 text-xs">
+                    <EvidenceDetails task={id} node={n} reload={reload} />
                     {resolution && <p className="text-muted-foreground">{resolution}</p>}
                     {!resolution && !evidence.length && (
                       <p className="text-muted-foreground">{t("暂无证据", "No evidence yet")}</p>
@@ -360,76 +431,108 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                         <p className="mb-1 text-muted-foreground">
                           {field(f, "review_result") === "passed"
                             ? t("独立复核通过", "Independent review passed")
-                            : t("执行证据", "Execution evidence")}
-                          {evidenceSources.has(f.id) &&
-                            " · " + t("工作项", "Intent") + " #" + evidenceSources.get(f.id)}
+                            : (f.payload as { receipts?: unknown[] })?.receipts?.length
+                              ? t("已关联回执", "Linked receipts")
+                              : t("Agent 说明", "Agent report")}
+                          {evidenceSources.has(f.id) && ` · ${t("工作项", "Intent")} #${evidenceSources.get(f.id)}`}
                         </p>
+                        {f.attempt_id ? (
+                          <p>
+                            {t("执行尝试", "Attempt")} #{f.attempt_id}
+                          </p>
+                        ) : (
+                          <p>{t("历史证据", "Legacy evidence")}</p>
+                        )}
                         #{f.id} · {field(f)}
                         <p className="mt-1 whitespace-pre-wrap">{field(f, "evidence") || field(f, "detail")}</p>
+                        <EvidenceDetails task={id} node={f} reload={reload} />
                       </div>
                     ))}
                   </div>
                 </details>
               );
             })}
+            <ListPager
+              page={pagedGoals.page}
+              pages={pagedGoals.pages}
+              total={pagedGoals.total}
+              onPage={pagedGoals.setPage}
+            />
             {task.status === "open" && (
-              <form
-                className="flex gap-2"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!goal.trim() || busy) return;
-                  setBusy(true);
-                  setGoalError("");
-                  try {
-                    await addExplorationGoal(id, goal.trim());
-                    setGoal("");
-                    await reload();
-                  } catch (e) {
-                    setGoalError(String(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <Input
-                  maxLength={3000}
-                  placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
-                  value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
-                />
-                <Button type="submit" disabled={!goal.trim() || busy}>
-                  <Plus />
-                  {t("新增目标", "Add goal")}
-                </Button>
-              </form>
+              <ModuleBlock title={t("追加目标", "Add a goal")}>
+                <form
+                  className="flex gap-2"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!goal.trim() || busy) return;
+                    setBusy(true);
+                    setGoalError("");
+                    try {
+                      const form = e.currentTarget;
+                      await addExplorationGoal(id, goal.trim(), acceptanceFrom(new FormData(form)));
+                      form.reset();
+                      setGoal("");
+                      await reload();
+                    } catch (e) {
+                      setGoalError(String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <Input
+                      maxLength={3000}
+                      placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
+                      value={goal}
+                      onChange={(e) => setGoal(e.target.value)}
+                    />
+                    <AcceptanceFields />
+                  </div>
+                  <Button type="submit" disabled={!goal.trim() || busy}>
+                    <Plus />
+                    {t("新增目标", "Add goal")}
+                  </Button>
+                </form>
+              </ModuleBlock>
             )}
             {goalError && (
               <p role="alert" className="text-destructive">
                 {goalError}
               </p>
             )}
-          </section>
-          <section className="space-y-3 rounded-lg border bg-card p-5">
-            <h2 className="font-semibold">{copy.tasks.constraintsTitle}</h2>
-            {!graph.constraints.length && <p className="text-xs text-muted-foreground">{copy.emptyState}</p>}
-            {graph.constraints.map((c) => (
-              <p key={c.id} className="wrap-anywhere">
+          </ModuleCard>
+          <ModuleCard tone="rose" title={copy.tasks.constraintsTitle}>
+            {!graph.constraints.length && <p className="text-muted-foreground text-xs">{copy.emptyState}</p>}
+            {pagedConstraints.items.map((c) => (
+              <p
+                key={c.id}
+                className="wrap-anywhere rounded-lg border border-background/70 bg-background/75 px-3 py-2 dark:border-white/10 dark:bg-background/40"
+              >
                 {constraintModeLabel(locale, c.mode)} · {c.rule}
               </p>
             ))}
-          </section>
+            <ListPager
+              page={pagedConstraints.page}
+              pages={pagedConstraints.pages}
+              total={pagedConstraints.total}
+              onPage={pagedConstraints.setPage}
+            />
+          </ModuleCard>
         </TabsContent>
         <TabsContent value="graph">
-          <ExplorationGraphView
-            explorationId={id}
-            graph={graph}
-            onReload={reload}
-            readOnly={task.status !== "open"}
-            onSelect={(n) => {
-              setSession(String(n));
-              changeTab("sessions");
-            }}
-          />
+          <ModuleCard tone="indigo" title={t("探索图", "Exploration graph")}>
+            <ExplorationGraphView
+              explorationId={id}
+              graph={graph}
+              onReload={reload}
+              readOnly={task.status !== "open"}
+              onSelect={(n) => {
+                setSession(String(n));
+                changeTab("sessions");
+              }}
+            />
+          </ModuleCard>
         </TabsContent>
         <TabsContent value="memory">
           <DomainKnowledge
@@ -439,15 +542,45 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           />
         </TabsContent>
         <TabsContent value="files" className="space-y-4">
-          <ArtifactLibrary project={project} task={id} />
-          <WorkspaceFileExplorer project={project} mode="exploration" targetId={id} taskStatus={task.status} />
+          <ModuleCard tone="violet" title={t("任务成果库", "Task library")}>
+            <ArtifactLibrary
+              embedded
+              project={project}
+              task={id}
+              current={task}
+              onChanged={reload}
+              onImported={() => setImports((n) => n + 1)}
+              fileChanges={fileChanges}
+            />
+          </ModuleCard>
+          <ModuleCard tone="sky" title={t("任务工作区", "Task workspace")}>
+            <WorkspaceFileExplorer
+              imports={imports}
+              task={task}
+              onImported={() => {
+                setImports((n) => n + 1);
+                setFileChanges((n) => n + 1);
+                void reload();
+              }}
+              onFilesChanged={() => setFileChanges((n) => n + 1)}
+              project={project}
+              mode="exploration"
+              targetId={id}
+            />
+          </ModuleCard>
         </TabsContent>
-        <TabsContent value="intercept">
-          <ApprovalFocus task={id} />
-          <ApprovalHistory key={id} task={id} project={project} />
+        <TabsContent value="intercept" className="space-y-4">
+          <ModuleCard tone="amber" title={t("待处理审批", "Pending approvals")}>
+            <ApprovalFocus task={id} />
+          </ModuleCard>
+          <ModuleCard tone="slate" title={t("审批记录", "Approval history")}>
+            <ApprovalHistory key={id} task={id} project={project} />
+          </ModuleCard>
         </TabsContent>
         <TabsContent value="sandbox">
-          <TaskSandboxControl taskId={id} />
+          <ModuleCard tone="teal" title={copy.tasks.tabSandbox}>
+            <TaskSandboxControl taskId={id} />
+          </ModuleCard>
         </TabsContent>
       </Tabs>
     </div>

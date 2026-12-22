@@ -55,19 +55,23 @@ func memoryDependencyCode(err error) string {
 
 // Drafting and audits share the same live role, lock/fallback policy, redaction
 // and usage attribution. Neither call receives tools or conversation history from other agents.
-func memoryAgent(ctx context.Context, engine *execution.Engine, p int64) (context.Context, llm.Provider, func(string) string, error) {
+func memoryAgent(ctx context.Context, engine *execution.Engine, p int64) (context.Context, llm.Provider, func(string) string, string, error) {
 	provider, err := memoryModel(ctx, engine)
 	if err != nil {
-		return ctx, nil, nil, err
+		return ctx, nil, nil, "", err
+	}
+	thinking := "disabled"
+	if role, roleErr := engine.Store.GlobalRole(ctx, "memory"); roleErr == nil {
+		thinking = db.RequestThinking(role.ThinkingDisabled)
 	}
 	var clean func(string) string
 	if engine.ProjectRedactor != nil {
 		clean, err = engine.ProjectRedactor(ctx, p)
 		if err != nil {
-			return ctx, nil, nil, err
+			return ctx, nil, nil, "", err
 		}
 	}
-	return llmrec.WithAttribution(ctx, llmrec.Attribution{ProjectID: p, Worker: "memory"}), provider, clean, nil
+	return llmrec.WithAttribution(ctx, llmrec.Attribution{ProjectID: p, Worker: "memory"}), provider, clean, thinking, nil
 }
 
 // RunKnowledgeAudits runs one audit batch at a time for the lifetime of the server.
@@ -116,17 +120,16 @@ func (s *LiveEngine) auditOnce(ctx context.Context) error {
 		s.auditProject, s.cancelAudit = 0, nil
 		s.auditMu.Unlock()
 	}()
-	call, provider, clean, err := memoryAgent(call, engine, b.Project)
+	call, provider, clean, thinking, err := memoryAgent(call, engine, b.Project)
 	var results []db.AuditResult
 	if err == nil {
-		results, err = agentrt.AuditKnowledge(call, provider, b.Pairs, clean)
+		results, err = agentrt.AuditKnowledge(call, provider, b.Pairs, clean, thinking)
 	}
 	if errors.Is(call.Err(), context.Canceled) {
 		return nil
 	}
 	if err != nil {
-		// Provider errors can contain prompt fragments. Never log those here.
-		log.Printf("[memory] audit failed for domain %d; check the memory model or response format", b.Project)
+		log.Printf("[memory] audit failed for domain %d: %s", b.Project, draftFailureReason(err))
 		return s.store.FailAudit(ctx, b)
 	}
 	return s.store.CompleteAudit(ctx, b, results)

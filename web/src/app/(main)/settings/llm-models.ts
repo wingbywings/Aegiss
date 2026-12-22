@@ -106,6 +106,23 @@ export function draftRequest(draft: LLMProfile, key: string) {
   };
 }
 
+// Empty advanced metrics keep these runtime defaults. Zero is stored for an
+// unset window, output cap, or rate limit, so the form shows the default instead.
+export const llmAdvancedMetricDefaults = {
+  context_window_k: "200",
+  max_tokens: "32768",
+  rate_per_second: "0",
+  rate_per_minute: "0",
+} as const;
+
+export function llmAdvancedMetricValue(
+  field: keyof typeof llmAdvancedMetricDefaults | "input_micros" | "output_micros",
+  value: number | undefined,
+) {
+  if (field === "input_micros" || field === "output_micros") return value ?? "";
+  return value ? String(value) : "";
+}
+
 export type ModelHealthAlertLevel = "none" | "fallback" | "open";
 
 export function modelHealthAlertLevel(

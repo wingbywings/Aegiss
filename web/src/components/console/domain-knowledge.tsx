@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -20,9 +20,11 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   X,
 } from "lucide-react";
 
+import { ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { KnowledgeAudit, useKnowledgeAudit } from "@/components/console/knowledge-audit";
 import type { KnowledgeGraphProps } from "@/components/console/knowledge-graph";
 import {
@@ -33,7 +35,14 @@ import {
   ScopeFields,
   ScopeSummary,
 } from "@/components/console/knowledge-scope";
-import { categories, MemoryAgent, type MemoryDraft, requestMemoryDraft } from "@/components/console/memory-agent";
+import {
+  categories,
+  MemoryAgent,
+  type MemoryDraft,
+  memoryCallError,
+  requestMemoryDraft,
+} from "@/components/console/memory-agent";
+import { MemoryBatchReview } from "@/components/console/memory-batch-review";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -44,11 +53,334 @@ import { recallReasons } from "@/lib/knowledge-copy";
 import { useLocale } from "@/lib/locale";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
+type TaskQuality = {
+  task_status: string;
+  revision: number;
+  current_revision: number;
+  revisions: number[];
+  research_version?: number;
+  recalled_versions: number;
+  cited_versions: number;
+  linked_versions: number;
+  corrections: number;
+  pending_corrections: number;
+  rows: {
+    id: number;
+    subject: string;
+    predicate: string;
+    recalls: number;
+    reported: number;
+    cited: number;
+    provisional: number;
+    linked: number;
+    pending_corrections: number;
+  }[];
+  feedback: {
+    id: number;
+    version_id: number;
+    kind: string;
+    fact_id?: number;
+    conclusion: string;
+    reason?: string;
+    correction?: string;
+    candidate_id?: number;
+    operator?: string;
+    recall_use_id?: number;
+    attempt_id?: number;
+    grounded: boolean;
+    provisional: boolean;
+  }[];
+};
+
+function TaskKnowledgeQuality({
+  task,
+  finished,
+  inspect,
+}: {
+  task: number;
+  finished?: boolean;
+  inspect: (id: number) => void;
+}) {
+  const { locale } = useLocale();
+  const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  const [data, setData] = useState<TaskQuality>();
+  const [failed, setFailed] = useState(false);
+  const [refreshKey, refresh] = useState(0);
+  const [revision, setRevision] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload immediately on manual refresh
+  useEffect(() => {
+    const abort = new AbortController();
+    const load = () =>
+      runtimeFetch<TaskQuality>(
+        `/api/v1/explorations/${task}/knowledge-quality${revision ? `?revision=${revision}` : ""}`,
+        {
+          signal: abort.signal,
+          cache: "no-store",
+        },
+      )
+        .then((result) => {
+          if (!abort.signal.aborted) {
+            setData(result);
+            setFailed(false);
+          }
+        })
+        .catch(() => {
+          if (!abort.signal.aborted) setFailed(true);
+        });
+    void load();
+    const timer = setInterval(load, finished ? 30000 : 7000);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+    };
+  }, [task, finished, refreshKey, revision]);
+  if (!data && !failed) return null;
+  return (
+    <div className="space-y-3 rounded-lg border p-3 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <strong>{t("本任务的记忆使用", "Memory use in this task")}</strong>
+        <div className="flex flex-wrap items-center gap-2">
+          {data && data.revisions.length > 1 && (
+            <select
+              aria-label={t("任务修订", "Task revision")}
+              className="bg-background h-8 rounded-md border px-2 text-xs"
+              value={revision}
+              onChange={(event) => setRevision(Number(event.target.value))}
+            >
+              <option value={0}>
+                {t("当前修订", "Current revision")} #{data.current_revision}
+              </option>
+              {data.revisions
+                .filter((rev) => rev !== data.current_revision)
+                .map((rev) => (
+                  <option key={rev} value={rev}>
+                    {t("历史修订", "Historical revision")} #{rev}
+                  </option>
+                ))}
+            </select>
+          )}
+          <Button size="sm" variant="outline" onClick={() => refresh((n) => n + 1)}>
+            <RefreshCw />
+            {t("刷新", "Refresh")}
+          </Button>
+        </div>
+      </div>
+      {failed && <p role="alert">{t("记忆使用记录读取失败，请重试。", "Could not load memory use. Retry.")}</p>}
+      {data && (
+        <>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {[
+              [t("召回版本", "Recalled versions"), data.recalled_versions],
+              [t("有证据的引用", "Evidence-backed citations"), data.cited_versions],
+              [t("进入研究结果", "Linked to research result"), data.linked_versions],
+              [t("纠错／冲突", "Corrections / conflicts"), data.corrections],
+            ].map(([label, count]) => (
+              <div className="rounded border p-2" key={label}>
+                <div className="text-muted-foreground text-xs">{label}</div>
+                <div className="font-semibold text-xl">{count}</div>
+              </div>
+            ))}
+          </div>
+          <p className="text-muted-foreground text-xs">
+            {t(
+              `按修订 #${data.revision} 统计。引用须关联本次召回、已完成尝试和观察事实。进入结果表示事实及对应回执或来源检查被已校验研究版本引用。`,
+              `Counts cover revision #${data.revision}. Evidence-backed citations link a recall to a completed attempt and observed fact. Linked citations reference facts and matching receipts or source checks in the validated research result.`,
+            )}
+            {data.research_version ? ` · ${t("研究版本", "Research version")} #${data.research_version}` : ""}
+            {data.pending_corrections ? ` · ${t("待审纠错", "Pending corrections")} ${data.pending_corrections}` : ""}
+          </p>
+          {!!data.rows.length && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-muted-foreground">
+                  <tr>
+                    <th>{t("记忆", "Memory")}</th>
+                    <th>{t("召回", "Recalls")}</th>
+                    <th>{t("引用", "Cited")}</th>
+                    <th>{t("进入结果", "Linked")}</th>
+                    <th>{t("待审纠错", "Pending corrections")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rows.map((row) => (
+                    <tr key={row.id} className="border-t">
+                      <td className="py-2">
+                        <button type="button" className="text-left underline" onClick={() => inspect(row.id)}>
+                          {row.subject} · {row.predicate} #{row.id}
+                        </button>
+                      </td>
+                      <td>{row.recalls}</td>
+                      <td>
+                        {row.cited}
+                        {row.provisional ? ` (+${row.provisional} ${t("进行中", "running")})` : ""}
+                        {row.reported > row.cited + row.provisional
+                          ? ` (+${row.reported - row.cited - row.provisional} ${t("未关联", "unlinked")})`
+                          : ""}
+                      </td>
+                      <td>{row.linked}</td>
+                      <td>{row.pending_corrections}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {!!data.feedback.length && (
+            <details>
+              <summary className="cursor-pointer font-medium">
+                {t("引用和纠错明细", "Citation and correction details")}
+              </summary>
+              <div className="mt-2 space-y-2">
+                {data.feedback.map((item) => (
+                  <div key={item.id} className="space-y-1 rounded border p-2">
+                    <div className="flex flex-wrap gap-2">
+                      <Badge variant="outline">
+                        {item.kind === "cited"
+                          ? t("引用", "Citation")
+                          : item.kind === "correction"
+                            ? t("纠错", "Correction")
+                            : item.kind === "conflict"
+                              ? t("冲突", "Conflict")
+                              : item.kind}
+                      </Badge>
+                      <button className="underline" type="button" onClick={() => inspect(item.version_id)}>
+                        #{item.version_id}
+                      </button>
+                      {item.fact_id && (
+                        <span>
+                          {t("事实", "Fact")} #{item.fact_id}
+                        </span>
+                      )}
+                      {item.operator && (
+                        <span className="text-muted-foreground">
+                          {item.operator === "operator" ? t("人工审阅", "Operator review") : item.operator}
+                        </span>
+                      )}
+                      {item.recall_use_id && (
+                        <span className="text-muted-foreground">
+                          {t("召回记录", "Recall record")} #{item.recall_use_id}
+                        </span>
+                      )}
+                      <span className="text-muted-foreground">
+                        {item.grounded
+                          ? t("有本期证据", "Grounded")
+                          : item.provisional
+                            ? t("尝试进行中", "Attempt running")
+                            : t("未关联本期证据", "Unlinked evidence")}
+                      </span>
+                    </div>
+                    <p>{item.conclusion || item.reason}</p>
+                    {item.correction && (
+                      <p>
+                        {t("建议修订", "Proposed correction")} · {item.correction}
+                      </p>
+                    )}
+                    {item.candidate_id && (
+                      <button type="button" className="underline" onClick={() => inspect(item.candidate_id!)}>
+                        {t("审阅纠错候选", "Review correction candidate")} #{item.candidate_id}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function KnowledgeFeedbackPanel({ project, version, task }: { project: string; version: number; task?: number }) {
+  const zh = useLocale().locale === "zh";
+  const t = (a: string, b: string) => (zh ? a : b);
+  const [rows, setRows] =
+    useState<{ id: number; kind: string; conclusion?: string; reason?: string; correction?: string }[]>();
+  const [correction, setCorrection] = useState("");
+  const [fact, setFact] = useState("");
+  const factInputId = useId();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    runtimeFetch<typeof rows>(`/api/v1/projects/${project}/knowledge/${version}/feedback`)
+      .then(setRows)
+      .catch(() => setRows([]));
+  }, [project, version]);
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <strong>{t("结论反馈", "Conclusion feedback")}</strong>
+      <p className="text-muted-foreground">
+        {t(
+          "召回不等于被结论引用。过期、冲突和纠正会保留原版本并进入审阅。",
+          "Recall is not a citation. Expiry, conflict and correction keep the original version for review.",
+        )}
+      </p>
+      {(rows ?? []).map((row) => (
+        <p key={row.id}>
+          {row.kind} · {row.conclusion || row.correction || row.reason}
+        </p>
+      ))}
+      <Textarea
+        value={correction}
+        onChange={(e) => setCorrection(e.target.value)}
+        placeholder={t("提交纠正", "Submit a correction")}
+      />
+      {task && (
+        <label className="block text-xs" htmlFor={factInputId}>
+          {t("本任务的观察事实编号（可选）", "Current observed fact ID (optional)")}
+          <Input
+            id={factInputId}
+            type="number"
+            min={1}
+            value={fact}
+            onChange={(e) => setFact(e.target.value)}
+            placeholder={t("关联已完成尝试的事实", "Link a completed attempt's fact")}
+          />
+        </label>
+      )}
+      {error && (
+        <p role="alert">
+          {t(
+            "纠错失败，请核对事实是否属于本任务、已确认并含成功回执。",
+            "Correction failed. Check that the fact belongs to this task and has completed evidence.",
+          )}
+        </p>
+      )}
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={saving || !correction.trim()}
+        onClick={() => {
+          setSaving(true);
+          setError(false);
+          runtimeMutate(`/api/v1/projects/${project}/knowledge/${version}/feedback`, {
+            kind: "correction",
+            correction,
+            reason: "user correction",
+            ...(task && fact ? { exploration_id: task, fact_id: Number(fact) } : {}),
+          })
+            .then(async () => {
+              setCorrection("");
+              setFact("");
+              setRows(await runtimeFetch<typeof rows>(`/api/v1/projects/${project}/knowledge/${version}/feedback`));
+            })
+            .catch(() => setError(true))
+            .finally(() => setSaving(false));
+        }}
+      >
+        {t("提交纠正并生成待审候选", "Submit correction for review")}
+      </Button>
+    </div>
+  );
+}
+
 type Props = { project: string; task?: number; finished?: boolean };
 type RecallReason = {
   hints?: string[];
   role_match?: boolean;
   predicate_match?: boolean;
+  focus_match?: boolean;
+  focus_hints?: string[];
   kind: string;
   label?: string;
   semantic?: number;
@@ -63,11 +395,14 @@ type RecallStatus = {
   total?: number;
   enabled: boolean;
 };
+type Extraction = { state: string; added: number; legacy: number };
 type Entry = MemoryDraft & {
+  sources?: { kind: string; id: number; revision: number; section?: string; digest?: string }[];
   reason?: RecallReason;
   id: number;
   version: number;
   prior?: number;
+  merged_into?: number;
   truncated?: boolean;
   subject_id?: number;
   object_id?: number;
@@ -237,6 +572,9 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
     const parts = [t(...recallReasons[reason.kind])];
     if (reason.label) parts.push(reason.label);
     if (reason.hints?.length) parts.push(`${t("场景匹配", "Scope match")} · ${reason.hints.join(" / ")}`);
+    if (reason.focus_match) parts.push(t("当前子任务实体命中", "Current intent entity match"));
+    if (reason.focus_hints?.length)
+      parts.push(`${t("子任务操作匹配", "Intent operation match")} · ${reason.focus_hints.join(" / ")}`);
     if (reason.role_match) parts.push(t("角色偏好", "Role preference"));
     if (reason.predicate_match) parts.push(t("关系匹配", "Relation match"));
     if (reason.character != null) {
@@ -275,6 +613,38 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
   const candidate = review?.state === "pending" ? review : undefined;
   const draft = candidate ? details : (review ?? details);
   const prefill = useRef<AbortController | null>(null);
+  const [batch, setBatch] = useState<"open" | "hidden">();
+  const [batchResolved, setBatchResolved] = useState<Record<number, "saved" | "rejected">>({});
+  const batchEdit = useRef<number>(undefined);
+  const [extraction, setExtraction] = useState<Extraction>();
+  const extracting = extraction?.state === "queued" || extraction?.state === "running";
+  useEffect(() => {
+    if (!finished || !task) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const info = await runtimeFetch<Extraction>(`${root}/extract?task=${task}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (controller.signal.aborted) return;
+        setExtraction(info);
+        if (info.state === "queued" || info.state === "running") {
+          timer = setTimeout(check, 3000);
+        } else if (extracting) {
+          page([]);
+        }
+      } catch {
+        if (!controller.signal.aborted && extracting) timer = setTimeout(check, 6000);
+      }
+    };
+    void check();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [finished, task, root, extracting]);
   const [prefillError, setPrefillError] = useState("");
   useEffect(() => () => prefill.current?.abort(), []);
   const [uses, trace] = useState<{ id: number; rows: Receipt[]; more: boolean; evidence?: string }>();
@@ -295,6 +665,7 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
   );
   const query = params.toString();
   const items = result?.key === query ? result.rows : [];
+  const paged = usePagedItems(items, query);
   const auditEnabled = !task && recall.audit_enabled;
   const audit = useKnowledgeAudit(auditEnabled ? root : undefined);
   const refresh = (cursors: number[] = []) => {
@@ -363,6 +734,10 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
     prefill.current?.abort();
     setDetails(undefined);
     edit(undefined);
+    if (batchEdit.current !== undefined) {
+      batchEdit.current = undefined;
+      setBatch("open");
+    }
   }
   async function startReview(item: Entry) {
     notice("");
@@ -389,7 +764,10 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       setPrefillError(
         err instanceof RuntimeAPIError && err.code === "no_llm_configured"
           ? t("记忆管理助手暂无可用模型。", "No model is available for the memory agent.")
-          : t("记忆管理助手未能填好这条候选。", "The memory agent could not prepare this candidate."),
+          : memoryCallError(err, t, [
+              "记忆管理助手未能填好这条候选。",
+              "The memory agent could not prepare this candidate.",
+            ]),
       );
     }
   }
@@ -410,6 +788,8 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       starts_at: start ? new Date(start).toISOString() : null,
       aliases: aliases("aliases"),
       object_aliases: aliases("object_aliases"),
+      distinct_names: aliases("distinct_names"),
+      object_distinct_names: aliases("object_distinct_names"),
       expires_at: expiry ? new Date(expiry).toISOString() : null,
       artifact_id: Number(form.get("artifact_id") || review?.artifact_id || 0),
     });
@@ -427,7 +807,13 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       const result = await runtimeMutate<{ id: number }>(root + (review ? `/${review.id}/review` : ""), data);
       setDetails(undefined);
       edit(undefined);
-      if (candidate && status === "pending") {
+      if (review && batchEdit.current === review.id) {
+        const saved = review.id;
+        batchEdit.current = undefined;
+        setBatchResolved((m) => ({ ...m, [saved]: "saved" }));
+        setBatch("open");
+        refresh(pages);
+      } else if (candidate && status === "pending") {
         refreshPending(candidate);
       } else {
         reset("hybrid", "all");
@@ -451,6 +837,7 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       return;
     void run(async () => {
       await runtimeMutate(`${root}/${item.id}/${action}`, {});
+      if (action === "reject") setBatchResolved((m) => ({ ...m, [item.id]: "rejected" }));
       if (review?.id === item.id) cancelReview();
       if (action === "reject" && status === "pending") {
         refreshPending(item);
@@ -488,7 +875,11 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
     return (
       <article
         key={item.id}
-        className={graph ? "wrap-anywhere min-w-0 space-y-4" : "wrap-anywhere min-w-0 space-y-2 rounded-xl border p-3"}
+        className={
+          graph
+            ? "wrap-anywhere min-w-0 space-y-4"
+            : "wrap-anywhere min-w-0 space-y-2 rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+        }
       >
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Badge
@@ -510,6 +901,18 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
               }}
             >
               {t("查看前版", "Previous")} #{item.prior}
+            </Button>
+          )}
+          {item.merged_into && (
+            <Button
+              size="sm"
+              variant="link"
+              onClick={() => {
+                reset("hybrid", "all");
+                pick(item.merged_into);
+              }}
+            >
+              {t("已并入", "Merged into")} #{item.merged_into}
             </Button>
           )}
           <time className="ml-auto text-muted-foreground">{new Date(item.created_at).toLocaleString()}</time>
@@ -574,10 +977,12 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
         {!graph && <ScopeSummary item={item} />}
         {q.trim() && why(item.reason)}
         {!graph && (
-          <p className="whitespace-pre-wrap">
-            {item.body}
-            {item.truncated ? "…" : ""}
-          </p>
+          <ModuleBlock title={t("结论", "Statement")}>
+            <p className="whitespace-pre-wrap">
+              {item.body}
+              {item.truncated ? "…" : ""}
+            </p>
+          </ModuleBlock>
         )}
         {mode === "summary" && (
           <Button
@@ -598,6 +1003,18 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
               : "flex flex-wrap gap-3 text-muted-foreground text-xs"
           }
         >
+          {item.sources?.map((src) => (
+            <span key={`${src.kind}-${src.id}-${src.section}`} title={src.digest}>
+              {(
+                {
+                  research: t("研究版本", "Research version"),
+                  report: t("报告事实", "Report fact"),
+                  inferred: t("推断线索", "Inference"),
+                } as Record<string, string>
+              )[src.kind] ?? t("事实", "Fact")}{" "}
+              #{src.id} {src.section}
+            </span>
+          ))}
           {!graph && item.applies && (
             <span>
               {t("适用", "Requires")} · {item.applies}
@@ -621,9 +1038,9 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
           )}
         </div>
         {!graph && mode !== "summary" && (
-          <p className="text-muted-foreground text-xs">
-            {t("依据", "Evidence")} · {item.evidence}
-          </p>
+          <ModuleBlock title={t("依据", "Evidence")}>
+            <p className="whitespace-pre-wrap text-muted-foreground text-xs">{item.evidence}</p>
+          </ModuleBlock>
         )}
         <div className="flex flex-wrap gap-2 empty:hidden">
           {(item.state === "pending" || canManageVerifiedEntry(item)) && (
@@ -714,6 +1131,7 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
                 {t("更多记录", "More uses")}
               </Button>
             )}
+            <KnowledgeFeedbackPanel project={project} version={item.id} task={task} />
           </div>
         )}
       </article>
@@ -762,24 +1180,84 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
           {t("刷新", "Refresh")}
         </Button>
         {task && finished && (
+          <>
+            <Button
+              disabled={busy || extracting || review !== undefined || !!batch}
+              size="sm"
+              variant="outline"
+              title={t(
+                "记忆管理助手会读取任务事实、核验报告和研究数据，可能产生模型费用。",
+                "The memory agent uses task facts, verified reports and research data. Model charges may apply.",
+              )}
+              onClick={() =>
+                void run(async () => {
+                  await runtimeMutate(`${root}/extract`, { task });
+                  setExtraction({ state: "queued", added: 0, legacy: extraction?.legacy ?? 0 });
+                  reset("hybrid", "pending");
+                })
+              }
+            >
+              {extracting ? t("助手提炼中…", "Extracting…") : t("从本任务提炼", "Extract from task")}
+            </Button>
+            {extraction?.state === "failed" && (
+              <span role="alert">
+                {t("提炼失败，请检查记忆管理助手配置后重试。", "Extraction failed. Check the memory agent and retry.")}
+              </span>
+            )}
+            {extraction?.state === "done" && (
+              <span className="text-muted-foreground text-sm" role="status">
+                {t("上次新增候选", "Last added")} · {extraction.added}
+              </span>
+            )}
+            {extraction?.state === "done" &&
+              extraction.legacy > 0 &&
+              status === "pending" &&
+              items.some((item) => item.sources?.length) && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || !!batch || review !== undefined}
+                  onClick={() =>
+                    void run(async () => {
+                      if (
+                        !confirm(
+                          t(
+                            "已核对新旧候选？只将旧版逐条复制的待审项移至历史，保留所有审阅决定。",
+                            "Reviewed the new and old drafts? Move only untouched legacy copies to history. Review decisions will be preserved.",
+                          ),
+                        )
+                      )
+                        return;
+                      await runtimeMutate(`${root}/archive-copies`, { task });
+                      setExtraction({ ...extraction, legacy: 0 });
+                      refresh();
+                    })
+                  }
+                >
+                  {t("归档旧候选", "Archive old copies")} · {extraction.legacy}
+                </Button>
+              )}
+          </>
+        )}
+        {task && finished && (
           <Button
-            disabled={busy}
+            disabled={busy || review !== undefined || batch !== undefined}
             size="sm"
             variant="outline"
-            onClick={() =>
-              void run(async () => {
-                const result = await runtimeMutate<{ added: number }>(`${root}/extract`, { task });
-                reset("hybrid", "pending");
-                notice(`${t("新增候选", "New candidates")} · ${result.added}`);
-              })
-            }
+            onClick={() => {
+              notice("");
+              fail("");
+              setBatchResolved({});
+              setBatch("open");
+            }}
           >
-            {t("从本任务提炼", "Extract from task")}
+            <Sparkles />
+            {t("助手批量审阅", "Batch review")}
           </Button>
         )}
         <Button
           size="sm"
-          disabled={busy || review !== undefined}
+          disabled={busy || review !== undefined || batch !== undefined}
           onClick={() => {
             notice("");
             fail("");
@@ -790,14 +1268,26 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
           {t("记录记忆", "New memory")}
         </Button>
       </div>
+      {task && !graph && (
+        <TaskKnowledgeQuality
+          key={task}
+          task={task}
+          finished={finished}
+          inspect={(id) => {
+            reset("hybrid", "all");
+            pick(id);
+          }}
+        />
+      )}
       {!graph && (
-        <>
-          <p className="text-muted-foreground text-xs leading-relaxed">
-            {t(
-              "只有已核实且适用的记忆会进入新上下文。冲突项暂停召回，失败反例只作提醒。任务仍需自行取证。",
-              "Only verified, applicable entries reach new contexts. Conflicts pause recall. Counterexamples are cautions. Verify evidence in each task.",
-            )}
-          </p>
+        <ModuleCard
+          tone="sky"
+          title={t("召回说明", "Recall notes")}
+          description={t(
+            "只有已核实且适用的记忆会进入新上下文。冲突项暂停召回，失败反例只作提醒。任务仍需自行取证。",
+            "Only verified, applicable entries reach new contexts. Conflicts pause recall. Counterexamples are cautions. Verify evidence in each task.",
+          )}
+        >
           <div className="flex flex-wrap gap-4">
             <Link className="underline" href={settingsURL}>
               {t("记忆设置", "Memory settings")}
@@ -817,7 +1307,29 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
               }}
             />
           )}
-        </>
+        </ModuleCard>
+      )}
+      {batch && task && (
+        <MemoryBatchReview
+          root={root}
+          task={task}
+          open={batch === "open"}
+          resolved={batchResolved}
+          onClose={() => {
+            setBatch(undefined);
+            batchEdit.current = undefined;
+            reset("hybrid", "pending");
+          }}
+          onChanged={() => refresh(pages)}
+          onEdit={(c, d) => {
+            batchEdit.current = c.id;
+            setBatch("hidden");
+            notice("");
+            fail("");
+            edit(c as unknown as Entry);
+            setDetails(d);
+          }}
+        />
       )}
       {alignment && (
         <AlignmentDialog
@@ -990,6 +1502,29 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
                   "Separate up to 12 aliases per entity with commas. Check their meaning. Aliases apply to other eligible memories of the same entity in this domain.",
                 )}
               </p>
+              <label htmlFor="knowledge-distinct-names">
+                {t("主体易混淆实体", "Distinct subject names")}
+                <Input
+                  id="knowledge-distinct-names"
+                  name="distinct_names"
+                  defaultValue={draft.distinct_names?.join(", ")}
+                  placeholder={t("例如 Orca Security", "e.g. Orca Security")}
+                />
+              </label>
+              <label htmlFor="knowledge-object-distinct-names">
+                {t("关联易混淆实体", "Distinct related names")}
+                <Input
+                  id="knowledge-object-distinct-names"
+                  name="object_distinct_names"
+                  defaultValue={draft.object_distinct_names?.join(", ")}
+                />
+              </label>
+              <p className="text-muted-foreground text-xs sm:col-span-2">
+                {t(
+                  "仅填写明确属于其他实体的名称，逗号分隔。仅提及其他实体时会避免误召回；同时提及两个实体时仍可比较。",
+                  "List confirmed different entities, separated by commas. Mentioning only a distinct entity avoids a false match. Explicit comparisons remain possible.",
+                )}
+              </p>
               <label htmlFor="knowledge-body" className="sm:col-span-2">
                 {t("结论", "Statement")}
                 <Textarea required id="knowledge-body" name="body" maxLength={1600} defaultValue={draft.body} />
@@ -1050,121 +1585,131 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
           )}
         </DialogContent>
       </Dialog>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-44 flex-1">
-          <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
-          <Input
-            className="h-9 pl-9"
-            type="search"
-            aria-label={t("搜索记忆", "Search memory")}
-            placeholder={t("搜索实体、关系或结论", "Find entity, relation or statement")}
-            value={q}
-            onChange={(e) => {
-              search(e.target.value);
-              pick(undefined);
-              refresh();
-            }}
-          />
-        </div>
-        {!graph && (
+      <ModuleCard tone="indigo" title={t("检索与筛选", "Search and filters")}>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-44 flex-1">
+            <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+            <Input
+              className="h-9 pl-9"
+              type="search"
+              aria-label={t("搜索记忆", "Search memory")}
+              placeholder={t("搜索实体、关系或结论", "Find entity, relation or statement")}
+              value={q}
+              onChange={(e) => {
+                search(e.target.value);
+                pick(undefined);
+                refresh();
+              }}
+            />
+          </div>
+          {!graph && (
+            <select
+              aria-label={t("检索方式", "Search mode")}
+              className={selectClass}
+              value={mode}
+              onChange={(e) => switchMode(e.target.value)}
+            >
+              {options(modes)}
+            </select>
+          )}
           <select
-            aria-label={t("检索方式", "Search mode")}
+            aria-label={t("记忆状态", "Memory status")}
             className={selectClass}
-            value={mode}
-            onChange={(e) => switchMode(e.target.value)}
+            value={status}
+            title={
+              graph
+                ? t(
+                    "知识图仅展示有效记忆，选择其他状态将切换到列表",
+                    "The graph shows active memories. Other statuses open the list.",
+                  )
+                : undefined
+            }
+            onChange={(e) => reset("hybrid", e.target.value)}
           >
-            {options(modes)}
+            {options(states)}
           </select>
+          <div className="flex rounded-lg border bg-background p-0.5">
+            <Button
+              size="sm"
+              variant={graph ? "ghost" : "default"}
+              aria-pressed={!graph}
+              aria-label={graph ? t("返回列表", "Back to list") : t("列表", "List")}
+              onClick={() => switchMode("hybrid")}
+            >
+              <List />
+              {t("列表", "List")}
+            </Button>
+            <Button
+              size="sm"
+              variant={graph ? "default" : "ghost"}
+              aria-pressed={graph}
+              onClick={() => switchMode("graph")}
+            >
+              <Network />
+              {t("知识图", "Graph")}
+            </Button>
+          </div>
+        </div>
+        {graph && entity && (
+          <Button size="sm" variant="secondary" className="max-w-full" onClick={() => switchMode("graph")}>
+            <span className="truncate">{entity.label}</span>
+            <X />
+            {t("清除聚焦", "Clear focus")}
+          </Button>
         )}
-        <select
-          aria-label={t("记忆状态", "Memory status")}
-          className={selectClass}
-          value={status}
-          title={
-            graph
-              ? t(
-                  "知识图仅展示有效记忆，选择其他状态将切换到列表",
-                  "The graph shows active memories. Other statuses open the list.",
-                )
-              : undefined
-          }
-          onChange={(e) => reset("hybrid", e.target.value)}
-        >
-          {options(states)}
-        </select>
-        <div className="flex rounded-lg border p-0.5">
-          <Button
-            size="sm"
-            variant={graph ? "ghost" : "default"}
-            aria-pressed={!graph}
-            aria-label={graph ? t("返回列表", "Back to list") : t("列表", "List")}
-            onClick={() => switchMode("hybrid")}
+        {!graph && (exact || isLiveView) && (
+          <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
+            {exact ? `#${exact}` : t(...modes[mode])}
+            <Button size="sm" variant="ghost" onClick={() => reset()}>
+              {t("返回列表", "Back to list")}
+            </Button>
+          </div>
+        )}
+      </ModuleCard>
+      <ModuleCard
+        tone={graph ? "violet" : "teal"}
+        title={graph ? t("知识图", "Knowledge graph") : t("记忆列表", "Memory list")}
+      >
+        {result?.key !== query && !error && <p role="status">{t("加载中…", "Loading…")}</p>}
+        {result?.key === query && items.length === 0 && (
+          <p className="text-muted-foreground">
+            {mode === "vector" && !q.trim()
+              ? t("输入关键词，按本地字符向量相似度检索。", "Type a query to search by local character similarity.")
+              : t("暂无匹配的记忆", "No matching memories")}
+          </p>
+        )}
+        {graph && items.length > 0 ? (
+          <KnowledgeGraph
+            key={query}
+            items={items}
+            expanded={expanded}
+            expand={expand}
+            onExplore={(next) => {
+              reset("graph");
+              focus(next);
+            }}
           >
-            <List />
-            {t("列表", "List")}
-          </Button>
-          <Button
-            size="sm"
-            variant={graph ? "default" : "ghost"}
-            aria-pressed={graph}
-            onClick={() => switchMode("graph")}
-          >
-            <Network />
-            {t("知识图", "Graph")}
-          </Button>
-        </div>
-      </div>
-      {graph && entity && (
-        <Button size="sm" variant="secondary" className="max-w-full" onClick={() => switchMode("graph")}>
-          <span className="truncate">{entity.label}</span>
-          <X />
-          {t("清除聚焦", "Clear focus")}
-        </Button>
-      )}
-      {!graph && (exact || isLiveView) && (
-        <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
-          {exact ? `#${exact}` : t(...modes[mode])}
-          <Button size="sm" variant="ghost" onClick={() => reset()}>
-            {t("返回列表", "Back to list")}
-          </Button>
-        </div>
-      )}
-      {result?.key !== query && !error && <p role="status">{t("加载中…", "Loading…")}</p>}
-      {result?.key === query && items.length === 0 && (
-        <p className="text-muted-foreground">
-          {mode === "vector" && !q.trim()
-            ? t("输入关键词，按本地字符向量相似度检索。", "Type a query to search by local character similarity.")
-            : t("暂无匹配的记忆", "No matching memories")}
-        </p>
-      )}
-      {graph && items.length > 0 ? (
-        <KnowledgeGraph
-          key={query}
-          items={items}
-          expanded={expanded}
-          expand={expand}
-          onExplore={(next) => {
-            reset("graph");
-            focus(next);
+            {renderEntry}
+          </KnowledgeGraph>
+        ) : (
+          paged.items.map(renderEntry)
+        )}
+        <ListPager
+          page={graph ? 0 : paged.page}
+          pages={graph ? 1 : paged.pages}
+          total={items.length}
+          hasPrev={pages.length > 0 || (!graph && paged.page > 0)}
+          hasNext={items.length === (mode === "summary" ? 10 : 40) || (!graph && paged.page + 1 < paged.pages)}
+          onPrev={() => {
+            if (!graph && paged.page > 0) paged.setPage(paged.page - 1);
+            else page(pages.slice(0, -1));
           }}
-        >
-          {renderEntry}
-        </KnowledgeGraph>
-      ) : (
-        items.map(renderEntry)
-      )}
-      <div className="flex gap-2">
-        {pages.length > 0 && (
-          <Button variant="outline" onClick={() => page(pages.slice(0, -1))}>
-            {t("上一页", "Previous page")}
-          </Button>
-        )}
-        {items.length === (mode === "summary" ? 10 : 40) && (
-          <Button variant="outline" onClick={() => page([...pages, items[items.length - 1].id])}>
-            {t("下一页", "Next page")}
-          </Button>
-        )}
-      </div>
+          onNext={() => {
+            if (!graph && paged.page + 1 < paged.pages) paged.setPage(paged.page + 1);
+            else if (items.length === (mode === "summary" ? 10 : 40)) page([...pages, items[items.length - 1].id]);
+          }}
+        />
+      </ModuleCard>
     </>
   );
 }

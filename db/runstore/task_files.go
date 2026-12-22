@@ -11,17 +11,22 @@ import (
 // TaskFile describes a task-local input. Only metadata goes into the activity
 // stream and model context. The original and extracted text stay in the workspace.
 type TaskFile struct {
-	Path     string `json:"path"`
-	Size     int    `json:"size"`
-	Type     string `json:"type"`
-	TextPath string `json:"text_path,omitempty"`
-	Warning  string `json:"warning,omitempty"`
+	ArtifactID int64  `json:"artifact_id,omitempty"`
+	Digest     string `json:"sha256,omitempty"`
+	Path       string `json:"path"`
+	Size       int    `json:"size"`
+	Type       string `json:"type"`
+	TextPath   string `json:"text_path,omitempty"`
+	Warning    string `json:"warning,omitempty"`
 }
 
 type TaskFileBatch struct {
-	Files    []TaskFile
-	Install  func(taskID int64) error
-	Activity Activity
+	Dependencies []DependencyChoice
+	Present      func(string) bool
+	Stage        func(path string, data []byte) error
+	Files        []TaskFile
+	Install      func(taskID int64) error
+	Activity     Activity
 }
 
 var ErrTaskClosed = errors.New("task no longer accepts attachments")
@@ -44,22 +49,14 @@ func (b *TaskFileBatch) install(ctx context.Context, tx *sql.Tx, id int64) error
 }
 
 func (es *ExplorationStore) AppendFiles(ctx context.Context, b *TaskFileBatch) (string, error) {
-	tx, err := es.store.pool.BeginTx(ctx, nil)
+	edit, err := es.store.ReviseExploration(ctx, es.expID, ExplorationEdit{Files: b})
+	if errors.Is(err, ErrAegissStale) {
+		return "", ErrTaskClosed
+	}
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
-	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM public.explorations WHERE id=$1 FOR UPDATE`, es.expID).Scan(&status); err != nil {
-		return "", err
-	}
-	if status != "open" && status != "paused" {
-		return "", ErrTaskClosed
-	}
-	if err := b.install(ctx, tx, es.expID); err != nil {
-		return "", err
-	}
-	return status, tx.Commit()
+	return edit.Task.Status, nil
 }
 
 // RecentFiles is bounded independently of normal trace volume, and survives

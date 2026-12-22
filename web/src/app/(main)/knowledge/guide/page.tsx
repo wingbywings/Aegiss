@@ -288,8 +288,15 @@ export default function MemoryGuidePage() {
             [
               t("从本任务提炼", "Extract from task"),
               t(
-                "在已结束任务的「记忆」页签中，将有证据的已确认事实提炼为待审候选。",
-                "On a finished task’s Memory tab, extract confirmed facts with supporting evidence as pending candidates.",
+                "助手从任务事实、核验报告和结构化研究中归纳可复用的来源、口径和经验。没有合适内容时可不生成候选。",
+                "The memory agent distills reusable sources, methods and lessons from facts, verified reports and research. A task can yield no candidates.",
+              ),
+            ],
+            [
+              t("助手批量审阅", "Batch review"),
+              t(
+                "在已结束任务的「记忆」页签中点「助手批量审阅」，记忆管理助手会逐条为待审候选填写表单（最多 100 条）。核对后勾选并批量保存；存在相似或冲突的条目需逐条编辑核对。",
+                "On a finished task’s Memory tab, choose Batch review. The memory agent drafts each pending candidate (up to 100). Check the drafts, select entries and save them together. Entries with similar or conflicting memories need individual review.",
               ),
             ],
             [

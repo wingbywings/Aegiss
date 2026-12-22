@@ -19,9 +19,10 @@ import (
 	"strings"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/httpidentity"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 	"golang.org/x/net/html"
 )
 
@@ -224,7 +225,12 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 			return actool.Errorf("Error fetching URL: " + err.Error()), nil
 		}
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
+		if readErr != nil {
+			return actool.Errorf("Error reading HTTP response"), nil
+		}
+		toolreceipt.Response(ctx, resp.Request.URL, resp.StatusCode, body)
+		toolreceipt.RequestURL(ctx, in.URL)
 
 		header := fmt.Sprintf("[%d %s] %s\n", resp.StatusCode, http.StatusText(resp.StatusCode), in.URL)
 		// Cheap fingerprint signal that HTML→Markdown would otherwise hide.

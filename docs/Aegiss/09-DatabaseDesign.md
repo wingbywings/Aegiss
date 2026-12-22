@@ -8,6 +8,21 @@
 - **全局工具审批与调用统计**：`approval_rules` 与 `approval_requests` 统一维护全局拦截规则与裁决审计，`approval_judge_attempts` 记录模型复核逐次调用状态与用量。
 - **全局技能与 MCP 授权**：`skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings` 与 `domain_mcp_calls` 管理全局技能、MCP 服务及其按角色/领域 Agent 的授权和调用审计。
 - **长期记忆与知识图**：`knowledge_*` 表家族维护领域实体、关系、记忆版本、适用条件、质量巡检任务及可选 `pgvector` 语义索引。
+- **角色思考开关**　[迁移 76](../../db/runstore/migrations/000076_role_thinking.sql) 为 `global_role_models` 增加 `thinking_disabled`，默认 true。仅记忆管理助手和研究规划助手使用该字段。关闭时请求发送 `thinking: disabled`，开启时发送 `thinking: enabled`。
+- **任务记忆提炼**　[迁移 81](../../db/runstore/migrations/000081_knowledge_extraction.sql) 新增 `knowledge_extractions`，按任务维护提炼状态、版本、租约、重试时间和成功输入指纹。原始材料只用于模型请求。待审表单保存在 `knowledge_versions.extraction_draft`，多来源引用保存在 `extraction_sources`，经审核的后续版本继承引用。视图 `knowledge_live` 校验引用的事实、研究版本和报告状态。旧的单一来源记录继续使用 `source_node`。
+- **按修订验收**　[迁移 80](../../db/runstore/migrations/000080_report_requirements.sql) 增加 `exploration_requirements`。每个修订保存任务范围和追加目标范围的规则版本、原文摘要、输出分组及来源信息。目标编号 0 表示任务范围。已有修订不回填。
+- **中断处理**　[迁移 79](../../db/runstore/migrations/000079_interrupt_events.sql) 增加 `exploration_interrupts`。按任务、修订、事件类型和回执或审批编号去重，通知活动和标记在同一事务写入。恢复操作或同意图成功重查的记录独立保存，原始 unknown 回执不能用作成功证据。
+- **证明失败**　[迁移 78](../../db/runstore/migrations/000078_proof_gaps.sql) 增加 `exploration_proof_gaps`。证明失败事务回滚后按调用编号登记缺口，忽略重复调用回放。上述三张表均随项目备份和恢复。
+- **抓取请求地址**　[迁移 77](../../db/runstore/migrations/000077_receipt_request_target.sql) 为 `execution_receipts` 增加 `request_target`。WebFetch 同时记录请求地址和跳转后的最终地址，研究校验用两者匹配冻结来源。
+- **等待对比基准**　[迁移 75](../../db/runstore/migrations/000075_waiting_research_plans.sql) 允许 `research_plans.next_slot` 为空。`enabled=true` 且无时隙代表已提前启用，等待首次确认。既有执行时间保持原样。确认基准的事务对同一系列的等待计划加锁，按各自最新周期写入首次执行时间并增加修订号。暂停计划不会被唤醒。修正研究成果时使用任务行锁，复核任务修订及最新草稿编号后写入新版本。
+- **成果类型和取消引用**　[迁移 74](../../db/runstore/migrations/000074_artifact_kinds.sql) 为 `domain_artifacts.kind` 按原始文件名回填 `material` 或 `file`，保留来源标志 `is_material`。取消引用时写入 `domain_references.unpinned_at` 并保留记录。固定引用清单只读取有效行。主动重新引用可重新启用。
+- **已有任务导入**　[迁移 73](../../db/runstore/migrations/000073_existing_task_imports.sql) 新增 `explorations.artifact_imports`，按成果版本 ID 记录工作区相对路径。升级时只回填已有导入路径，单纯引用不会生成文件。任务修订归档保留原依赖和路径。`research_versions.input_dependencies` 记录提交时的依赖。旧版本该列为 NULL，继续使用原期次的冻结输入。新版本的空数组表示没有依赖。
+- **外部智能体原生执行**　沿用现有表，无需新增迁移。`exploration_nodes.origin=operator-native-v1` 标记控制台授权。`payload.native_job` 保存用户明确提交的指令、材料或价格行，这些数据随任务存储和备份。`request_digest` 保存幂等键摘要，`authorized_attempt` 绑定首次消耗授权的尝试。`task_activities.kind=native_run` 记录执行状态与 CLI 用量。草稿仅有本机文件回执，价格复算通过后才记录事实。
+- **价格核对试点**　沿用现有表。`exploration_nodes.origin=operator-price-v1` 只由操作员接口写入。`payload` 保存核对数据、请求键摘要和一次性授权的尝试 ID。派发与修订共用任务行锁。`task_activities.kind=price_run` 记录本次用量、核验结果与交付引用，`execution_receipts` 和 `exploration_deliveries` 继续承载本机回执与验收快照。授权已经消耗而缺少结果时，恢复流程不会自动重发模型请求。
+- **任务依赖**　[迁移 72](../../db/runstore/migrations/000072_task_dependencies.sql) 新增 `explorations.dependencies`，旧任务默认为空数组。保存用户选择的具体版本、SHA-256、导入路径和继承策略。`domain_references` 登记同领域引用，`research_periods.frozen_input.dependencies` 固化每期依赖。后续期次只继承选定的输入，不会自动继承 Agent 浏览过的成果。
+- **研究规划助手**　[迁移 71](../../db/runstore/migrations/000071_research_planner.sql) 为 `global_role_models` 增加独立的 `research_planner` 绑定。默认使用全局模型，可单独锁定。升级保留已有角色模型和版本。草稿由浏览器暂存，确认后服务端生成稳定编号并沿用现有期次表。`frozen_input.weekly` 或 `frozen_input.interval` 记录第一期提交时的周期。传入 `draft_timezone` 时在同一事务创建计划，默认停用。后续改期只更新 `research_plans.config`、`next_slot` 和修订号，等待中的旧触发标为 `skipped/plan_edited`，保留在途任务和历史快照。任务标签直接取自 `research_periods` 关联的期号。
+- **自动研究**　[schema 70](../../db/runstore/migrations/000070_research_automation.sql) 在 schema 69 上增加周期计划、时隙、模型用量和站内收件箱。没有默认启用的计划。恢复备份会停用计划、跳过排队时隙、暂停在途自动任务，并保留未结算的预留量。正常进程重启会恢复开放任务。
+- **连续研究**：schema 69 增加 `research_series`、`research_periods`、`research_versions`、`research_baseline_events` 和 `knowledge_feedback`。期次冻结输入，成果版本保存不可变 JSON 与报告，基线变更写入历史。知识反馈区分召回、引用、过期、冲突和纠正。
 - **静态加密与脱敏**：`project_credentials` 密文、`llm_profiles.api_key` 及 `mcp_servers.env` 均通过应用层 `Vault`（AES-256-GCM + AAD）静态加密存储，`credential_redaction_marks` 记录域内脱敏指纹；Jev 实例密钥独立加密保存于数据目录 `.approval-jev.enc`。
 
 ## 核心逻辑模型
@@ -47,7 +62,11 @@ erDiagram
 | 操作与成果 | `operations`、`operation_receipts`、`artifacts`、`artifact_versions`、`evaluations` | 逻辑动作键、不可变版本、内容摘要、验收口径、判定与证据 |
 | 审批与凭据 | `project_credentials`、`credential_redaction_marks`、`approval_rules`、`approval_requests`、`approval_judge_attempts` | 加密凭据引用与版本、全局规则、裁决审计、逐次模型审查统计 |
 | 能力与 MCP | `skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings`、`domain_mcp_calls` | 全局技能包、审核版本、MCP 服务、加密环境变量、Agent 授权与调用日志 |
-| 知识与记忆 | `knowledge_entities`、`knowledge_relations`、`knowledge_memories`、`knowledge_embeddings`、`knowledge_audit_*` | 实体、关系、记忆版本、适用条件、质量巡检与可重建向量索引 |
+| 知识与记忆 | `knowledge_entities`、`knowledge_relations`、`knowledge_memories`、`knowledge_embeddings`、`knowledge_audit_*`、`knowledge_feedback` | 实体、关系、记忆版本、适用条件、质量巡检、可重建向量索引，以及召回与结论反馈 |
+| 自动调度 | `research_plans`、`research_fires` | 按计划与 UTC 时隙、计划与事件键分别唯一。触发事务冻结修订、输入版本、启动时基线与截止时间，并写入期次和任务 ID。领域事务锁限制自动任务并发 |
+| 模型用量 | `research_call_charges` | 对每次模型尝试保存定价快照。`reserved` 计入可用额度检查，`settled` 按实结算，`unknown` 保留预留值。费用未知返回 null |
+| 站内收件箱 | `research_inbox` | 按触发和事件键去重，审批解决时标记对应提醒已读，无变化汇总不计入未读数 |
+| 连续研究 | `research_series`、`research_periods`、`research_versions`、`research_baseline_events` | 研究基线、冻结期次输入、不可变成果版本、确认/拒绝/返工历史；确认使用行锁和预期旧基线 |
 | 目标与调度 | `objectives`、`triggers`、`trigger_fires`、`subscriptions`、`consumer_offsets` | 时区、next_due、pause_origin、source_key、event_id、消费游标；触发键唯一 |
 | 备份与保护 | `backup_manifests`、`archive_jobs`、`retention_holds` | 数据水位、文件清单、加密版本、引用保护与恢复校验 |
 

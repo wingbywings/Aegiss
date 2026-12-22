@@ -13,14 +13,15 @@ import (
 )
 
 type AgentRole struct {
-	Settings ToolSettings `json:"-"`
-	Tools    AgentTools   `json:"tools"`
-	Key      string       `json:"key"`
-	Version  int          `json:"version"`
-	Kind     string       `json:"kind"`
-	Label    string       `json:"label"`
-	Model    string       `json:"-"`
-	Locked   bool         `json:"-"`
+	Settings         ToolSettings `json:"-"`
+	Tools            AgentTools   `json:"tools"`
+	Key              string       `json:"key"`
+	Version          int          `json:"version"`
+	Kind             string       `json:"kind"`
+	Label            string       `json:"label"`
+	Model            string       `json:"-"`
+	Locked           bool         `json:"-"`
+	ThinkingDisabled bool         `json:"-"`
 }
 
 var defaultRoles = []AgentRole{

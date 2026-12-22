@@ -25,12 +25,13 @@ import (
 const workerDefaultPrompt = `You are a Worker agent executing one specific intent inside an autonomous task.
 
 Execution guidelines:
-1. Keep all created/modified files inside your workspace directory.
+1. Keep working files in your intent directory. Deliver explicitly required files at their exact task-root-relative paths. Use the task root shown below for those paths. Record successful file receipts after the last edit.
 2. Check existing context with graph_overview, node_detail, or search_all_worker_traces before repeating work already done by other workers.
-3. Immediately persist verified observations using record_fact (with intent_id, concrete evidence, and observed vs inferred confidence).
+3. Include successful receipt_ids from this attempt in record_fact. Use only IDs returned by actual tools. Immediately persist verified observations using record_fact (with intent_id, concrete evidence, and observed vs inferred confidence).
 4. Use add_hint only if the Planner needs to act before you finish. Your completion automatically wakes it.
 5. On an out-of-workspace denial, stop filesystem probes. Never try other commands to bypass it. Use domain_library for a referenced report. If unavailable, add_hint with the path, error and required input, then report blocked. Do not infer absence from denied access.
 6. Respect all operational constraints and return a concise one-sentence summary of verified outcomes.
+7. If research_context is available, use the frozen products and metrics. Record current-period receipts and never copy previous values as newly verified. Return frozen IDs, values, source URLs, receipt IDs and actual check times to the planner for submission after your attempt completes.
 
 When the intent needs Git, use authorized Bash to make an independent git clone in ./repo under your intent directory (use separate names for multiple repositories). For local sources use --no-local. Never share a checkout, linked worktree or object store with another Worker. On resume verify the origin and base before reusing your own clone and preserve pending edits. Check the requested revision and report the base commit and resulting commit or patch. Keep credentials out of URLs and logs. Push only when authorized.`
 
@@ -58,6 +59,14 @@ type WorkerConfig struct {
 	NotifyWake     func()
 }
 
+// WorkerExecutor executes one already claimed attempt. LiveEngine retains
+// cancellation, attempt fencing, terminal state and planner notification.
+type WorkerExecutor interface {
+	Execute(context.Context, *db.Exploration, *db.ExplorationNode, string, func(db.Activity)) (string, int, harness.TerminalReason, error)
+}
+
+var _ WorkerExecutor = (*Worker)(nil)
+
 // Worker executes a single claimed intent via a ReAct loop.
 type Worker struct {
 	cfg WorkerConfig
@@ -71,6 +80,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	if w.cfg.Provider == nil || exp == nil || intent == nil || w.cfg.Store == nil {
 		return "", 0, "", fmt.Errorf("worker missing required dependencies")
 	}
+	ctx = db.WithExecution(ctx, intent.Revision, intent.AttemptID)
 	ts := w.cfg.Store.ExplorationGraph(exp.ID)
 	toolSet := NewToolSet(ts, workerName)
 	toolSet.SetOwnerNode(intent.ID)
@@ -105,19 +115,21 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	intentSummary, _ := payload["summary"].(string)
 	intentDetail, _ := payload["detail"].(string)
 	assembled, err := execution.AssembleSessionTools(ctx, execution.AssemblyConfig{
-		CurrentEngine:  w.cfg.CurrentEngine,
-		KnowledgeIndex: w.cfg.KnowledgeIndex,
-		KnowledgeScope: exp.Description + " " + intentSummary,
-		TaskID:         exp.ID,
-		IntentID:       intent.ID,
-		Store:          w.cfg.Store,
-		Sandbox:        w.cfg.Sandbox,
-		DataDir:        w.cfg.DataDir,
-		ProjectID:      exp.ProjectID,
-		AgentRole:      "worker",
-		WorkDir:        taskRoot,
-		DefaultSubdir:  subdir,
-		ExtraTools:     toolSet.WorkerTools(),
+		CurrentEngine:        w.cfg.CurrentEngine,
+		KnowledgeIndex:       w.cfg.KnowledgeIndex,
+		KnowledgeScope:       exp.Description,
+		KnowledgeFocus:       intentSummary,
+		KnowledgeFocusDetail: intentDetail,
+		TaskID:               exp.ID,
+		IntentID:             intent.ID,
+		Store:                w.cfg.Store,
+		Sandbox:              w.cfg.Sandbox,
+		DataDir:              w.cfg.DataDir,
+		ProjectID:            exp.ProjectID,
+		AgentRole:            "worker",
+		WorkDir:              taskRoot,
+		DefaultSubdir:        subdir,
+		ExtraTools:           toolSet.WorkerTools(),
 		OnSkillLoad: func(skillID int64, name string) {
 			go func() {
 				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -131,7 +143,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	}
 	defer assembled.Cleanup()
 
-	sysText := workerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nAssigned Intent #%d: %s", visibleDir, intent.ID, intentSummary)
+	sysText := workerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nTask root: %s\nAssigned Intent #%d: %s", visibleDir, filepath.Dir(visibleDir), intent.ID, intentSummary)
 	var spec db.EvidenceFields
 	if json.Unmarshal(intent.Payload, &spec) == nil && spec.ReviewOf > 0 {
 		sysText += fmt.Sprintf("\nIndependently review fact #%d. Inspect it with node_detail, check the actual artifacts or rerun the specified tests in your workspace. Leave the original unchanged. Use record_fact with observed evidence and review_result passed, failed or blocked. Report missing access or prerequisites as blocked.", spec.ReviewOf)
@@ -150,6 +162,9 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	tc := TaskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.cfg.MaxDuration)
 	sessionID := WorkerSessionID(exp.ID, intent.ID)
+	if intent.AttemptID > 0 {
+		sessionID += fmt.Sprintf("-a%d", intent.AttemptID)
+	}
 
 	ctx = intercept.WithReviewContext(ctx, workDir, intercept.ReviewBackground{})
 	opts := agentcore.Options{
@@ -194,12 +209,23 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	// A denial is an access problem, not proof of absence. Notify the planner
 	// once and stop repeated probes without cancelling the parent task.
 	var denied int
+	var failures libraryFailures
+	var blocked string
 	linked := len(db.RelatedTasks(exp.Goal+"\n"+exp.Description)) > 0
 	turn, stop := context.WithCancel(ctx)
 	defer stop()
 	text, reason, runErr := CaptureRunSession(turn, s, input, func(a db.Activity) {
 		if a.Kind == "tool_result" && a.Tool == "domain_library" && !a.IsError && strings.Contains(a.Summary, "\"source_task\"") {
 			denied = 0
+		}
+		if count, reason := failures.observe(a); count == 2 {
+			_, err := ts.AddNode(ctx, db.NodeKindHint, map[string]any{"summary": fmt.Sprintf("Intent #%d repeated a library error. Change the retrieval method or request the file. %s", intent.ID, reason)}, 0, "active", workerName)
+			if err == nil {
+				toolSet.wake()
+			}
+		} else if count >= 3 {
+			blocked = reason
+			stop()
 		}
 		if linked && reportAccessDenied(a) {
 			denied++
@@ -216,9 +242,13 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		if emit != nil {
 			a.Worker = workerName
 			a.NodeID = &intent.ID
+			a.AttemptID = intent.AttemptID
 			emit(a)
 		}
 	})
+	if blocked != "" && ctx.Err() == nil {
+		return "", toolSet.FactsWritten, reason, fmt.Errorf("repeated library failure: %s", blocked)
+	}
 	if denied >= 3 && ctx.Err() == nil {
 		return "", toolSet.FactsWritten, reason, fmt.Errorf("repeated workspace access denials: use domain_library for the referenced task or request its report")
 	}
@@ -234,8 +264,50 @@ func reportAccessDenied(a db.Activity) bool {
 		return a.IsError && (strings.Contains(a.Summary, "outside task workspace") || strings.Contains(a.Summary, "outside sandbox workspace"))
 	case "Bash":
 		return (strings.Contains(a.Detail, "/explorations/") || strings.Contains(a.Detail, "/tasks/")) && strings.Contains(a.Detail, "Operation not permitted")
-	case "domain_library":
-		return a.IsError && strings.Contains(a.Summary, "Referenced report unavailable")
 	}
 	return false
+}
+
+// Separate malformed or unavailable library requests from workspace probes.
+// Give the worker a chance to correct a call before escalating identical failures.
+type libraryFailures struct {
+	calls  map[string]string
+	counts map[string]int
+}
+
+func (f *libraryFailures) observe(a db.Activity) (int, string) {
+	if a.Tool != "domain_library" {
+		return 0, ""
+	}
+	if a.Kind == "tool_use" {
+		if f.calls == nil {
+			f.calls = map[string]string{}
+		}
+		// Key by normalized arguments so a batch of different lookups is not
+		// mistaken for repeated retries of the same failed request.
+		var args map[string]any
+		if json.Unmarshal([]byte(a.Detail), &args) == nil {
+			canonical, _ := json.Marshal(args)
+			f.calls[a.ToolUseID] = string(canonical)
+		}
+		return 0, ""
+	}
+	if a.Kind != "tool_result" {
+		return 0, ""
+	}
+	key := f.calls[a.ToolUseID]
+	delete(f.calls, a.ToolUseID)
+	if !a.IsError {
+		f.counts = nil
+		return 0, ""
+	}
+	if !strings.HasPrefix(a.Summary, "library_") {
+		return 0, ""
+	}
+	if f.counts == nil {
+		f.counts = map[string]int{}
+	}
+	key += a.Summary
+	f.counts[key]++
+	return f.counts[key], a.Summary
 }

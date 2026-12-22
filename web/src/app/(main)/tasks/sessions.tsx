@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Bot,
   CircleHelp,
+  History,
   ListTodo,
   ListTree,
   LoaderCircle,
@@ -15,6 +16,7 @@ import {
   UserRound,
 } from "lucide-react";
 
+import { ModuleBlock, moduleToneClass } from "@/components/console/detail-layout";
 import { IntentControls } from "@/components/console/exploration-graph";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl, type TodoGroup } from "@/components/console/session-todos-dialog";
@@ -41,8 +43,10 @@ import {
   type Exploration,
   type ExplorationGraph,
   getExplorationActivityPage,
+  getExplorationWorkerHistory,
   rerunBlockedExplorationIntents,
   stopExplorationMain,
+  type WorkerHistoryItem,
 } from "@/lib/runtime-api";
 import { isBusyAgentState, statusBadgeClass } from "@/lib/task-status";
 import { cn } from "@/lib/utils";
@@ -104,16 +108,34 @@ export function Sessions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [workerFilter, setWorkerFilter] = useState("");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyDebounced, setHistoryDebounced] = useState("");
   const [page, setPage] = useState<{ items: Activity[]; hasMore: boolean; loading: boolean; error: string }>({
     items: [],
     hasMore: false,
     loading: true,
     error: "",
   });
+  const [history, setHistory] = useState<{
+    items: WorkerHistoryItem[];
+    hasMore: boolean;
+    loading: boolean;
+    error: string;
+  }>({
+    items: [],
+    hasMore: false,
+    loading: true,
+    error: "",
+  });
+  const [pinnedHistory, setPinnedHistory] = useState<WorkerHistoryItem>();
   const [retry, setRetry] = useState(0);
   const gen = useRef(0);
+  const historyGen = useRef(0);
   const intents = graph.nodes.filter((n) => n.kind === "intent");
   const active = intents.find((n) => String(n.id) === session);
+  const historical =
+    history.items.find((item) => String(item.intent_id) === session) ??
+    (pinnedHistory && String(pinnedHistory.intent_id) === session ? pinnedHistory : undefined);
   const approvals = pendingApprovalSessions(summary.approvals, graph.approval_states);
   function modelLabel(key: string, owner?: string) {
     const model = summary.models[key]?.model;
@@ -157,7 +179,10 @@ export function Sessions({
   }));
   const grouped = [...fixedSessions, ...workers];
   const selected = grouped.find((row) => row.key === session);
-  const title = selected?.title;
+  const historicalTitle = historical
+    ? `#${historical.intent_id} ${historical.summary || t("历史执行者", "Historical worker")}`
+    : undefined;
+  const title = selected?.title ?? historicalTitle;
   const sessionTodos = summary.todos;
   const knownTodoKeys = new Set<string>();
   const allTodoGroups: TodoGroup[] = [];
@@ -182,6 +207,12 @@ export function Sessions({
     return () => window.clearTimeout(id);
   }, [query]);
 
+  useEffect(() => {
+    const trimmed = historyQuery.trim();
+    const id = window.setTimeout(() => setHistoryDebounced(trimmed), 300);
+    return () => window.clearTimeout(id);
+  }, [historyQuery]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly retriggers the initial page fetch
   useEffect(() => {
     const n = ++gen.current;
@@ -197,6 +228,31 @@ export function Sessions({
       }
     })();
   }, [task.id, session, debounced, retry]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision changes archive the previous worker graph
+  useEffect(() => {
+    const n = ++historyGen.current;
+    setHistory({ items: [], hasMore: false, loading: true, error: "" });
+    void (async () => {
+      try {
+        const res = await getExplorationWorkerHistory(task.id, {
+          q: historyDebounced,
+          limit: 50,
+          scope: "historical",
+        });
+        if (n !== historyGen.current) return;
+        setHistory({ items: res.items, hasMore: res.has_more, loading: false, error: "" });
+      } catch (e) {
+        if (n !== historyGen.current) return;
+        setHistory({
+          items: [],
+          hasMore: false,
+          loading: false,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    })();
+  }, [task.id, task.revision, historyDebounced]);
 
   const shown = mergeActivities(
     page.items,
@@ -238,11 +294,36 @@ export function Sessions({
     emptyLabel = "";
   }
 
+  async function loadOlderHistory() {
+    const last = history.items.at(-1);
+    if (!last || history.loading || !history.hasMore || history.error) return;
+    const n = historyGen.current;
+    setHistory((prev) => ({ ...prev, loading: true, error: "" }));
+    try {
+      const res = await getExplorationWorkerHistory(task.id, {
+        before: last.intent_id,
+        q: historyDebounced,
+        limit: 50,
+        scope: "historical",
+      });
+      if (n !== historyGen.current) return;
+      setHistory((prev) => ({
+        items: [...prev.items, ...res.items],
+        hasMore: res.has_more,
+        loading: false,
+        error: "",
+      }));
+    } catch (e) {
+      if (n !== historyGen.current) return;
+      setHistory((prev) => ({ ...prev, loading: false, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
   function choose(id: string) {
     setQuery("");
     setDebounced("");
     setSide(false);
     setError("");
+    setPinnedHistory(history.items.find((item) => String(item.intent_id) === id));
     select(id);
   }
   async function act(fn: () => Promise<unknown>) {
@@ -259,8 +340,10 @@ export function Sessions({
   }
   return (
     <div className="grid min-w-0 gap-3 lg:h-[calc(100dvh-10rem)] lg:min-h-96 lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-        <div className="border-b px-3 py-2.5 font-medium text-muted-foreground text-xs">
+      <aside
+        className={cn("flex min-h-0 flex-col overflow-hidden rounded-xl border shadow-xs", moduleToneClass("indigo"))}
+      >
+        <div className="border-indigo-200/70 border-b px-3 py-2.5 font-medium text-muted-foreground text-xs dark:border-indigo-400/20">
           {t("会话列表", "Sessions")} · {intents.length} {t("名执行者", intents.length === 1 ? "Worker" : "Workers")}
         </div>
         <select
@@ -276,6 +359,12 @@ export function Sessions({
               {row.model && ` · ${row.model}`}
             </option>
           ))}
+          {history.items.map((item) => (
+            <option value={String(item.intent_id)} key={`history-${item.intent_id}`}>
+              [{stateLabel(item.state, locale)}] #{item.intent_id}{" "}
+              {item.summary || t("历史执行者", "Historical worker")} · {t("修订", "Rev")} {item.revision}
+            </option>
+          ))}
         </select>
         <div className="hidden min-h-0 space-y-1 overflow-y-auto p-2 lg:block">
           {fixedSessions.map(({ key, title, icon: Icon, state, model }) => {
@@ -289,8 +378,8 @@ export function Sessions({
                 aria-description={state ? [stateLabel(state, locale), model].join(" · ") : undefined}
                 aria-pressed={session === key}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-accent",
-                  session === key && "bg-accent font-medium",
+                  "flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-background/70",
+                  session === key && "bg-background/85 font-medium shadow-xs",
                 )}
                 onClick={() => choose(key)}
               >
@@ -324,7 +413,7 @@ export function Sessions({
               </button>
             );
           })}
-          <div className="mt-2 flex items-center justify-between border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs">
+          <div className="mt-2 flex items-center justify-between border-indigo-200/70 border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs dark:border-indigo-400/20">
             {copy.tasks.worker} · {intents.length}
             {task.status === "open" && intents.some((i) => i.state === "blocked") && (
               <button
@@ -361,8 +450,8 @@ export function Sessions({
                   type="button"
                   aria-pressed={key === session}
                   className={cn(
-                    "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-accent",
-                    key === session && "bg-accent font-medium",
+                    "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-background/70",
+                    key === session && "bg-background/85 font-medium shadow-xs",
                   )}
                   onClick={() => choose(key)}
                 >
@@ -392,10 +481,85 @@ export function Sessions({
                 </button>
               );
             })}
+          {((task.revision ?? 1) > 1 || history.items.length > 0 || historyQuery || history.error) && (
+            <>
+              <div className="mt-2 flex items-center justify-between border-indigo-200/70 border-t px-2 pt-3 pb-1 font-medium text-muted-foreground text-xs dark:border-indigo-400/20">
+                {t("历史执行者", "Historical workers")}
+                {history.items.length > 0 && <span>{history.items.length}</span>}
+              </div>
+              <Input
+                className="h-8 text-xs"
+                placeholder={t("搜索历史结果", "Search past results")}
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+              />
+              {history.error && (
+                <p role="alert" className="px-2 text-destructive text-xs">
+                  {history.error}
+                </p>
+              )}
+              {history.loading && !history.items.length && (
+                <p className="px-2 py-1 text-muted-foreground text-xs">{t("加载中…", "Loading…")}</p>
+              )}
+              {!history.loading && !history.error && !history.items.length && (
+                <p className="px-2 py-1 text-muted-foreground text-xs">
+                  {historyDebounced
+                    ? t("没有匹配的历史执行者", "No matching historical workers")
+                    : t("暂无历史执行者", "No historical workers")}
+                </p>
+              )}
+              {history.items.map((item) => {
+                const key = String(item.intent_id);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={key === session}
+                    className={cn(
+                      "flex w-full items-start gap-2 rounded-md p-2 text-left hover:bg-background/70",
+                      key === session && "bg-background/85 font-medium shadow-xs",
+                    )}
+                    onClick={() => choose(key)}
+                  >
+                    <History className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="wrap-anywhere line-clamp-2">
+                        #{item.intent_id} {item.summary || t("历史执行者", "Historical worker")}
+                      </span>
+                      <span className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
+                        {t("修订", "Rev")} {item.revision} · {taskAgentLabel(locale, item.owner)} ·{" "}
+                        <AgentStatus state={item.state} />
+                      </span>
+                      {(item.output || item.last_error || item.latest) && (
+                        <span className="mt-1 line-clamp-2 text-muted-foreground text-xs">
+                          {item.last_error || item.output || item.latest}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+              {history.hasMore && (
+                <button
+                  type="button"
+                  className="w-full rounded-md px-2 py-1.5 text-left text-muted-foreground text-xs hover:bg-background/70"
+                  disabled={history.loading}
+                  onClick={() => void loadOlderHistory()}
+                >
+                  {history.loading ? t("加载中…", "Loading…") : t("加载更多历史执行者", "Load more historical workers")}
+                </button>
+              )}
+            </>
+          )}
         </div>
       </aside>
-      <div className="flex h-[68dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-lg border bg-card lg:h-full lg:min-h-0">
-        <header className="flex min-w-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+      <div
+        className={cn(
+          "flex h-[68dvh] min-h-96 min-w-0 flex-col overflow-hidden rounded-xl border shadow-xs lg:h-full lg:min-h-0",
+          moduleToneClass("teal"),
+        )}
+      >
+        <header className="flex min-w-0 flex-wrap items-center gap-2 border-teal-200/70 border-b px-3 py-2 dark:border-teal-400/20">
           <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
             <div className="min-w-0 flex-1">
               <h2 className="truncate font-semibold" title={title}>
@@ -403,7 +567,9 @@ export function Sessions({
               </h2>
               {selected?.model && <p className="wrap-anywhere text-muted-foreground text-xs">{selected.model}</p>}
             </div>
-            {selected?.state && <AgentStatus state={selected.state} />}
+            {(selected?.state || historical?.state) && (
+              <AgentStatus state={selected?.state || historical?.state || ""} />
+            )}
           </div>
           <div className="relative max-sm:flex-1">
             <Search className="absolute top-2 left-2 size-3.5 text-muted-foreground" />
@@ -434,7 +600,7 @@ export function Sessions({
           </p>
         )}
         {active && (
-          <div className="space-y-2 border-b bg-muted/25 p-3 text-xs">
+          <div className="space-y-2 border-teal-200/70 border-b bg-background/55 p-3 text-xs dark:border-teal-400/20 dark:bg-background/30">
             <p className="wrap-anywhere max-h-24 overflow-auto whitespace-pre-wrap">
               {field(active, "detail") || field(active)}
             </p>
@@ -442,6 +608,22 @@ export function Sessions({
             {task.status === "open" && (
               <IntentControls key={active.id} node={active} explorationId={task.id} onReload={reload} />
             )}
+          </div>
+        )}
+        {historical && (
+          <div className="space-y-2 border-teal-200/70 border-b bg-background/55 p-3 text-xs dark:border-teal-400/20 dark:bg-background/30">
+            <p className="text-muted-foreground">
+              {t("历史执行结果", "Historical result")} · {t("修订", "Rev")} {historical.revision}
+              {historical.steps > 0 ? ` · ${historical.steps} ${t("步", "steps")}` : ""}
+            </p>
+            <p className="wrap-anywhere max-h-24 overflow-auto whitespace-pre-wrap">
+              {historical.detail || historical.summary}
+            </p>
+            {historical.output && (
+              <p className="wrap-anywhere max-h-32 overflow-auto whitespace-pre-wrap">{historical.output}</p>
+            )}
+            {historical.last_error && <p className="text-destructive">{historical.last_error}</p>}
+            {historical.blocked_reason && <p className="text-destructive">{historical.blocked_reason}</p>}
           </div>
         )}
         <div ref={ref} onScroll={onScroll} className="wrap-anywhere min-h-0 flex-1 overflow-auto p-3">
@@ -452,8 +634,7 @@ export function Sessions({
             onRetry={() => (page.items.length ? void loadOlder(true) : setRetry((r) => r + 1))}
           />
           {session === "mainagent" && !debounced && !page.hasMore && !(page.loading && !page.items.length) && (
-            <div className="mb-4 space-y-2 rounded-lg bg-muted/45 p-4">
-              <p className="font-medium text-muted-foreground text-xs">{t("任务目标", "Task goal")}</p>
+            <ModuleBlock className="mb-4" title={t("任务目标", "Task goal")}>
               <p className="whitespace-pre-wrap">{task.goal}</p>
               {task.description && (
                 <p className="whitespace-pre-wrap text-muted-foreground text-xs">{task.description}</p>
@@ -466,7 +647,7 @@ export function Sessions({
               >
                 {t("查看规划过程", "View planning")} →
               </button>
-            </div>
+            </ModuleBlock>
           )}
           <ActivityTranscript
             key={session}
@@ -478,7 +659,7 @@ export function Sessions({
         </div>
         {session === "mainagent" && (
           <form
-            className="flex gap-2 border-t p-3"
+            className="flex gap-2 border-teal-200/70 border-t bg-background/40 p-3 dark:border-teal-400/20 dark:bg-background/20"
             onSubmit={(e) => {
               e.preventDefault();
               if (!input.trim() || running || busy) return;
@@ -516,7 +697,7 @@ export function Sessions({
       </div>
       <Dialog open={side && session !== "all"} onOpenChange={setSide}>
         <DialogContent className={SIDE_QUESTION_DIALOG_CLASS} aria-describedby={undefined}>
-          <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+          <DialogHeader className="shrink-0 border-violet-200/70 border-b px-5 py-4 pr-12 dark:border-violet-400/20">
             <DialogTitle className="min-w-0 wrap-anywhere leading-snug">
               {copy.tasks.tabSide} · {title}
             </DialogTitle>
@@ -525,10 +706,10 @@ export function Sessions({
             key={session}
             mode="exploration"
             targetId={task.id}
-            intentId={active?.id}
+            intentId={active?.id ?? historical?.intent_id}
             role={session}
           />
-          <DialogFooter className="mx-0 mb-0 shrink-0 px-5 py-3">
+          <DialogFooter className="mx-0 mb-0 shrink-0 border-violet-200/70 border-t px-5 py-3 dark:border-violet-400/20">
             <Button type="button" variant="outline" onClick={() => setSide(false)}>
               {t("返回会话", "Back")}
             </Button>

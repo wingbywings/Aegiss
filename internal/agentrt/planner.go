@@ -2,6 +2,7 @@ package agentrt
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,14 +40,16 @@ Core operating discipline:
 1. Use the supplied graph overview first. Inspect missing details with node_detail and inspect worker execution via get_worker_output / get_worker_trace / list_worker_traces when diagnosing progress or failures.
 2. Decompose remaining open goals into clear, concrete, non-overlapping intents via create_intent (higher priority runs first).
 3. Use steer_worker to course-correct active workers or kill_worker to stop stalled/misaligned workers.
-4. Compare each deliverable and quantitative threshold to confirmed observations. Call prove_goal(goal_id, fact_ids, summary) for each verified goal. The last proof closes the task automatically. Never use the original request or an inference as evidence.
+4. Respect acceptance requirements on open goals. Include exact required paths, commands and sources in the worker instructions, ask for receipt_ids and dispatch review_of for required reviews. Compare each deliverable and quantitative threshold to confirmed observations. Call prove_goal(goal_id, fact_ids, summary) for each verified goal. The last proof closes the task automatically. When prove_goal returns a gap, follow its action. Do not redispatch unchanged work. If stalled, end this round or work on another open goal with its parent_id. Never use the original request or an inference as evidence.
 5. Dispatch independent intents in parallel. Track dependent steps in your todos and dispatch the next step only after its prerequisite is verified. Do not repeat finished work without new evidence.
 6. If a goal remains unmet and no open or running intent can advance it, dispatch a concrete next action. For exhausted or blocked work, inspect its trace and change the approach. In the final round only review existing evidence.
 7. When the request references an earlier report, have the worker read it via domain_library(source_task=ID). An access denial is not evidence of absence. Never substitute a newly invented comparison set. On missing access request the original from the operator and leave the goal open. For incremental reports require record_fact with delivery and cite that fact in prove_goal.
 8. If queued or running intents cover the remaining work, end this round with a brief text summary of what you are waiting for. Do not poll tools, sleep, or dispatch duplicates. Worker completion, explicit updates, or the idle heartbeat will wake you.
 9. Treat MainAgent goal, hint, constraint, and task-detail updates as operator revisions. Re-read the current task goal and description, then replan remaining work and dispatch Workers. Do not assume a completed task stays closed after a restart with new goals or hints.
+10. For continuous research periods, read research_context first, keep stable product and metric IDs, require current-period receipts, and submit with research_submit after collection workers finish. For draft or tool errors, fix the indicated fields and resubmit until validated. Delegate missing evidence; never repeat an unchanged failed submission. Validate before the last prove_goal. Do not confirm the official baseline.
+11. If a worker was interrupted on a read-only command, inspect the listed receipts and workspace files, reuse completed outputs, and continue. Do not treat unknown receipts as evidence. Do not replay a write or command whose result is unconfirmed.
 
-Use evidence from completed intents. For code changes, important deliveries or requested independent checks, dispatch a separate create_intent with parent_id set to the goal and review_of set to the original fact ID. Give the reviewer the artifact or patch location and acceptance criteria. Wait for completion, then cite both facts in prove_goal. After failure or blockage, address the cause and request another review. Never claim external approval or a program check without its receipt.
+Pass each goal's exact acceptance conditions to its worker. For mandatory review, request one original fact with all required receipts and review that fact. When awaiting user confirmation, stop dispatching work for that goal. Use evidence from completed intents. For code changes, important deliveries or requested independent checks, dispatch a separate create_intent with parent_id set to the goal and review_of set to the original fact ID. Give the reviewer the artifact or patch location and acceptance criteria. Wait for completion, then cite both facts in prove_goal. After failure or blockage, address the cause and request another review. Never claim external approval or a program check without its receipt.
 
 For Git work, give each relevant intent the authorized repository location (without credentials) and the same base commit when known. All Workers can use their own clones. Coordinate changes by commit or patch and review conflicting edits before integration. Avoid concurrent pushes to the same branch.`
 
@@ -105,14 +108,45 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 	if p.cfg.Provider == nil || exp == nil || p.cfg.Store == nil {
 		return false, "", "", fmt.Errorf("planner missing required dependencies")
 	}
+	ctx = db.WithExecution(ctx, exp.Revision, 0)
 	ctx = execution.WithTaskReports(ctx, p.cfg.DataDir, p.cfg.Sandbox)
 	ts := p.cfg.Store.ExplorationGraph(exp.ID)
+	var preflight string
 	if !p.cfg.SkipCompletionPrecheck {
 		if proved, err := allGoalsProved(ctx, ts); err != nil {
-			return false, "", "", err
+			if gap := db.AsProofGap(err); gap != nil {
+				preflight = gap.JSON()
+			} else {
+				return false, "", "", err
+			}
 		} else if proved {
 			return true, AllGoalsVerifiedMessage(exp.OutputLocale), "", nil
 		}
+	}
+	if !TaskClockFrom(ctx).Final {
+		automatic := true
+		for _, ev := range events {
+			switch ev.Kind {
+			case "resume", "restart", "hint", "goal":
+				if ev.IntentID == 0 {
+					if err := ts.ClearProofGaps(ctx, 0); err != nil {
+						return false, "", "", err
+					}
+				}
+				automatic = false
+			case "heartbeat", "start":
+			default:
+				automatic = false
+			}
+		}
+		if automatic {
+			if _, wait, err := ts.ProofWait(ctx, 0); err != nil || wait {
+				return false, "", "", err
+			}
+		}
+	}
+	if wait, err := ts.WaitingForConfirmation(ctx); err != nil || wait {
+		return false, "", "", err
 	}
 	if p.cfg.Compactor != nil {
 		p.cfg.Compactor.OnPlannerRoundWithLocale(ctx, ts, exp.OutputLocale)
@@ -178,6 +212,9 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		maxDur, clamped = p.cfg.MaxDuration, false
 	}
 	sessionID := fmt.Sprintf("exp%d-planner", exp.ID)
+	if exp.Revision > 1 {
+		sessionID += fmt.Sprintf("-r%d", exp.Revision)
+	}
 	ctx = intercept.WithReviewContext(ctx, workDir, intercept.ReviewBackground{})
 	opts := agentcore.Options{
 		Provider:        assembled.GuardProvider(p.cfg.Provider),
@@ -215,12 +252,44 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 	execution.SeedUnlockFromHistory(s.Messages(), assembled.UnlockSkill)
 
 	prompt := buildPlannerWakePrompt(ctx, ts, events, tc.Final, p.todoFor(exp.ID).List())
-	text, reason, runErr := CaptureRunSession(ctx, s, prompt, func(a db.Activity) {
+	if preflight != "" {
+		prompt += "\nSettlement blocked. Correct this gap even if goals are marked met: " + preflight
+	}
+	turn, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	stalled := &AbortCause{Code: "proof_stalled", Label: "proof_stalled", Summary: "Repeated proof failure. Awaiting a correction or new evidence."}
+	inFlight := map[string]bool{}
+	waitForTools := false
+	text, reason, runErr := CaptureRunSession(turn, s, prompt, func(a db.Activity) {
+		if a.Kind == "result" && context.Cause(turn) == stalled {
+			return
+		}
 		if emit != nil {
 			a.Worker = "planner"
 			emit(a)
 		}
+		switch a.Kind {
+		case "tool_use":
+			inFlight[a.ToolUseID] = true
+		case "tool_result":
+			delete(inFlight, a.ToolUseID)
+		}
+		if a.Kind == "tool_result" && a.Tool == "prove_goal" && a.IsError {
+			var gap db.ProofGap
+			if json.Unmarshal([]byte(a.Detail), &gap) == nil && gap.Stalled {
+				waitForTools = true
+			}
+		}
+		if waitForTools && len(inFlight) == 0 && a.Kind == "tool_result" {
+			if _, all, err := ts.ProofWait(ctx, 0); err == nil && all {
+				stop(stalled)
+			}
+			waitForTools = false
+		}
 	})
+	if context.Cause(turn) == stalled {
+		return false, stalled.Summary, reason, nil
+	}
 	if toolSet.GoalMet {
 		return true, toolSet.Reason, reason, runErr
 	}

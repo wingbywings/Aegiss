@@ -3,6 +3,9 @@ package runtimeapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -120,8 +123,8 @@ func TestMainReviseAndRestartPersistsConstraintsBeforeRuntime(t *testing.T) {
 			t.Fatalf("details not persisted before runtime start: %+v %v", current, err)
 		}
 		intent, err := graph.GetNode(ctx, intentID)
-		if err != nil || intent == nil || intent.State != db.StateIntentOpen {
-			t.Fatalf("queued intent claimed before revisions: %+v %v", intent, err)
+		if err != nil || intent == nil || intent.State != db.StateIntentStopped || intent.AttemptID != 0 {
+			t.Fatalf("superseded work was not retired before revision: %+v %v", intent, err)
 		}
 		constraints, err := graph.ListConstraints(ctx)
 		if err != nil {
@@ -133,11 +136,8 @@ func TestMainReviseAndRestartPersistsConstraintsBeforeRuntime(t *testing.T) {
 	}
 
 	out, err := api.runMainControlTool(ctx, exp.ID, "revise_and_restart", mainControlArgs{
-		Goal: &goal,
-		Constraints: []struct {
-			Mode string `json:"mode"`
-			Rule string `json:"rule"`
-		}{{Mode: "deny", Rule: "do not run bash"}},
+		Goal:        &goal,
+		Constraints: []db.ConstraintEdit{{Mode: "deny", Rule: "do not run bash"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +203,7 @@ func achieveRuntimeExploration(t *testing.T, ctx context.Context, store *db.Aegi
 	if err != nil || claimed == nil || claimed.ID != intentID {
 		t.Fatalf("claim intent: %+v %v", claimed, err)
 	}
+	ctx = db.WithExecution(ctx, claimed.Revision, claimed.AttemptID)
 	factID, err := graph.RecordWorkerFact(ctx, intentID, "work#1", map[string]any{"summary": "done", "confidence": "observed", "evidence": "ok.txt"})
 	if err != nil {
 		t.Fatal(err)
@@ -251,4 +252,112 @@ func openRuntimeTestStore(t *testing.T) (context.Context, *db.AegissStore) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	return ctx, store
+}
+
+func TestP0RuntimeRecovery(t *testing.T) {
+	ctx, store := openRuntimeTestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.SetInitialPassword(ctx, []byte("fixture")))
+	project, err := store.CreateProject(ctx, "recovery", "recovery")
+	must(err)
+	first, err := store.CreateExploration(ctx, project.ID, nil, "", "original", 1, 0)
+	must(err)
+	goal := "replacement"
+	edit, err := store.ReviseExploration(ctx, first.ID, db.ExplorationEdit{Expected: first.Revision, Goal: &goal})
+	must(err)
+	for range 5 {
+		_, err = store.CreateExploration(ctx, project.ID, nil, "", "recover", 1, 0)
+		must(err)
+	}
+	dir := t.TempDir()
+	for range 2 {
+		live := NewLiveEngine(store, execution.Engine{Store: store, DataDir: dir}, NewBroadcaster())
+		func() {
+			defer live.Shutdown()
+			if got := live.RecoverOpen(ctx); got != 6 {
+				t.Fatalf("started %d", got)
+			}
+			if got := live.RecoverOpen(ctx); got != 0 {
+				t.Fatalf("duplicate starts %d", got)
+			}
+			current, err := store.GetExploration(ctx, first.ID)
+			must(err)
+			if current.Goal != goal || current.Revision != edit.Task.Revision || current.Status != "open" {
+				t.Fatal(current)
+			}
+		}()
+	}
+}
+
+func TestP0HTTPRevisionAndConfirmation(t *testing.T) {
+	ctx, s := openRuntimeTestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.SetInitialPassword(ctx, []byte("fixture")))
+	p, err := s.CreateProject(ctx, "proof", "proof")
+	must(err)
+	e, err := s.CreateExplorationWithFilesAndLocale(ctx, p.ID, nil, "", "first", 1, 0, false, nil, "en", db.Acceptance{Confirm: true})
+	must(err)
+	api := &aegissAPI{store: s, dataDir: t.TempDir()}
+	call := func(handler http.HandlerFunc, method, body string, goal int64, status int) string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, method, "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.SetPathValue("id", fmt.Sprint(e.ID))
+		req.SetPathValue("goal", fmt.Sprint(goal))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		if rec.Code != status {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	call(api.updateExploration, "PATCH", `{"revision":1,"goal":"second"}`, 0, 200)
+	if !strings.Contains(call(api.updateExploration, "PATCH", `{"revision":1,"goal":"third"}`, 0, 409), `"revision":2`) {
+		t.Fatal("missing current revision")
+	}
+	g := s.ExplorationGraph(e.ID)
+	nodes, err := g.ListNodes(ctx)
+	must(err)
+	goal := nodes[len(nodes)-1].ID
+	observe := func() int64 {
+		_, err = g.AddNode(ctx, "intent", map[string]any{"summary": "check"}, 0, "open", "planner")
+		must(err)
+		n, err := g.ClaimNextIntent(ctx, "worker")
+		must(err)
+		worker := db.WithExecution(ctx, n.Revision, n.AttemptID)
+		f, err := g.RecordWorkerFact(worker, n.ID, n.Owner, map[string]any{"evidence": "observation"})
+		must(err)
+		must(g.SetIntentState(worker, n.ID, []string{"running"}, "done", ""))
+		return f
+	}
+	prove := func(f int64) error { return g.ProveGoal(ctx, goal, []int64{f}, "proof") }
+	fact := observe()
+	must(prove(fact))
+	if !strings.Contains(call(api.getExplorationGraph, "GET", "", goal, 200), `"pending_confirmation"`) {
+		t.Fatal("no pending proof")
+	}
+	decide := func(approve bool) {
+		n, err := g.GetNode(ctx, goal)
+		must(err)
+		payload := fmt.Sprintf(`{"version":%d,"approve":%t}`, n.ContentVersion, approve)
+		call(api.decideGoal, "POST", payload, goal, 200)
+		call(api.decideGoal, "POST", payload, goal, 409)
+	}
+	decide(false)
+	if prove(fact) == nil {
+		t.Fatal("rejected proof replayed")
+	}
+	must(prove(observe()))
+	decide(true)
+	must(s.SetExplorationStatus(ctx, e.ID, "achieved", "ok"))
 }

@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { CheckCircle2, Circle, ListTodo, LoaderCircle } from "lucide-react";
 
+import { ModuleBlock, moduleToneClass } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -68,8 +69,8 @@ function TodoItemsList({ items }: { items: TodoItem[] }) {
             key={`${item.content}#${count}`}
             className={cn(
               "flex items-start justify-between gap-2.5 rounded-lg border px-3 py-2 text-sm",
-              active ? "border-blue-500/30 bg-blue-500/5 font-medium" : "bg-background",
-              done && "bg-muted/25",
+              active ? "border-blue-500/30 bg-blue-500/5 font-medium" : "border-background/70 bg-background/75",
+              done && "bg-background/50",
             )}
           >
             <div className="flex min-w-0 flex-1 items-start gap-2">
@@ -143,7 +144,11 @@ export function SessionTodosControl({
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-xl" dismissOnOutsideClick aria-describedby={undefined}>
+        <DialogContent
+          className={cn("sm:max-w-xl", moduleToneClass("amber"))}
+          dismissOnOutsideClick
+          aria-describedby={undefined}
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 wrap-anywhere pr-6">
               <ListTodo className="size-4 shrink-0" />
@@ -160,7 +165,7 @@ export function SessionTodosControl({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="space-y-2 rounded-lg border bg-muted/25 p-3">
+              <ModuleBlock>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-medium text-muted-foreground">{copy.progress}</span>
                   <span className="font-mono font-medium">
@@ -188,7 +193,7 @@ export function SessionTodosControl({
                     </span>
                   )}
                 </div>
-              </div>
+              </ModuleBlock>
 
               <div className="max-h-[55dvh] space-y-3 overflow-y-auto pr-1">
                 {isGrouped ? (
@@ -196,7 +201,7 @@ export function SessionTodosControl({
                     const groupCounts = summarizeTodoCounts(group.todos.items);
                     const groupUpdated = formatUpdatedTime(group.todos.updated_at);
                     return (
-                      <section key={group.key} className="space-y-2 rounded-lg border bg-muted/15 p-2.5">
+                      <ModuleBlock key={group.key}>
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="font-medium wrap-anywhere">{group.label}</span>
                           <span className="font-mono text-muted-foreground">
@@ -205,7 +210,7 @@ export function SessionTodosControl({
                           </span>
                         </div>
                         <TodoItemsList items={group.todos.items} />
-                      </section>
+                      </ModuleBlock>
                     );
                   })
                 ) : (

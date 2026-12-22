@@ -34,10 +34,20 @@ type reportRead struct {
 func (g *EvidenceGraph) reportReads(ctx context.Context, tx *sql.Tx, task int64) ([]reportRead, error) {
 	// Join by the issuing intent AND observation time. A later read, a planner
 	// preview or a different worker's access cannot validate an earlier claim.
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT f.id,a.detail FROM public.task_activities a
+	rows, err := tx.QueryContext(ctx, `WITH reads AS MATERIALIZED (
+ SELECT exploration_id,intent_id,attempt_id,created_at,detail FROM public.task_activities
+ WHERE exploration_id=$1 AND kind='report_read' AND worker='system' AND NOT is_error
+ )
+ SELECT DISTINCT f.id,a.detail FROM reads a
  JOIN public.exploration_edges e ON e.exploration_id=a.exploration_id AND e.src_id=a.intent_id AND e.rel='yields'
- JOIN public.exploration_nodes f ON f.exploration_id=e.exploration_id AND f.id=e.dst_id AND f.created_at>=a.created_at
- WHERE a.exploration_id=$1 AND a.kind='report_read' AND a.worker='system' AND NOT a.is_error`, task)
+ JOIN public.exploration_nodes f ON f.exploration_id=e.exploration_id AND f.id=e.dst_id AND f.attempt_id=a.attempt_id AND f.created_at>=a.created_at
+ JOIN public.explorations cur ON cur.id=a.exploration_id AND f.revision=cur.revision
+ WHERE NOT EXISTS (SELECT FROM public.domain_artifacts d WHERE d.project_id=cur.project_id AND d.withdrawn_at IS NOT NULL
+   AND d.source_task=(a.detail::jsonb->>'source_task')::bigint AND d.source_path=a.detail::jsonb->>'name'
+   AND d.digest=a.detail::jsonb->>'sha256' AND (a.detail::jsonb->>'artifact_id' IS NULL OR d.id=(a.detail::jsonb->>'artifact_id')::bigint))
+ AND (a.detail::jsonb->>'research_version_id' IS NULL OR EXISTS(SELECT FROM public.research_versions v
+   WHERE v.id=(a.detail::jsonb->>'research_version_id')::bigint AND v.project_id=cur.project_id AND v.withdrawn_at IS NULL AND v.status IN ('validated','accepted','confirmed')))
+ ORDER BY f.id,a.detail`, task)
 	if err != nil {
 		return nil, err
 	}
@@ -88,23 +98,38 @@ func hasComparisonRow(text, item string) bool {
 	return false
 }
 
-func verifyCoverage(request string, source TaskReport, output *TaskReport) error {
-	if output.Digest == source.Digest {
-		return errors.New("incremental delivery is unchanged")
-	}
-	required := slices.Clone(source.Items)
+func addedItems(request string) []string {
+	var required []string
 	for _, m := range addedName.FindAllStringSubmatch(request, -1) {
 		if !slices.Contains([]string{"a", "an", "the", "new", "to", "more"}, strings.ToLower(m[1])) {
 			required = append(required, m[1])
 		}
 	}
+	return required
+}
+
+func verifyCoverage(request string, source TaskReport, output *TaskReport) error {
+	return verifyReportItems(addedItems(request), source, output)
+}
+
+func verifyReportItems(added []string, source TaskReport, output *TaskReport) error {
+	if output.Digest == source.Digest {
+		return errors.New("incremental delivery is unchanged")
+	}
+	required := append(slices.Clone(source.Items), added...)
+	var missing []string
 	for _, item := range required {
 		if !containsItem(output.Content, item) || (len(source.Items) > 0 && !hasComparisonRow(output.Content, item)) {
-			return fmt.Errorf("delivery %s is missing %q from the requested comparison table", output.Name, item)
+			missing = append(missing, item)
+			continue
 		}
 		if !slices.Contains(output.Items, item) {
 			output.Items = append(output.Items, item)
 		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("delivery %s is missing %q from the requested comparison table", output.Name, missing)
 	}
 	return nil
 }
@@ -113,92 +138,65 @@ func verifyCoverage(request string, source TaskReport, output *TaskReport) error
 // original request, even if decomposition dropped all mention of its sources.
 func (g *EvidenceGraph) checkReports(ctx context.Context, tx *sql.Tx, task, proposed int64, ids []int64) (*TaskReport, error) {
 	var request string
-	if err := tx.QueryRowContext(ctx, `SELECT goal||E'\n'||description FROM public.explorations WHERE id=$1`, task).Scan(&request); err != nil {
+	var rev int64
+	if err := tx.QueryRowContext(ctx, `SELECT revision,goal||E'\n'||description FROM public.explorations WHERE id=$1`, task).Scan(&rev, &request); err != nil {
 		return nil, err
 	}
-	sources := RelatedTasks(request)
-	if len(sources) == 0 || !reportRequest.MatchString(request) {
-		return nil, nil
+	if expected := ExecutionRevision(ctx); expected != 0 && expected != rev {
+		return nil, ErrAegissStale
 	}
-	reads, err := g.reportReads(ctx, tx, task)
+	policies, err := loadRequirements(ctx, tx, task, request)
 	if err != nil {
 		return nil, err
 	}
-	final := true
-	var cited []int64
-	for id, n := range g.nodes {
-		if n.Kind != NodeKindGoal {
-			continue
-		}
-		proof := g.proofs[id]
-		if id == proposed {
-			proof = ids
-		} else if n.State != StateGoalMet {
-			final = false
-			continue
-		}
-		cited = append(cited, proof...)
-		var v struct{ Summary string }
-		if err := json.Unmarshal(n.Payload, &v); err != nil {
+	var reads []reportRead
+	if len(policies.Root.Groups) > 0 || len(policies.Goals) > 0 {
+		reads, err = g.reportReads(ctx, tx, task)
+		if err != nil {
 			return nil, err
 		}
-		for _, source := range RelatedTasks(v.Summary) {
-			if slices.Contains(sources, source) && !slices.ContainsFunc(reads, func(r reportRead) bool { return r.Task == source && slices.Contains(proof, r.fact) }) {
-				return nil, fmt.Errorf("goal #%d needs a completed worker's observed fact after domain_library(source_task=%d); do not reconstruct a missing report", id, source)
+	}
+	final, cited, selected, err := g.checkReportGoals(ctx, tx, task, proposed, ids, policies, reads)
+	if err != nil || !final {
+		return nil, err
+	}
+	outputs, err := g.checkRequirements(ctx, tx, task, policies.Root, reads, cited)
+	if err != nil {
+		return nil, err
+	}
+	if err = g.shadowArtifacts(ctx, tx, task, policies.Shadow, cited, policies.Legacy); err != nil {
+		return nil, err
+	}
+	return g.primaryReport(ctx, tx, task, policies.Root.Primary, cited, append(outputs, selected...))
+}
+
+func (g *EvidenceGraph) checkRequirements(ctx context.Context, tx *sql.Tx, task int64, plan reportRequirements, reads []reportRead, cited map[int64]bool) ([]TaskReport, error) {
+	if plan.Unclear != "" {
+		return nil, &ProofGap{Code: "report_scope_unclear", Message: plan.Unclear, Action: "ask the operator to clarify the task request"}
+	}
+	for _, id := range plan.sources() {
+		if rev := plan.Revisions[id]; rev > 0 {
+			for _, r := range reads {
+				if r.Task == id && cited[r.fact] && r.Revision != rev {
+					return nil, &ProofGap{Code: "source_revision_changed", Source: id, Message: fmt.Sprintf("source_task=%d requires revision %d", id, rev), Action: "confirm the intended source revision with the operator"}
+				}
 			}
 		}
 	}
-	if !final {
-		return nil, nil
+	outputs, err := g.matchReports(ctx, task, plan.Groups, reads, cited)
+	if err != nil {
+		return nil, err
 	}
-	update := incremental.MatchString(request)
-	var delivery *TaskReport
-	for _, source := range sources {
-		covered := false
-		for _, r := range reads {
-			if r.Task != source || !slices.Contains(cited, r.fact) {
-				continue
-			}
-			if !update {
-				covered = true
-				break
-			}
-			field := g.fields[r.fact]
-			if field.Delivery == "" || field.DeliveryDigest == "" {
-				continue
-			}
-			output, err := readReport(ctx, task, field.Delivery)
-			if err != nil || output.Digest != field.DeliveryDigest {
-				return nil, errors.New("delivery missing or changed since record_fact; inspect it and record fresh evidence")
-			}
-			if delivery != nil && delivery.Digest != output.Digest {
-				continue
-			}
-			if delivery != nil {
-				output.Items = delivery.Items
-			}
-			if err := verifyCoverage(request, r.TaskReport, &output); err != nil {
-				return nil, err
-			}
-			delivery = &output
-			covered = true
-			break
-		}
-		if !covered {
-			action := ""
-			if update {
-				action = " and record_fact(delivery=<updated report filename>)"
-			}
-			return nil, fmt.Errorf("cite an observed fact from a completed worker that used domain_library(source_task=%d)%s", source, action)
-		}
+	if err = g.checkArtifactReads(ctx, tx, task, plan.Artifacts, cited, false); err != nil {
+		return nil, err
 	}
-	return delivery, nil
+	return outputs, nil
 }
 
 // Called on resume as well as after the last proof. A changed report should
 // send the planner back to work instead of looping on a failed settlement.
 func (es *ExplorationStore) ReportsCurrent(ctx context.Context) (bool, error) {
-	tx, err := es.store.pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := es.store.pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return false, err
 	}
@@ -207,6 +205,15 @@ func (es *ExplorationStore) ReportsCurrent(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if !g.Complete() {
+		return false, nil
+	}
+	if err = scheduledOutcome(ctx, tx, es.expID, false); err != nil {
+		return false, err
+	}
+	if err = g.checkAllDeliveries(ctx, tx, es.expID, false); err != nil {
+		return false, err
+	}
 	_, err = g.checkReports(ctx, tx, es.expID, 0, nil)
-	return err == nil, nil
+	return err == nil, err
 }

@@ -99,6 +99,8 @@ func SeedUnlockFromHistory(msgs []llm.Message, unlockSkill func(string)) {
 type AssemblyConfig struct {
 	CurrentEngine          func() *Engine
 	KnowledgeScope         string
+	KnowledgeFocus         string
+	KnowledgeFocusDetail   string
 	KnowledgeIndex         *db.KnowledgeIndex
 	Store                  *db.AegissStore
 	Sandbox                *sandbox.Manager
@@ -177,6 +179,13 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		}
 	}
 	base = append(base, cfg.ExtraTools...)
+	if cfg.AgentRole == "planner" && cfg.TaskID > 0 {
+		for i, t := range base {
+			if t.Name() == "Bash" || t.Name() == "sleep" {
+				base[i] = plannerWaitGuard{t}
+			}
+		}
+	}
 	// An MCP tool must not hide or replace a host operation.
 	hostNames := hostToolNames(base)
 	// Keep a non-nil empty slice: Norma treats nil as a request for default tools.
@@ -195,6 +204,9 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 	if !goals && cfg.Store != nil && cfg.ProjectID > 0 {
 		if selection.Allows("domain_library") {
 			base = append(base, cfg.libraryTool())
+		}
+		if cfg.TaskID > 0 {
+			base = append(base, cfg.researchTools()...)
 		}
 		if selection.Allows(knowledgeToolName) {
 			knowledge, err = cfg.assembleKnowledge(ctx)
@@ -305,6 +317,20 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		base = append(base, &boundSkillTool{CoreTool: reg.Tool(), cfg: cfg, granted: granted})
 	}
 
+	if cfg.AgentRole == "worker" && cfg.Store != nil && cfg.IntentID > 0 && db.ExecutionAttempt(ctx) > 0 {
+		graph := cfg.Store.ExplorationGraph(cfg.TaskID)
+		for i, t := range base {
+			_, mcp := t.(*boundMCPTool)
+			switch t.Name() {
+			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", "playwright_cli":
+			default:
+				if !mcp {
+					continue
+				}
+			}
+			base[i] = receiptTool{t, graph, cfg.IntentID}
+		}
+	}
 	var finalTools []actool.CoreTool
 	if len(deferredNames) > 0 {
 		toolReg := actool.NewRegistry(base...)

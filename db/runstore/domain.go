@@ -37,28 +37,38 @@ func (s *AegissStore) SaveDomainProfile(ctx context.Context, project int64, d Do
 	return d, err
 }
 
+const (
+	ArtifactMaterial = "material"
+	ArtifactFile     = "file"
+)
+
 type DomainArtifact struct {
-	Material    bool       `json:"is_material,omitempty"`
-	TextSize    *int       `json:"text_size,omitempty"`
-	Excerpt     string     `json:"excerpt,omitempty"`
-	MatchOffset *int       `json:"match_offset,omitempty"`
-	ID          int64      `json:"id"`
-	Name        string     `json:"name"`
-	Summary     string     `json:"summary"`
-	Version     int        `json:"version"`
-	Task        *int64     `json:"source_task,omitempty"`
-	Path        string     `json:"source_path"`
-	Digest      string     `json:"sha256"`
-	Size        int        `json:"size"`
-	Created     time.Time  `json:"created_at"`
-	Withdrawn   *time.Time `json:"withdrawn_at,omitempty"`
-	Referenced  *time.Time `json:"referenced_at,omitempty"`
+	Kind              string     `json:"kind"`
+	ImportedPath      string     `json:"imported_path,omitempty"`
+	ImportMissing     bool       `json:"import_missing,omitempty"`
+	ResearchVersionID int64      `json:"research_version_id,omitempty"`
+	ResearchReport    bool       `json:"research_report,omitempty"`
+	Material          bool       `json:"is_material,omitempty"`
+	TextSize          *int       `json:"text_size,omitempty"`
+	Excerpt           string     `json:"excerpt,omitempty"`
+	MatchOffset       *int       `json:"match_offset,omitempty"`
+	ID                int64      `json:"id"`
+	Name              string     `json:"name"`
+	Summary           string     `json:"summary"`
+	Version           int        `json:"version"`
+	Task              *int64     `json:"source_task,omitempty"`
+	Path              string     `json:"source_path"`
+	Digest            string     `json:"sha256"`
+	Size              int        `json:"size"`
+	Created           time.Time  `json:"created_at"`
+	Withdrawn         *time.Time `json:"withdrawn_at,omitempty"`
+	Referenced        *time.Time `json:"referenced_at,omitempty"`
 }
 
-const domainFields = `a.id,a.name,a.summary,a.version,a.source_task,a.source_path,a.digest,octet_length(a.content),a.created_at,a.withdrawn_at,a.is_material,octet_length(a.body)`
+const domainFields = `a.id,a.name,a.summary,a.version,a.source_task,a.source_path,a.digest,octet_length(a.content),a.created_at,a.withdrawn_at,a.is_material,octet_length(a.body),a.kind`
 
 func (a *DomainArtifact) fields() []any {
-	return []any{&a.ID, &a.Name, &a.Summary, &a.Version, &a.Task, &a.Path, &a.Digest, &a.Size, &a.Created, &a.Withdrawn, &a.Material, &a.TextSize}
+	return []any{&a.ID, &a.Name, &a.Summary, &a.Version, &a.Task, &a.Path, &a.Digest, &a.Size, &a.Created, &a.Withdrawn, &a.Material, &a.TextSize, &a.Kind}
 }
 
 // Serialize version allocation, including the first publication of a name.
@@ -81,26 +91,58 @@ func (s *AegissStore) PublishDomainDocument(ctx context.Context, project int64, 
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.projects WHERE id=$1 FOR UPDATE`, project).Scan(&id); err != nil {
 		return a, err
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO public.domain_artifacts AS a(project_id,name,summary,source_task,source_path,content,digest,version,body,is_material)
- VALUES($1,$2,$3,$4,$5,$6,encode(sha256($6::bytea),'hex'),(SELECT coalesce(max(version),0)+1 FROM public.domain_artifacts WHERE project_id=$1 AND name=$2),$7,$8)
- RETURNING `+domainFields, project, a.Name, a.Summary, a.Task, a.Path, data, body, a.Material).Scan(a.fields()...)
+	err = tx.QueryRowContext(ctx, `INSERT INTO public.domain_artifacts AS a(project_id,name,summary,source_task,source_path,content,digest,version,body,is_material,kind)
+ VALUES($1,$2,$3,$4,$5,$6,encode(sha256($6::bytea),'hex'),(SELECT coalesce(max(version),0)+1 FROM public.domain_artifacts WHERE project_id=$1 AND name=$2),$7,$8,coalesce(nullif($9,''),public.artifact_default_kind($5)))
+ RETURNING `+domainFields, project, a.Name, a.Summary, a.Task, a.Path, data, body, a.Material, a.Kind).Scan(a.fields()...)
 	if err != nil {
 		return a, err
 	}
 	return a, tx.Commit()
 }
 
+// Source task alone cannot identify a research version. Match only the
+// published snapshot or report bytes. A blocked match must not fall back to
+// creating a new series as an ordinary report.
+const artifactResearchFields = `
+ CASE WHEN a.withdrawn_at IS NULL AND a.source_path ~* '[.](md|markdown|txt|json)$' THEN
+ (SELECT CASE WHEN v.withdrawn_at IS NULL AND v.status IN ('validated','accepted','confirmed') THEN v.id ELSE 0 END
+  FROM public.research_versions v
+  WHERE v.project_id=a.project_id AND v.exploration_id=a.source_task AND
+   (v.digest=a.digest OR encode(sha256(convert_to(v.data::text,'UTF8')),'hex')=a.digest OR
+    (v.report<>'' AND encode(sha256(convert_to(v.report,'UTF8')),'hex')=a.digest))
+  ORDER BY v.id DESC LIMIT 1) END,
+ a.kind='material' AND a.withdrawn_at IS NULL AND a.source_path ~* '[.](md|markdown|txt|pdf|docx?|rtf)$'
+ AND a.source_path !~* '(^|/)([0-9]+[-_])?readme[.]'`
+
 // History is for the owner. The agent catalogue never includes withdrawn entries.
 func (s *AegissStore) DomainArtifacts(ctx context.Context, project, task int64, query string, history bool, before int64) ([]DomainArtifact, error) {
+	return s.domainArtifacts(ctx, project, task, query, history, before, "", history)
+}
+
+// DomainArtifactsByKind serves the owner UI. Even when withdrawn entries
+// are excluded before pagination the picker needs each local copy's path.
+func (s *AegissStore) DomainArtifactsByKind(ctx context.Context, project, task int64, query string, history bool, before int64, kind string) ([]DomainArtifact, error) {
+	return s.domainArtifacts(ctx, project, task, query, history, before, kind, true)
+}
+
+func (s *AegissStore) domainArtifacts(ctx context.Context, project, task int64, query string, history bool, before int64, kind string, owner bool) ([]DomainArtifact, error) {
+	// Only the owner UI needs workspace status and research actions.
+	extra := `'', NULL::bigint, false`
+	if owner && task == 0 {
+		extra = `'',` + artifactResearchFields
+	} else if owner {
+		extra = `coalesce((SELECT e.artifact_imports->>(a.id::text) FROM public.explorations e
+   WHERE e.id=$2 AND e.project_id=a.project_id),''),NULL::bigint,false`
+	}
 	rows, err := s.pool.QueryContext(ctx, `SELECT `+domainFields+`,r.created_at,
  CASE WHEN hit.pos>0 THEN substr(a.body,greatest(1,hit.pos-60),200) ELSE '' END,
- CASE WHEN hit.pos>0 THEN octet_length(left(a.body,greatest(0,hit.pos-61))) END
+ CASE WHEN hit.pos>0 THEN octet_length(left(a.body,greatest(0,hit.pos-61))) END,`+extra+`
  FROM public.domain_artifacts a
  CROSS JOIN LATERAL (SELECT CASE WHEN $4<>'' THEN strpos(lower(a.body),lower($4)) END AS pos OFFSET 0) hit
- LEFT JOIN public.domain_references r ON r.project_id=a.project_id AND r.artifact_id=a.id AND r.exploration_id=$2
- WHERE a.project_id=$1 AND ($3 OR a.withdrawn_at IS NULL)
+ LEFT JOIN public.domain_references r ON r.project_id=a.project_id AND r.artifact_id=a.id AND r.exploration_id=$2 AND r.unpinned_at IS NULL
+ WHERE a.project_id=$1 AND ($6='' OR a.kind=$6) AND ($3 OR a.withdrawn_at IS NULL)
  AND ($4='' OR strpos(lower(a.name||' '||a.summary),lower($4))>0 OR hit.pos>0) AND ($5::bigint=0 OR a.id<$5)
- ORDER BY a.id DESC LIMIT 50`, project, task, history, query, before)
+ ORDER BY a.id DESC LIMIT 50`, project, task, history, query, before, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -108,8 +150,13 @@ func (s *AegissStore) DomainArtifacts(ctx context.Context, project, task int64, 
 	out := []DomainArtifact{}
 	for rows.Next() {
 		var a DomainArtifact
-		if err = rows.Scan(append(a.fields(), &a.Referenced, &a.Excerpt, &a.MatchOffset)...); err != nil {
+		var match sql.NullInt64
+		if err = rows.Scan(append(a.fields(), &a.Referenced, &a.Excerpt, &a.MatchOffset, &a.ImportedPath, &match, &a.ResearchReport)...); err != nil {
 			return nil, err
+		}
+		if match.Valid {
+			a.ResearchVersionID = match.Int64
+			a.ResearchReport = false
 		}
 		out = append(out, a)
 	}
@@ -162,7 +209,8 @@ func (s *AegissStore) readDomain(ctx context.Context, project, task, id int64, o
 	err = tx.QueryRowContext(ctx, `SELECT `+domainFields+`,CASE WHEN $4::int<0 OR a.body IS NULL THEN a.content
  ELSE substring(convert_to(a.body,'UTF8') FROM $4+1 FOR $5::int) END
  FROM public.domain_artifacts a WHERE a.project_id=$1 AND a.id=$2 AND ($3 OR a.withdrawn_at IS NULL)
- AND $4<=coalesce(octet_length(a.body),octet_length(a.content)) FOR SHARE`, project, id, owner && task == 0, offset, limit).Scan(append(a.fields(), &data)...)
+ AND ($6::bigint=0 OR EXISTS(SELECT FROM public.explorations WHERE id=$6 AND project_id=$1))
+ AND $4<=coalesce(octet_length(a.body),octet_length(a.content)) FOR SHARE OF a`, project, id, owner && task == 0, offset, limit, task).Scan(append(a.fields(), &data)...)
 	if err != nil {
 		return a, nil, err
 	}
@@ -184,10 +232,16 @@ func (s *AegissStore) readDomain(ctx context.Context, project, task, id int64, o
 			}
 		}
 	}
-	if task > 0 {
-		err = tx.QueryRowContext(ctx, `INSERT INTO public.domain_references(project_id,exploration_id,artifact_id)
+	if task > 0 && owner && a.Kind != ArtifactMaterial {
+		return a, nil, ErrArtifactKind
+	}
+	if task > 0 && a.Kind == ArtifactMaterial {
+		err = tx.QueryRowContext(ctx, `INSERT INTO public.domain_references AS r(project_id,exploration_id,artifact_id)
  SELECT project_id,id,$3 FROM public.explorations WHERE project_id=$1 AND id=$2
- ON CONFLICT(project_id,exploration_id,artifact_id) DO UPDATE SET artifact_id=excluded.artifact_id RETURNING created_at`, project, task, id).Scan(&a.Referenced)
+ ON CONFLICT(project_id,exploration_id,artifact_id) DO UPDATE SET
+ unpinned_at=CASE WHEN $4 THEN NULL ELSE r.unpinned_at END,
+ created_at=CASE WHEN $4 AND r.unpinned_at IS NOT NULL THEN now() ELSE r.created_at END
+ RETURNING CASE WHEN unpinned_at IS NULL THEN created_at END`, project, task, id, owner).Scan(&a.Referenced)
 		if err != nil {
 			return a, nil, err
 		}
@@ -195,9 +249,23 @@ func (s *AegissStore) readDomain(ctx context.Context, project, task, id int64, o
 	return a, data, tx.Commit()
 }
 
+func unpinArtifact(ctx context.Context, tx *sql.Tx, e *Exploration, id int64) error {
+	var found int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM public.domain_artifacts WHERE project_id=$1 AND id=$2`, e.ProjectID, id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDependencyUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE public.domain_references SET unpinned_at=now()
+ WHERE project_id=$1 AND exploration_id=$2 AND artifact_id=$3 AND unpinned_at IS NULL`, e.ProjectID, e.ID, id)
+	return err
+}
+
 func (s *AegissStore) DomainPins(ctx context.Context, p, task int64) ([]byte, error) {
 	var raw []byte
-	err := s.pool.QueryRowContext(ctx, `SELECT json_agg(artifact_id) FROM (SELECT r.artifact_id FROM public.domain_references r JOIN public.domain_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id WHERE r.project_id=$1 AND r.exploration_id=$2 AND a.withdrawn_at IS NULL ORDER BY r.created_at DESC LIMIT 100) pins`, p, task).Scan(&raw)
+	err := s.pool.QueryRowContext(ctx, `SELECT json_agg(artifact_id) FROM (SELECT r.artifact_id FROM public.domain_references r JOIN public.domain_artifacts a ON a.id=r.artifact_id AND a.project_id=r.project_id WHERE r.project_id=$1 AND r.exploration_id=$2 AND r.unpinned_at IS NULL AND a.withdrawn_at IS NULL ORDER BY r.created_at DESC LIMIT 100) pins`, p, task).Scan(&raw)
 	return raw, err
 }
 
