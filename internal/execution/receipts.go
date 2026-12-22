@@ -29,7 +29,15 @@ func (t receiptTool) Call(ctx context.Context, in json.RawMessage, tc *actool.To
 			return t.CoreTool.Call(ctx, in, tc)
 		}
 	}
-	id, err := t.graph.BeginReceipt(ctx, t.intent, t.Name())
+	var id int64
+	var err error
+	if t.Name() == "Bash" {
+		var args struct{ Command string }
+		_ = json.Unmarshal(in, &args)
+		id, err = t.graph.BeginBashReceipt(ctx, t.intent, args.Command)
+	} else {
+		id, err = t.graph.BeginReceipt(ctx, t.intent, t.Name())
+	}
 	if err != nil {
 		return actool.Errorf("Receipt unavailable. Tool was not started."), nil
 	}

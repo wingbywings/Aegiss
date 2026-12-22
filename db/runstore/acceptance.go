@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,7 +62,7 @@ func (g *EvidenceGraph) checkAcceptance(goal int64, ids []int64) error {
 		return nil
 	}
 	if a.Review && g.review[goal] == 0 {
-		return errors.New("independent review required")
+		return proofError("review_required", "independent review required")
 	}
 	for _, id := range ids {
 		if g.fields[g.source[id]].ReviewOf != 0 || (a.Review && id != g.fields[g.review[goal]].ReviewOf) {
@@ -89,13 +91,13 @@ func (g *EvidenceGraph) checkAcceptance(goal int64, ids []int64) error {
 	}
 	switch {
 	case a.File != "":
-		return errors.New("missing successful receipt for the required nonempty file")
+		return proofError("file_missing", "missing successful receipt for the required nonempty file")
 	case a.Command != "":
-		return errors.New("missing successful receipt for the exact command")
+		return proofError("command_missing", "missing successful receipt for the exact command")
 	case a.URL != "":
-		return errors.New("missing successful receipt for the final source URL")
+		return proofError("url_missing", "missing successful receipt for the final source URL")
 	case a.ArtifactID != 0:
-		return errors.New("missing receipt for required artifact version")
+		return proofError("artifact_missing", "missing receipt for required artifact version")
 	}
 	return nil
 }
@@ -114,7 +116,7 @@ func (g *EvidenceGraph) checkDeliveries(ctx context.Context, tx *sql.Tx, task, g
 				return err
 			}
 			if !valid {
-				return errors.New("receipt does not match fact and attempt")
+				return proofError("receipt_invalid", "receipt does not match fact and attempt")
 			}
 		}
 		if a.ArtifactID > 0 {
@@ -124,7 +126,7 @@ func (g *EvidenceGraph) checkDeliveries(ctx context.Context, tx *sql.Tx, task, g
 				return err
 			}
 			if !available {
-				return errors.New("artifact withdrawn or outside domain")
+				return proofError("artifact_unavailable", "artifact withdrawn or outside domain")
 			}
 		}
 		name, digest := fact.Delivery, fact.DeliveryDigest
@@ -132,7 +134,7 @@ func (g *EvidenceGraph) checkDeliveries(ctx context.Context, tx *sql.Tx, task, g
 			for _, r := range fact.Receipts {
 				if (r.Tool == "Read" || r.Tool == "Write" || r.Tool == "Edit" || r.Tool == "MultiEdit") && r.Target == a.File {
 					if name != "" && name != a.File {
-						return errors.New("use a separate fact for each delivery")
+						return proofError("delivery_mixed", "use a separate fact for each delivery")
 					}
 					name, digest = a.File, r.Digest
 				}
@@ -152,10 +154,10 @@ func (g *EvidenceGraph) checkDeliveries(ctx context.Context, tx *sql.Tx, task, g
 		data, err := toolreceipt.ReadRoot(root, strconv.FormatInt(task, 10)+"/"+name)
 		root.Close()
 		if err != nil || len(data) == 0 || toolreceipt.Hash(data) != digest {
-			return fmt.Errorf("delivery %q missing or changed, recheck it and record a new fact", name)
+			return proofError("delivery_changed", fmt.Sprintf("delivery %q missing or changed, recheck it and record a new fact", name))
 		}
 		if strings.HasSuffix(strings.ToLower(name), ".json") && !json.Valid(data) {
-			return errors.New("invalid JSON delivery")
+			return proofError("delivery_invalid", "invalid JSON delivery")
 		}
 		if save {
 			_, err = tx.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, task, n.Revision, goal, id, name, digest, data)
@@ -167,8 +169,11 @@ func (g *EvidenceGraph) checkDeliveries(ctx context.Context, tx *sql.Tx, task, g
 	return nil
 }
 func (g *EvidenceGraph) checkAllDeliveries(ctx context.Context, tx *sql.Tx, id int64, save bool) error {
-	for goal, ids := range g.proofs {
-		if err := g.checkDeliveries(ctx, tx, id, goal, ids, save); err != nil {
+	for _, goal := range slices.Sorted(maps.Keys(g.proofs)) {
+		if err := g.checkDeliveries(ctx, tx, id, goal, g.proofs[goal], save); err != nil {
+			if gap := AsProofGap(err); gap != nil {
+				gap.Goal = goal
+			}
 			return err
 		}
 	}

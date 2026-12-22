@@ -40,6 +40,8 @@ services:
         condition: service_started
     environment:
       AEGISS_PG_DSN: "${AEGISS_PG_DSN:?Set AEGISS_PG_DSN using the postgres service as host}"
+      AEGISS_PROOF_STALL_LIMIT: "${AEGISS_PROOF_STALL_LIMIT:-3}"
+      AEGISS_REPORT_POLICY: "${AEGISS_REPORT_POLICY:-enforce}"
       AEGISS_CREDENTIAL_KEY: "${AEGISS_CREDENTIAL_KEY:-}"
       AEGISS_JEV_API_KEY: "${AEGISS_JEV_API_KEY:-}"
       AEGISS_JEV_BASE_URL: "${AEGISS_JEV_BASE_URL:-}"

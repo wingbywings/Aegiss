@@ -523,21 +523,123 @@ func (s *AegissStore) ResearchSeries(ctx context.Context, project, id int64) (*R
 	return &series, err
 }
 
-func (s *AegissStore) ListResearch(ctx context.Context, project int64) ([]ResearchSeries, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 ORDER BY id DESC LIMIT 100`, project)
-	if err != nil {
-		return nil, err
-	}
+const (
+	ResearchListDefaultPageSize = 10
+	ResearchListMaxPageSize     = 50
+)
+
+func scanResearchSeries(scan func(...any) error, item *ResearchSeries) error {
+	return scan(&item.ID, &item.ProjectID, &item.Title, &item.Template, &item.BaselineVersionID, &item.CreatedAt)
+}
+
+func collectResearchSeries(rows *sql.Rows) ([]ResearchSeries, error) {
 	defer rows.Close()
 	out := []ResearchSeries{}
 	for rows.Next() {
 		var item ResearchSeries
-		if err = rows.Scan(&item.ID, &item.ProjectID, &item.Title, &item.Template, &item.BaselineVersionID, &item.CreatedAt); err != nil {
+		if err := scanResearchSeries(rows.Scan, &item); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *AegissStore) ListResearch(ctx context.Context, project int64) ([]ResearchSeries, error) {
+	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 ORDER BY id DESC`, project)
+	if err != nil {
+		return nil, err
+	}
+	return collectResearchSeries(rows)
+}
+
+func (s *AegissStore) ListResearchPage(ctx context.Context, project int64, page, size int) ([]ResearchSeries, int, error) {
+	if page < 0 {
+		page = 0
+	}
+	if size <= 0 {
+		size = ResearchListDefaultPageSize
+	}
+	if size > ResearchListMaxPageSize {
+		size = ResearchListMaxPageSize
+	}
+	var total int
+	if err := s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.research_series WHERE project_id=$1`, project).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 ORDER BY id DESC LIMIT $2 OFFSET $3`, project, size, page*size)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, err := collectResearchSeries(rows)
+	return items, total, err
+}
+
+// DeleteResearchSeries removes one series, its periods, versions, baseline
+// history and schedules. Linked ReAct tasks stay in the domain. Running tasks
+// must be stopped first. Knowledge rows that cited a deleted version become
+// invalid through the existing source check.
+func (s *AegissStore) DeleteResearchSeries(ctx context.Context, project, seriesID int64) error {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).Scan(&id); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT e.id FROM public.research_periods p
+ JOIN public.explorations e ON e.id=p.exploration_id
+ WHERE p.project_id=$1 AND p.series_id=$2 AND e.status='open' ORDER BY e.id`, project, seriesID)
+	if err != nil {
+		return err
+	}
+	blockers := DeletionBlockers{}
+	for rows.Next() {
+		var task int64
+		if err = rows.Scan(&task); err != nil {
+			rows.Close()
+			return err
+		}
+		blockers = append(blockers, DeletionBlocker{Task: task})
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(blockers) > 0 {
+		return blockers
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE public.research_series SET baseline_version_id=NULL WHERE project_id=$1 AND id=$2`, project, seriesID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM public.research_baseline_events WHERE project_id=$1 AND series_id=$2`, project, seriesID); err != nil {
+		return err
+	}
+	var feedbackPresent bool
+	if err = tx.QueryRowContext(ctx, `SELECT to_regclass('public.knowledge_feedback') IS NOT NULL`).Scan(&feedbackPresent); err != nil {
+		return err
+	}
+	if feedbackPresent {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.knowledge_feedback SET series_id=NULL, period_id=NULL WHERE project_id=$1 AND series_id=$2`, project, seriesID); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE public.research_periods SET source_version_id=NULL, previous_baseline_version_id=NULL WHERE project_id=$1 AND series_id=$2`, project, seriesID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM public.research_versions WHERE project_id=$1 AND series_id=$2`, project, seriesID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM public.research_periods WHERE project_id=$1 AND series_id=$2`, project, seriesID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM public.research_series WHERE project_id=$1 AND id=$2`, project, seriesID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *AegissStore) ResearchVersions(ctx context.Context, project, series int64) ([]ResearchVersion, error) {
@@ -795,6 +897,9 @@ func insertResearchExploration(ctx context.Context, tx *sql.Tx, project int64, d
 }
 
 func insertResearchPeriod(ctx context.Context, tx *sql.Tx, series ResearchSeries, exp *Exploration, frozen FrozenResearchInput, source *ResearchVersion, key, digest, extra string) (*ResearchPeriod, error) {
+	if err := freezeRequirements(ctx, tx, exp.ID, true); err != nil {
+		return nil, err
+	}
 	raw, err := canonicalJSON(frozen)
 	if err != nil {
 		return nil, err

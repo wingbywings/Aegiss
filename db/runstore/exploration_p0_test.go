@@ -167,9 +167,10 @@ func TestP0InspectableBashRecovery(t *testing.T) {
 	ctx, s, e := p0Task(t)
 	g := s.ExplorationGraph(e.ID)
 	_, n := p0Claim(t, ctx, g)
-	recordBashCommand(t, g, n, `grep ALL_DONE /workspace/i1/work/fetch.log`)
+	command := `grep ALL_DONE /workspace/i1/work/fetch.log`
+	recordBashCommand(t, g, n, command)
 	ctx = WithExecution(ctx, n.Revision, n.AttemptID)
-	_, err := g.BeginReceipt(ctx, n.ID, "Bash")
+	_, err := g.BeginBashReceipt(ctx, n.ID, command)
 	requireP0(t, err)
 	_, err = g.ResetRunningIntents(ctx)
 	requireP0(t, err)
@@ -198,9 +199,10 @@ func TestP0InspectableBashSettle(t *testing.T) {
 	ctx, s, e := p0Task(t)
 	g := s.ExplorationGraph(e.ID)
 	_, n := p0Claim(t, ctx, g)
-	recordBashCommand(t, g, n, `python3 -c "import json; print(json.load(open('/workspace/i1/index.json')))"`)
+	command := `python3 -c "import json; print(json.load(open('/workspace/i1/index.json')))"`
+	recordBashCommand(t, g, n, command)
 	ctx = WithExecution(ctx, n.Revision, n.AttemptID)
-	id, err := g.BeginReceipt(ctx, n.ID, "Bash")
+	id, err := g.BeginBashReceipt(ctx, n.ID, command)
 	requireP0(t, err)
 	requireP0(t, g.FinishReceipt(ctx, id, "unknown", toolreceipt.Result{}))
 	requireP0(t, g.SetIntentState(ctx, n.ID, []string{"running"}, "exhausted", "timeout"))
@@ -336,6 +338,8 @@ func TestP0ProjectRecovery(t *testing.T) {
 		requireP0(t, g.SetIntentState(attempt, n.ID, []string{"running"}, "done", "ok"))
 		_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content) VALUES ($1,1,$2,$3,'out.txt',$4,$5)`, e.ID, id, f, result.Digest, data)
 		requireP0(t, err)
+		_, err = g.RecordProofGap(ctx, id, "test", ProofGap{Code: "test", Message: "evidence"})
+		requireP0(t, err)
 		next := "replacement"
 		_, err = s.ReviseExploration(ctx, e.ID, ExplorationEdit{Goal: &next})
 		requireP0(t, err)
@@ -350,7 +354,7 @@ func TestP0ProjectRecovery(t *testing.T) {
 					return err
 				}
 				switch table {
-				case "exploration_deliveries", "exploration_attempts", "exploration_revisions", "execution_receipts":
+				case "exploration_proof_gaps", "exploration_deliveries", "exploration_attempts", "exploration_revisions", "execution_receipts":
 					if count != 1 {
 						t.Fatalf("project isolation %s=%d", table, count)
 					}
@@ -364,6 +368,10 @@ func TestP0ProjectRecovery(t *testing.T) {
 	requireP0(t, err)
 	defer pool.Close()
 	var valid bool
+	requireP0(t, pool.QueryRowContext(ctx, `SELECT count(*)=1 FROM public.exploration_proof_gaps WHERE exploration_id=$1 AND revision=1 AND goal_id=$2`, task, goal).Scan(&valid))
+	if !valid {
+		t.Fatal("proof gaps lost on restore")
+	}
 	requireP0(t, pool.QueryRowContext(ctx, `SELECT content=$1 AND digest=encode(sha256(content),'hex') FROM public.exploration_deliveries WHERE exploration_id=$2 AND goal_id=$3 AND fact_id=$4`, data, task, goal, fact).Scan(&valid))
 	if !valid {
 		t.Fatal("snapshot corrupted")

@@ -81,19 +81,19 @@ func (g *EvidenceGraph) CheckReview(goal, fact int64) error {
 // A failed review can be superseded by a new review after rework.
 func (g *EvidenceGraph) CheckProof(goal int64, ids []int64) error {
 	if n := g.nodes[goal]; n == nil || n.Kind != NodeKindGoal || len(ids) == 0 {
-		return errors.New("expected a task goal and supporting facts")
+		return proofError("goal_invalid", "expected a task goal and supporting facts")
 	}
 	review := g.review[goal]
 	target := g.fields[review].ReviewOf
 	original, verified := false, false
 	for _, id := range ids {
 		if !g.observed(id) {
-			return errors.New("cite observed facts with evidence from completed intents in this task")
+			return proofError("observations_missing", "cite observed facts with evidence from completed intents in this task")
 		}
 		src := g.source[id]
 		if g.fields[src].ReviewOf != 0 {
 			if src != review || g.fields[id].ReviewOf != target || id != g.verdict[review] || g.fields[id].Result != "passed" {
-				return errors.New("the cited review is unrelated, stale or has not passed")
+				return proofError("review_stale", "the cited review is unrelated, stale or has not passed")
 			}
 			verified = true
 		} else if id == target {
@@ -101,7 +101,7 @@ func (g *EvidenceGraph) CheckProof(goal int64, ids []int64) error {
 		}
 	}
 	if review != 0 && (!original || !verified) {
-		return errors.New("cite the original fact and a passing result from the latest independent review")
+		return proofError("review_missing", "cite the original fact and a passing result from the latest independent review")
 	}
 	return g.checkAcceptance(goal, ids)
 }
@@ -237,7 +237,7 @@ func (es *ExplorationStore) ProveGoal(ctx context.Context, goal int64, ids []int
 	if conditions(graph.nodes[goal]).Rework {
 		for _, id := range ids {
 			if fact := graph.nodes[id]; fact == nil || !fact.CreatedAt.After(graph.nodes[goal].UpdatedAt) {
-				return errors.New("operator requested rework; submit fresh observations")
+				return proofError("rework_required", "operator requested rework; submit fresh observations")
 			}
 		}
 	}

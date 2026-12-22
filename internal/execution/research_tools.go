@@ -18,7 +18,11 @@ func (c AssemblyConfig) researchTools() []actool.CoreTool {
 	if _, err := c.Store.ResearchPeriodByTask(context.Background(), c.ProjectID, c.TaskID); err != nil {
 		return nil
 	}
-	return []actool.CoreTool{c.researchContextTool(), c.researchSubmitTool(), c.researchStatusTool(), c.knowledgeCiteTool()}
+	tools := []actool.CoreTool{c.researchContextTool(), c.researchSubmitTool(), c.researchStatusTool()}
+	if settings, err := c.Store.KnowledgeSettings(context.Background(), c.ProjectID); err == nil && settings.Recall {
+		tools = append(tools, c.knowledgeCiteTool())
+	}
+	return tools
 }
 
 func (c AssemblyConfig) researchContextTool() actool.CoreTool {
@@ -125,14 +129,16 @@ func (c AssemblyConfig) researchStatusTool() actool.CoreTool {
 func (c AssemblyConfig) knowledgeCiteTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "knowledge_cite",
-		Description: "Record that a specific knowledge version was actually cited by a conclusion or fact. Recalled context is not a citation.",
+		Description: "After record_fact, record how a recalled knowledge version actually influenced a current observed fact, calculation or decision. Provide the returned fact_id with successful current receipts and explain the specific use. For a contradiction supported by current evidence, use kind conflict or correction and provide proposed revised guidance. Do not cite unused context or create speculative corrections. A citation is attribution, not proof.",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"version_id": map[string]string{"type": "integer"},
+			"kind":       map[string]any{"type": "string", "enum": []string{"cited", "conflict", "correction"}},
+			"correction": map[string]string{"type": "string"},
 			"conclusion": map[string]string{"type": "string"},
 			"fact_id":    map[string]string{"type": "integer"},
 			"goal_id":    map[string]string{"type": "integer"},
 			"reason":     map[string]string{"type": "string"},
-		}, "required": []string{"version_id", "conclusion"}},
+		}, "required": []string{"version_id", "conclusion", "fact_id"}},
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
@@ -142,10 +148,7 @@ func (c AssemblyConfig) knowledgeCiteTool() actool.CoreTool {
 				return actool.Errorf("version_id and conclusion are required"), nil
 			}
 			req.ProjectID, req.ExplorationID, req.Operator = c.ProjectID, c.TaskID, c.AgentRole
-			if period, err := c.Store.ResearchPeriodByTask(ctx, c.ProjectID, c.TaskID); err == nil {
-				req.SeriesID, req.PeriodID = period.SeriesID, period.ID
-			}
-			item, err := c.Store.CiteKnowledge(ctx, req)
+			item, err := c.Store.AgentKnowledgeFeedback(ctx, req)
 			if err != nil {
 				return actool.Errorf(clipToolError(toolError("Citation rejected", err), 200)), nil
 			}

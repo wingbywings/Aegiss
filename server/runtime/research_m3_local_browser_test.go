@@ -317,9 +317,7 @@ func TestP15ReviewBrowser(t *testing.T) {
  await until(()=>/已核实无变化|Verified unchanged/.test(doc().body.innerText))
  await click("验收本期成果","Accept this version")
  await click("将本期设为对比基准","Set as baseline")
- await click("基于本成果创建新的任务继续研究","Create a new task to continue research from this result")
- await until(()=>/保留全部对象|Keep all subjects/.test(doc().body.innerText))
- if(doc().querySelector('input[placeholder*=" ID"]'))throw Error("Unexpected ID field")
+ if([...doc().querySelectorAll("button")].some(b=>/基于本成果创建新的任务继续研究|Create a new task to continue research from this result/.test(b.innerText)))throw Error("unexpected continue button")
  await click("新建计划","New schedule")
  await until(()=>doc().querySelector("#period-version")?.options.length===2)
  `)
@@ -410,11 +408,7 @@ func TestP15ExistingImportsBrowser(t *testing.T) {
  document.querySelector("iframe").src="/artifacts/?project=`+itoa(p.Project)+`"
  await until(()=>doc().location.pathname==="/artifacts/"&&row("structured.md"))
  const resume=name=>[...row(name).querySelectorAll("button")].find(btn=>newTask.test(btn.innerText))
- if(resume("code.zip")||resume("job.py"))throw Error("unexpected creation from program")
- resume("weekly.md").click()
- await until(()=>/创建第一期任务|Create first period/.test(row("weekly.md").innerText))
- resume("structured.md").click()
- await until(()=>/创建下一期任务|Create next period/.test(row("structured.md").innerText))
+ if(resume("code.zip")||resume("job.py")||resume("weekly.md")||resume("structured.md"))throw Error("unexpected continue-research button in artifacts")
  `)
 	task, err := s.GetExploration(ctx, e.ID)
 	if err != nil || task.Status != "paused" || task.Revision != e.Revision+1 || len(task.Dependencies) != 1 || !task.Dependencies[0].Inherit || task.Dependencies[0].SourcePath != "job.py" {

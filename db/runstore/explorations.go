@@ -297,6 +297,9 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 			return nil, err
 		}
 	}
+	if err = freezeRequirements(ctx, tx, exp.ID, true); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -359,6 +362,10 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 		return ErrAegissStale
 	}
 	if status == "open" {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.exploration_interrupts SET resolution='operator_resumed',resolved_at=now()
+  WHERE exploration_id=$1 AND revision=$2 AND kind IN ('pause','approval') AND resolved_at IS NULL AND activity_id IS NOT NULL`, id, rev); err != nil {
+			return err
+		}
 		if err = checkPeriodEdit(ctx, tx, id, 0, true); err != nil {
 			return err
 		}
@@ -406,7 +413,7 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 		}
 	}
 	if status == "achieved" || status == "failed" || status == "cancelled" {
-		if _, err = extractKnowledge(ctx, tx, 0, id, true); err != nil {
+		if err = enqueueExtraction(ctx, tx, 0, id, true); err != nil {
 			return err
 		}
 	}
@@ -528,13 +535,31 @@ func (es *ExplorationStore) AddNode(ctx context.Context, kind string, payload ma
 		return es.addReview(ctx, raw, priority, origin)
 	}
 	var id int64
-	err = es.store.pool.QueryRowContext(ctx, `
+	var q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	} = es.store.pool
+	var tx *sql.Tx
+	if kind == NodeKindGoal && (origin == "human" || origin == "user" || origin == "mainagent") {
+		tx, err = es.store.pool.BeginTx(ctx, nil)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback()
+		q = tx
+	}
+	err = q.QueryRowContext(ctx, `
 		INSERT INTO public.exploration_nodes(exploration_id, kind, payload, priority, state, origin,revision)
 		SELECT id, $2, $3::jsonb, $4, $5, $6,revision FROM
         (SELECT id,revision FROM public.explorations WHERE id=$1 AND ($7::bigint=0 OR revision=$7) AND ($2 NOT IN ('goal','intent') OR
            (status='open' AND (deadline_unix=0 OR deadline_unix>extract(epoch FROM now())))) FOR UPDATE) AS active
         RETURNING id
 	`, es.expID, kind, string(jsonbClean(raw)), priority, state, utf8Clean(origin), ExecutionRevision(ctx)).Scan(&id)
+	if tx != nil && err == nil {
+		if err = freezeRequirements(ctx, tx, es.expID, false, id); err != nil {
+			return 0, err
+		}
+		err = tx.Commit()
+	}
 	return id, err
 }
 
@@ -678,7 +703,7 @@ func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, 
 		return err
 	}
 	if attempt := ExecutionAttempt(ctx); attempt > 0 {
-		unsafe, err := es.attemptHasUnsafeUncertain(ctx, tx, attempt)
+		unsafe, err := es.queueInterrupts(ctx, tx, attempt)
 		if err != nil {
 			return err
 		}
@@ -714,6 +739,18 @@ func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, 
 			return err
 		}
 	}
+	if attempt > 0 && toState == "done" {
+		// A later successful retry of the same check on this intent supersedes
+		// the notice only. The interrupted receipt is never rewritten.
+		if _, err = tx.ExecContext(ctx, `UPDATE public.exploration_interrupts i SET resolution='superseded',resolved_at=now()
+  FROM public.execution_receipts r JOIN public.exploration_attempts a ON a.id=r.attempt_id
+  WHERE i.exploration_id=$1 AND i.revision=$2 AND i.kind='inspect' AND i.resolved_at IS NULL
+  AND r.id=i.event_id AND r.tool='Bash' AND r.target<>'' AND a.intent_id=$3
+  AND EXISTS(SELECT FROM public.execution_receipts ok WHERE ok.attempt_id=$4 AND ok.tool=r.tool AND ok.target=r.target AND ok.state='ok' AND ok.exit_code=0 AND ok.started_at>r.finished_at)`, es.expID, rev, intentID, attempt); err != nil {
+			return err
+		}
+	}
+
 	return tx.Commit()
 }
 
@@ -729,13 +766,20 @@ func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, err
 	}
 	// Never replay a write or unverifiable command whose outcome was not observed.
 	// Read-only interrupted commands stay open so Planner can inspect the workspace.
-	unsafe, err := es.runningHasUnsafeUncertain(ctx, tx)
+	unsafe, err := es.queueInterrupts(ctx, tx, 0)
 	if err != nil {
 		return 0, err
 	}
 	var pendingApproval bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.approval_requests q JOIN public.exploration_nodes n ON q.intent_id=n.id WHERE q.exploration_id=$1 AND n.revision=$2 AND q.status='pending')`, es.expID, rev).Scan(&pendingApproval); err != nil {
 		return 0, err
+	}
+	if pendingApproval {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO public.exploration_interrupts(exploration_id,revision,kind,event_id)
+   SELECT $1,$2,'approval',q.id FROM public.approval_requests q JOIN public.exploration_nodes n ON q.intent_id=n.id
+   WHERE q.exploration_id=$1 AND n.revision=$2 AND q.status='pending' ON CONFLICT DO NOTHING`, es.expID, rev); err != nil {
+			return 0, err
+		}
 	}
 	uncertain := unsafe || pendingApproval
 	if _, err = tx.ExecContext(ctx, `UPDATE public.execution_receipts SET state='unknown',finished_at=clock_timestamp() WHERE exploration_id=$1 AND revision=$2 AND state='pending'`, es.expID, rev); err != nil {
@@ -960,13 +1004,19 @@ func (es *ExplorationStore) AddConstraint(ctx context.Context, mode, rule string
 }
 
 func (es *ExplorationStore) AppendActivity(ctx context.Context, a *Activity) error {
-	return es.store.pool.QueryRowContext(ctx, `
+	a.ExplorationID = es.expID
+	return appendActivity(ctx, es.store.pool, a)
+}
+func appendActivity(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, a *Activity) error {
+	return q.QueryRowContext(ctx, `
 		INSERT INTO public.task_activities(
 			exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
 			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, attempt_id
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id, created_at
-	`, es.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID),
+	`, a.ExplorationID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID),
 		a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
 		a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.AttemptID).Scan(&a.ID, &a.CreatedAt)
 }

@@ -27,7 +27,7 @@ func (es *ExplorationStore) ClassifiedUncertainReceipts(ctx context.Context) ([]
 	return es.classifiedUncertainReceipts(ctx, es.store.pool, 0, false)
 }
 
-func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q receiptQuerier, attemptID int64, runningOnly bool) ([]ClassifiedUncertainReceipt, error) {
+func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q receiptQuerier, attemptID int64, runningOnly bool, queued ...int64) ([]ClassifiedUncertainReceipt, error) {
 	query := `
 		SELECT r.id, r.attempt_id, r.revision, r.tool, r.state, r.started_at, r.finished_at,
 			r.target, r.digest, r.size_bytes, r.exit_code, r.http_status, a.intent_id, a.owner
@@ -41,6 +41,10 @@ func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q r
 	if attemptID > 0 {
 		query += ` AND r.attempt_id=$2`
 		args = append(args, attemptID)
+	}
+	if len(queued) > 0 {
+		query += " AND r.attempt_id=ANY($2)"
+		args = append(args, queued)
 	}
 	if runningOnly {
 		query += ` AND a.state='running'`
@@ -78,35 +82,14 @@ func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q r
 			usesByAttempt[items[i].Attempt] = uses
 		}
 		items[i].Command = matchReceiptCommand(uses, items[i].UncertainReceipt)
-		items[i].Inspectable = toolguard.InspectableInterruptedTool(items[i].Tool, items[i].Command)
+		item := &items[i]
+		item.Inspectable = toolguard.InspectableInterruptedTool(item.Tool, item.Command)
+		if item.Tool == "Bash" && item.Inspectable {
+			// Time proximity can help display a command but cannot prove it safe.
+			item.Inspectable = item.Target == toolreceipt.Hash([]byte(item.Command))
+		}
 	}
 	return items, nil
-}
-
-func (es *ExplorationStore) attemptHasUnsafeUncertain(ctx context.Context, q receiptQuerier, attemptID int64) (bool, error) {
-	items, err := es.classifiedUncertainReceipts(ctx, q, attemptID, false)
-	if err != nil {
-		return false, err
-	}
-	for _, item := range items {
-		if !item.Inspectable {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (es *ExplorationStore) runningHasUnsafeUncertain(ctx context.Context, q receiptQuerier) (bool, error) {
-	items, err := es.classifiedUncertainReceipts(ctx, q, 0, true)
-	if err != nil {
-		return false, err
-	}
-	for _, item := range items {
-		if !item.Inspectable {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func attemptToolUses(ctx context.Context, q receiptQuerier, expID, attemptID int64) ([]Activity, error) {

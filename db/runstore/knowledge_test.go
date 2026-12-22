@@ -165,7 +165,7 @@ func TestKnowledgeLifecycle(t *testing.T) {
 	if _, err = s.SaveKnowledgeSettings(ctx, a.ID, KnowledgeSettings{}); !errors.Is(err, ErrAegissStale) {
 		t.Fatal(err)
 	}
-	if _, err = s.ExtractKnowledge(ctx, a.ID, first.ID); !errors.Is(err, ErrKnowledge) {
+	if err = s.QueueExtraction(ctx, a.ID, first.ID); !errors.Is(err, ErrKnowledge) {
 		t.Fatal("unfinished task accepted")
 	}
 	graph := s.ExplorationGraph(first.ID)
@@ -176,9 +176,22 @@ func TestKnowledgeLifecycle(t *testing.T) {
 	_, err = graph.AddNode(ctx, "fact", map[string]any{"summary": "unverified"}, 0, "confirmed", "worker")
 	check(err)
 	check(s.SetExplorationStatus(ctx, first.ID, "failed", "private summary"))
-	if n, err := s.ExtractKnowledge(ctx, a.ID, first.ID); err != nil || n != 0 {
-		t.Fatal(n, err)
+	job, err := s.ClaimExtraction(ctx, time.Minute)
+	check(err)
+	if job == nil || job.Task != first.ID {
+		t.Fatal(job)
 	}
+	in, err := s.ExtractionInput(ctx, job, nil)
+	check(err)
+	if len(in.Materials) != 3 {
+		t.Fatal(in)
+	}
+	drafts := []ExtractionProposal{}
+	for _, predicate := range []string{"failure mode", "precondition"} {
+		drafts = append(drafts, ExtractionProposal{Form: KnowledgeForm{Subject: "Atlas", Predicate: predicate, Category: "warning", Body: "Check " + predicate, Evidence: "log checked"}, Keys: []string{"E1", "E3"}})
+	}
+	check(s.CompleteExtraction(ctx, job, in, drafts, nil))
+
 	var pending []struct {
 		ID       int64
 		Category string
@@ -192,7 +205,7 @@ func TestKnowledgeLifecycle(t *testing.T) {
 	f.Category = "warning"
 	_, err = s.VerifyKnowledge(ctx, a.ID, pending[1].ID, f)
 	check(err)
-	if !strings.Contains(get(q, reader), "source_node") {
+	if !strings.Contains(get(q, reader), "source_task") {
 		t.Fatal("no trace")
 	}
 	settings.Recall = false
@@ -217,8 +230,15 @@ func TestKnowledgeLifecycle(t *testing.T) {
 	_, err = s.SaveKnowledgeSettings(ctx, a.ID, settings)
 	check(err)
 	finish("resumed-task")
-	if rows := get(KnowledgeQuery{Status: "pending"}, nil); !strings.Contains(rows, "resumed-task") || strings.Contains(rows, "paused-task") {
-		t.Fatal("unexpected candidates after resume", rows)
+	resumed, err := s.ClaimExtraction(ctx, time.Minute)
+	check(err)
+	if resumed == nil {
+		t.Fatal("missing extraction after resume")
+	}
+	materials, err := s.ExtractionInput(ctx, resumed, nil)
+	check(err)
+	if len(materials.Materials) != 1 || !strings.Contains(materials.Materials[0].Text, "resumed-task") {
+		t.Fatal(materials)
 	}
 }
 

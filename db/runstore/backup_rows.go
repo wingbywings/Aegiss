@@ -47,6 +47,18 @@ var recoveryTables = strings.Fields(`accounts agent_messages agent_proposals age
 
 // The v37 recovery build excludes later migrations and their tables.
 func init() {
+	if _, err := fs.Stat(migrations, "migrations/000081_knowledge_extraction.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "knowledge_extractions")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000080_report_requirements.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "exploration_requirements")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000079_interrupt_events.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "exploration_interrupts")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000078_proof_gaps.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "exploration_proof_gaps")
+	}
 	if _, err := fs.Stat(migrations, "migrations/000070_research_automation.sql"); err == nil {
 		recoveryTables = append(recoveryTables, "research_plans", "research_fires", "research_call_charges", "research_inbox")
 	}
@@ -325,7 +337,7 @@ func recoveryProjection(table string, project bool) (selection, where string) {
 	case "run_takeovers":
 		selection += ` || jsonb_build_object('holder','\x'||encode(sha256(gen_random_uuid()::text::bytea),'hex'),
 		  'released_at',coalesce(t.released_at,clock_timestamp()))`
-	case "exploration_revisions", "exploration_attempts", "execution_receipts", "exploration_deliveries", "exploration_nodes", "exploration_edges", "task_constraints", "task_activities":
+	case "exploration_revisions", "exploration_requirements", "exploration_interrupts", "exploration_proof_gaps", "exploration_attempts", "execution_receipts", "exploration_deliveries", "exploration_nodes", "exploration_edges", "task_constraints", "task_activities":
 		where = ` WHERE EXISTS (SELECT 1 FROM public.explorations e WHERE e.id=t.exploration_id AND e.project_id=$1)`
 	case "conversations", "chat_agents":
 		selection += ` || jsonb_build_object('llm_profile_id',NULL)`

@@ -22,8 +22,7 @@ import (
 // goals, hints, search queries or text inside a retrieved report.
 var taskMention = regexp.MustCompile(`(?i)(?:(?:任务|\btask\b)\s*[#＃]|\bsource_task\b"?\s*[=:：])\s*([0-9]+)\b`)
 var reportRequest = regexp.MustCompile(`(?i)报告|报表|对比|比较|清单|成果|交付|report|comparison|deliverable`)
-var incremental = regexp.MustCompile(`(?i)添加|新增|补充|纳入|扩充|追加|增加|\b(?:add|include|extend)\b`)
-var addedName = regexp.MustCompile(`(?i)(?:添加|新增|纳入|追加|增加|\badd\b|\binclude\b)\s*([a-z][a-z0-9_+-]*(?:\.[a-z0-9]+)*)`)
+var addedName = regexp.MustCompile(`(?i)(?:添加|新增|纳入|追加|增加|补充|\badd\b|\binclude\b)\s*(?:(?:a|an|the|new)\s+)*([a-z][a-z0-9_+-]*(?:\.[a-z0-9]+)*)`)
 var itemLine = regexp.MustCompile(`(?m)^\s*[-*•]\s+([^\r\n]{1,80})$`)
 
 func RelatedTasks(request string) []int64 {
@@ -45,14 +44,15 @@ func WithReportDirectory(ctx context.Context, parent string) context.Context {
 }
 
 type TaskReport struct {
-	modified time.Time
-	Revision int64    `json:"revision,omitempty"`
-	Version  int64    `json:"artifact_id,omitempty"`
-	Task     int64    `json:"source_task"`
-	Name     string   `json:"name"`
-	Digest   string   `json:"sha256"`
-	Items    []string `json:"items,omitempty"`
-	Content  string   `json:"content,omitempty"`
+	modified        time.Time
+	ResearchVersion int64    `json:"research_version_id,omitempty"`
+	Revision        int64    `json:"revision,omitempty"`
+	Version         int64    `json:"artifact_id,omitempty"`
+	Task            int64    `json:"source_task"`
+	Name            string   `json:"name"`
+	Digest          string   `json:"sha256"`
+	Items           []string `json:"items,omitempty"`
+	Content         string   `json:"content,omitempty"`
 }
 
 var ErrReportUnauthorized = errors.New("prior task is not explicitly linked or eligible")
@@ -236,6 +236,23 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 		if json.Unmarshal(raw, &index) != nil || index.Task != source || max(index.Revision, 1) != sourceRevision {
 			return empty, errReport
 		}
+		if index.Name == "" {
+			return empty, errReport
+		}
+		if index.ResearchVersion != 0 {
+			err = tx.QueryRowContext(ctx, `SELECT report FROM public.research_versions WHERE project_id=$1 AND exploration_id=$2 AND revision=$3 AND id=$4 AND withdrawn_at IS NULL AND status IN ('validated','accepted','confirmed') AND octet_length(report) BETWEEN 1 AND $5`, project, source, sourceRevision, index.ResearchVersion, reportLimit).Scan(&index.Content)
+			if errors.Is(err, sql.ErrNoRows) {
+				return empty, errReport
+			}
+			if err != nil {
+				return empty, err
+			}
+			if fmt.Sprintf("%x", sha256.Sum256([]byte(index.Content))) != index.Digest {
+				return empty, errReport
+			}
+			r = index
+			break
+		}
 		r, err = readReport(ctx, source, index.Name)
 		r.Items = index.Items
 		if r.Digest != index.Digest {
@@ -271,6 +288,7 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 			r.Items = append(r.Items, item)
 		}
 	}
+	r.Revision = sourceRevision
 	if err := logReport(ctx, tx, current, intent, "report_read", r); err != nil {
 		return empty, err
 	}

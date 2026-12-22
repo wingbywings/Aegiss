@@ -218,6 +218,11 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 			*group.ids = append(*group.ids, node)
 		}
 	}
+	if out.Replaced || len(out.Goals) > 0 {
+		if err = freezeRequirements(ctx, tx, id, out.Replaced, out.Goals...); err != nil {
+			return out, err
+		}
+	}
 	out.Task, err = scanExploration(tx.QueryRowContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE id=$1`, id))
 	if err != nil {
 		return out, err

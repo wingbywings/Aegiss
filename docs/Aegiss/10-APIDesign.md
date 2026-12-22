@@ -257,8 +257,8 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `GET/POST P/research` | 列出研究，或创建第一期并启动独立 ReAct 任务。创建需提交标题、产品和指标稳定 ID。 |
-| `GET P/research/{series}` | 返回研究、期次时间线和成果版本。 |
+| `GET/POST P/research` | 列出研究，或创建第一期并启动独立 ReAct 任务。列表可带 `page`（从 0 起）和 `page_size`（默认 10，最大 50），返回 `items` 与 `total`。不带分页参数时返回该领域全部研究。创建需提交标题、产品和指标稳定 ID。 |
+| `GET/DELETE P/research/{series}` | 返回研究、期次时间线和成果版本，或删除该连续研究。删除会去掉期次、成果版本、对比记录和周期计划，已创建的任务保留。仍有执行中任务时返回 409。 |
 | `POST P/research/continue-preview` 与 `POST P/research/continue` | 预览或创建下一期。可指定成果版本、任务或成果库版本，并补充本期要求、新增或移除对象。来源撤回返回 409。 |
 | `GET /explorations/{id}/research` | 读取该任务所属期次、冻结来源和最新成果。 |
 | `POST /explorations/{id}/research/submit` | 提交 `competitor_tracking_v1` JSON。服务端核验结构、回执归属、修订和尝试。 |
@@ -267,9 +267,11 @@ Worker 在 `record_fact.receipt_ids` 中引用同一尝试内已成功的回执�
 | `GET P/research/diff?from=&to=` | 按稳定 ID 返回确定性差异、检查记录和回执编号。 |
 | `GET P/research/versions/{version}/data` 与 `…/report` | 下载机器可读 JSON 或 Markdown 报告。 |
 | `GET/POST P/knowledge/{version}/feedback` | 读取反馈，或提交过期、冲突和纠正。纠正会生成待审候选，不覆盖原版本。 |
-| `GET /explorations/{id}/knowledge-citations` | 反查该任务结论实际引用的知识版本。 |
+| `POST P/knowledge/{version}/merge` | 将待审的重复候选归档并关联同一领域的有效版本，传 `target`；保留候选原始证据。纠错候选仍需通过审阅保存。 |
+| `GET /explorations/{id}/knowledge-citations` | 查看该任务记录的知识引用。 |
+| `GET /explorations/{id}/knowledge-quality` | 默认按当前修订统计召回版本、有证据的引用、关联已校验结果的版本及纠错候选，含事实、执行者和召回记录。传 `revision` 可查看同一任务的历史修订，不混合各修订证据。 |
 
-Agent 在连续研究任务中使用 `research_context`、`research_submit`、`research_status` 和 `knowledge_cite`。召回记录由知识使用写入，不等于结论引用。
+Agent 在连续研究任务中使用 `research_context`、`research_submit`、`research_status` 和 `knowledge_cite`。召回记录由知识使用写入。Agent 的 `knowledge_cite` 必须提供当前观察事实的编号、实际用途、同角色与尝试中的已召回版本。冲突或纠错需另给修订建议。
 
 #### Agent 提交与修正
 

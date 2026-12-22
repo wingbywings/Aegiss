@@ -9,6 +9,10 @@
 - **全局技能与 MCP 授权**：`skill_candidates`、`skill_reviews`、`skill_agent_bindings`、`mcp_servers`、`mcp_agent_bindings` 与 `domain_mcp_calls` 管理全局技能、MCP 服务及其按角色/领域 Agent 的授权和调用审计。
 - **长期记忆与知识图**：`knowledge_*` 表家族维护领域实体、关系、记忆版本、适用条件、质量巡检任务及可选 `pgvector` 语义索引。
 - **角色思考开关**　[迁移 76](../../db/runstore/migrations/000076_role_thinking.sql) 为 `global_role_models` 增加 `thinking_disabled`，默认 true。仅记忆管理助手和研究规划助手使用该字段。关闭时请求发送 `thinking: disabled`，开启时发送 `thinking: enabled`。
+- **任务记忆提炼**　[迁移 81](../../db/runstore/migrations/000081_knowledge_extraction.sql) 新增 `knowledge_extractions`，按任务维护提炼状态、版本、租约、重试时间和成功输入指纹。原始材料只用于模型请求。待审表单保存在 `knowledge_versions.extraction_draft`，多来源引用保存在 `extraction_sources`，经审核的后续版本继承引用。视图 `knowledge_live` 校验引用的事实、研究版本和报告状态。旧的单一来源记录继续使用 `source_node`。
+- **按修订验收**　[迁移 80](../../db/runstore/migrations/000080_report_requirements.sql) 增加 `exploration_requirements`。每个修订保存任务范围和追加目标范围的规则版本、原文摘要、输出分组及来源信息。目标编号 0 表示任务范围。已有修订不回填。
+- **中断处理**　[迁移 79](../../db/runstore/migrations/000079_interrupt_events.sql) 增加 `exploration_interrupts`。按任务、修订、事件类型和回执或审批编号去重，通知活动和标记在同一事务写入。恢复操作或同意图成功重查的记录独立保存，原始 unknown 回执不能用作成功证据。
+- **证明失败**　[迁移 78](../../db/runstore/migrations/000078_proof_gaps.sql) 增加 `exploration_proof_gaps`。证明失败事务回滚后按调用编号登记缺口，忽略重复调用回放。上述三张表均随项目备份和恢复。
 - **抓取请求地址**　[迁移 77](../../db/runstore/migrations/000077_receipt_request_target.sql) 为 `execution_receipts` 增加 `request_target`。WebFetch 同时记录请求地址和跳转后的最终地址，研究校验用两者匹配冻结来源。
 - **等待对比基准**　[迁移 75](../../db/runstore/migrations/000075_waiting_research_plans.sql) 允许 `research_plans.next_slot` 为空。`enabled=true` 且无时隙代表已提前启用，等待首次确认。既有执行时间保持原样。确认基准的事务对同一系列的等待计划加锁，按各自最新周期写入首次执行时间并增加修订号。暂停计划不会被唤醒。修正研究成果时使用任务行锁，复核任务修订及最新草稿编号后写入新版本。
 - **成果类型和取消引用**　[迁移 74](../../db/runstore/migrations/000074_artifact_kinds.sql) 为 `domain_artifacts.kind` 按原始文件名回填 `material` 或 `file`，保留来源标志 `is_material`。取消引用时写入 `domain_references.unpinned_at` 并保留记录。固定引用清单只读取有效行。主动重新引用可重新启用。

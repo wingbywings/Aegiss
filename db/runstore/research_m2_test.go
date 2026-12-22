@@ -508,7 +508,7 @@ func TestM2LifecycleGuardsAndReceiptIsolation(t *testing.T) {
 		t.Fatalf("missing knowledge events: %+v", kinds)
 	}
 	var pending int
-	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.knowledge_versions WHERE project_id=$1 AND prior=$2 AND state='pending'`, project, kid).Scan(&pending))
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.knowledge_versions WHERE project_id=$1 AND correction_of=$2 AND state='pending'`, project, kid).Scan(&pending))
 	if pending == 0 {
 		t.Fatal("conflict did not create a review candidate")
 	}

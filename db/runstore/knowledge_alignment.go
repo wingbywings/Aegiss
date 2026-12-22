@@ -54,6 +54,7 @@ var taskVocabulary = []struct {
 	pattern *regexp.Regexp
 	labels  string
 }{
+	{regexp.MustCompile(`核验必填来源|核对来源|来源核对|来源可达性|来源可访问性|source verification|source accessibility`), "来源核对 source_verification"},
 	{regexp.MustCompile(`分析|统计|\b(analytics|analysis|analy[sz]e|statistics)\b`), "data_analysis 数据分析 分析 统计"},
 	{regexp.MustCompile(`报表|报告|周报|月报|\breports?\b`), "report_generation 报告生成 报表 报告"},
 	{regexp.MustCompile(`开发|编程|代码|\b(code|coding|development)\b`), "development 开发 编程"},
@@ -156,28 +157,23 @@ func (s *AegissStore) KnowledgeReferences(ctx context.Context, p int64, text str
 	if strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
-	rows, err := s.pool.QueryContext(ctx, `SELECT k.subject,k.kind,k.predicate,coalesce(k.object,''),coalesce(k.object_kind,''),left(k.body,240),coalesce(a.label,'')
- FROM public.knowledge_live k JOIN public.knowledge_versions v ON v.id=k.id
- LEFT JOIN LATERAL (SELECT n AS label FROM unnest(v.aliases||v.object_aliases) n
- WHERE public.knowledge_mentions($2,n) ORDER BY length(n) DESC LIMIT 1) a ON true
- WHERE k.project_id=$1 AND k.status='active' AND coalesce((SELECT recall FROM public.knowledge_settings WHERE project_id=$1),true)
- AND public.knowledge_in_scope($2,k.applies,k.scope)
- AND NOT EXISTS (SELECT FROM public.knowledge_live x WHERE x.project_id=$1 AND x.status='active'
-  AND x.subject_id=k.subject_id AND x.relation_key=k.relation_key AND public.knowledge_in_scope($2,x.applies,x.scope)
-  AND (x.body,x.object_id) IS DISTINCT FROM (k.body,k.object_id))
- AND (public.knowledge_mentions($2,k.subject) OR public.knowledge_mentions($2,k.object) OR a.label IS NOT NULL
- OR ((SELECT count(*) FROM unnest($3::text[]) t WHERE strpos(k.subject||' '||k.body,t)>0)>=2
- AND (SELECT sum(x*y) FROM unnest(k.features,$4::real[]) d(x,y))>=0.40))
- ORDER BY public.knowledge_mentions($2,k.subject) DESC, (a.label IS NOT NULL) DESC,k.id DESC LIMIT 6`, p, text, knowledgeTerms(text), knowledgeVector(text))
+	var raw json.RawMessage
+	err := s.pool.QueryRowContext(ctx, knowledgeRecallSQL, p, text, "active", int64(0), int64(0), int64(0), int64(0), "reference", text, knowledgeVector(text), "", 6, int64(0), int64(0), "", []int64(nil), []float64(nil), knowledgeTerms(text), knowledgeSignals(text), "", "", knowledgeVector(""), "", "", knowledgeVector(""), int64(0), int64(0)).Scan(&raw)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var result []KnowledgeReference
-	for rows.Next() {
-		var r KnowledgeReference
-		if err = rows.Scan(&r.Subject, &r.Kind, &r.Predicate, &r.Object, &r.ObjectKind, &r.Body, &r.Alias); err != nil {
-			return nil, err
+	var rows []struct {
+		KnowledgeReference
+		Reason struct{ Kind, Label string }
+	}
+	if err = json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	result := make([]KnowledgeReference, 0, len(rows))
+	for _, row := range rows {
+		r := row.KnowledgeReference
+		if row.Reason.Kind == "alias" {
+			r.Alias = row.Reason.Label
 		}
 		if clean != nil {
 			for _, field := range []*string{&r.Subject, &r.Kind, &r.Predicate, &r.Object, &r.ObjectKind, &r.Body, &r.Alias} {
@@ -186,7 +182,7 @@ func (s *AegissStore) KnowledgeReferences(ctx context.Context, p int64, text str
 		}
 		result = append(result, r)
 	}
-	return result, rows.Err()
+	return result, nil
 }
 
 type KnowledgeAlignment struct {

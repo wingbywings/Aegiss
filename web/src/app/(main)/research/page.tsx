@@ -3,10 +3,23 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+
+import { ArrowLeft, ChevronRight, GitCompare, History, Trash2 } from "lucide-react";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
-import { ResearchContinue } from "@/components/console/research-continue";
+import { ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
+import { MarkdownFileView } from "@/components/console/markdown-file-view";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,7 +43,10 @@ import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api"
 import { ResearchAutomation } from "./automation";
 import { ResearchCreator } from "./create";
 
-type Series = { id: number; title: string; baseline_version_id?: number };
+const RESEARCH_LIST_PAGE_SIZE = 10;
+
+type Series = { id: number; title: string; baseline_version_id?: number; created_at?: string };
+type SeriesSummary = { periods: Period[]; versions: Version[] };
 type Period = {
   id: number;
   period_no: number;
@@ -62,14 +78,27 @@ function ResearchView() {
   const { projectId } = useConsoleContext();
   const params = useSearchParams();
   if (!projectId) return <EmptyDomain />;
-  return <ResearchPageInner key={projectId + "-" + params.toString()} projectId={projectId} />;
+  return <ResearchPageInner key={`${projectId}-${params.toString()}`} projectId={projectId} />;
+}
+
+function taskStatusLabel(state: string, zh: boolean) {
+  const labels: Record<string, [string, string]> = {
+    open: ["执行中", "Running"],
+    paused: ["已暂停", "Paused"],
+    cancelled: ["已取消", "Cancelled"],
+    failed: ["失败", "Failed"],
+    achieved: ["已达成", "Completed"],
+  };
+  return labels[state]?.[zh ? 0 : 1] ?? state;
 }
 
 function ResearchPageInner({ projectId }: { projectId: string }) {
   const params = useSearchParams();
+  const router = useRouter();
   const zh = useLocale().locale === "zh";
   const t = (a: string, b: string) => (zh ? a : b);
   const [series, setSeries] = useState<Series[]>([]);
+  const [summaries, setSummaries] = useState<Record<number, SeriesSummary>>({});
   const [current, setCurrent] = useState<Series>();
   const [periods, setPeriods] = useState<Period[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
@@ -79,34 +108,70 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
   const [filter, setFilter] = useState("");
   const [kind, setKind] = useState("");
   const [page, setPage] = useState(0);
+  const [listPage, setListPage] = useState(0);
+  const [listTotal, setListTotal] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const seriesId = params.has("project") && params.get("project") !== projectId ? 0 : Number(params.get("series") || 0);
+  const view = params.get("view");
+  const mode = !seriesId
+    ? "list"
+    : view === "history"
+      ? "history"
+      : view === "results" || params.has("to") || params.has("from")
+        ? "results"
+        : "overview";
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
-    const list = await runtimeFetch<{ items: Series[] }>(`/api/v1/projects/${projectId}/research`);
-    const selected = seriesId > 0 ? { id: seriesId } : list.items[0];
-    const detail = selected
-      ? await runtimeFetch<{ series: Series; periods: Period[]; versions: Version[] }>(
-          `/api/v1/projects/${projectId}/research/${selected.id}`,
-        )
-      : undefined;
-    setSeries(
-      detail && !list.items.some((v) => v.id === detail.series.id) ? [detail.series, ...list.items] : list.items,
+    if (seriesId <= 0) {
+      const list = await runtimeFetch<{ items: Series[]; total?: number }>(
+        `/api/v1/projects/${projectId}/research?page=${listPage}&page_size=${RESEARCH_LIST_PAGE_SIZE}`,
+      );
+      const total = list.total ?? list.items.length;
+      const pages = Math.max(1, Math.ceil(total / RESEARCH_LIST_PAGE_SIZE) || 1);
+      if (listPage > 0 && listPage >= pages) {
+        setListPage(pages - 1);
+        return;
+      }
+      setListTotal(total);
+      setSeries(list.items);
+      setCurrent(undefined);
+      setPeriods([]);
+      setVersions([]);
+      setLoaded(true);
+      const settled = await Promise.allSettled(
+        list.items.map((item) =>
+          runtimeFetch<{ series: Series; periods: Period[]; versions: Version[] }>(
+            `/api/v1/projects/${projectId}/research/${item.id}`,
+          ),
+        ),
+      );
+      const next: Record<number, SeriesSummary> = {};
+      for (const res of settled) {
+        if (res.status === "fulfilled") {
+          next[res.value.series.id] = { periods: res.value.periods ?? [], versions: res.value.versions ?? [] };
+        }
+      }
+      setSummaries(next);
+      return;
+    }
+    const detail = await runtimeFetch<{ series: Series; periods: Period[]; versions: Version[] }>(
+      `/api/v1/projects/${projectId}/research/${seriesId}`,
     );
-    setCurrent(detail?.series);
-    setPeriods(detail?.periods ?? []);
-    const results = detail?.versions ?? [];
+    setSeries([detail.series]);
+    setCurrent(detail.series);
+    setPeriods(detail.periods ?? []);
+    const results = detail.versions ?? [];
     setVersions(results);
-    const baseline = detail?.series.baseline_version_id;
+    const baseline = detail.series.baseline_version_id;
     const latest = results.at(-1);
     const prior = baseline === latest?.id ? results.at(-2)?.id : (baseline ?? results.at(-2)?.id);
     setTo((prev) => (results.some((v) => String(v.id) === prev) ? prev : String(latest?.id ?? "")));
     setFrom((prev) => (results.some((v) => String(v.id) === prev) ? prev : String(prior ?? "")));
     setLoaded(true);
-  }, [projectId, seriesId]);
+  }, [projectId, seriesId, listPage]);
   useEffect(() => {
     void load().catch((e: unknown) => setError(e instanceof Error ? e.message : "error"));
   }, [load]);
@@ -136,10 +201,16 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
   }, [current, creating, busy, load, zh]);
   const items = useMemo(() => filterResearchDiffItems(diff?.items ?? [], filter, kind), [diff, filter, kind]);
   const paged = useMemo(() => paginateResearchDiffItems(items, page), [items, page]);
+  const historyPeriods = useMemo(() => periods.slice().reverse(), [periods]);
+  const pagedHistory = usePagedItems(historyPeriods, `${seriesId}-${historyPeriods.length}`);
+  const listPages = Math.max(1, Math.ceil(listTotal / RESEARCH_LIST_PAGE_SIZE) || 1);
+  const base = `/research/?project=${projectId}&series=${current?.id}`;
   const first = periods[0];
+  const latestPeriod = periods.at(-1);
   const firstResult = versions.findLast((v) => v.period_id === first?.id && v.revision === first.task_revision);
   const selectedVersion = versions.find((v) => String(v.id) === to);
   const selectedPeriod = periods.find((p) => p.id === selectedVersion?.period_id);
+  const confirmedCount = versions.filter((v) => v.status === "confirmed").length;
   const readyForReview =
     selectedPeriod?.task_status === "achieved" && selectedPeriod.task_revision === selectedVersion?.revision;
   function label(v: Version) {
@@ -227,47 +298,151 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-semibold text-xl">{t("连续研究", "Continuous research")}</h1>
-        {series.length > 0 && (
-          <Button variant="outline" onClick={() => setCreating(!creating)}>
-            {creating ? t("收起创建表单", "Hide form") : t("新建连续研究", "New research series")}
-          </Button>
-        )}
-      </div>
+      {mode === "list" && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-semibold text-xl">{t("连续研究", "Continuous research")}</h1>
+          {listTotal > 0 && (
+            <Button variant="outline" onClick={() => setCreating(!creating)}>
+              {creating ? t("收起创建表单", "Hide form") : t("新建连续研究", "New research series")}
+            </Button>
+          )}
+        </div>
+      )}
       {error && (
         <p className="text-destructive" role="alert">
           {error}
         </p>
       )}
       {!loaded && !error && <p role="status">{t("读取研究中…", "Loading research…")}</p>}
-      {loaded && (
-        <div hidden={series.length > 0 && !creating}>
-          <ResearchCreator project={projectId} />
-        </div>
-      )}
-      {loaded && current && (
+      {loaded && mode === "list" && (
         <>
-          <div className="flex flex-wrap gap-2">
-            {series.map((item) => (
-              <Link
-                key={item.id}
-                href={`/research/?project=${projectId}&series=${item.id}`}
-                aria-current={current.id === item.id ? "page" : undefined}
-                className="rounded-lg border px-3 py-2 text-sm aria-current:bg-primary aria-current:text-primary-foreground"
-              >
-                {item.title}
-                {item.baseline_version_id ? ` · V${item.baseline_version_id}` : ""}
-              </Link>
-            ))}
+          <div hidden={listTotal > 0 && !creating}>
+            <ResearchCreator project={projectId} />
           </div>
+          {listTotal > 0 && (
+            <ModuleCard tone="violet" title={t("研究任务", "Research series")}>
+              <ul className="space-y-2">
+                {series.map((item) => {
+                  const summary = summaries[item.id];
+                  const last = summary?.periods.at(-1);
+                  const meta: string[] = [];
+                  if (summary) {
+                    meta.push(t(`共 ${summary.periods.length} 期`, `${summary.periods.length} periods`));
+                    if (last) {
+                      meta.push(t(`最新第 ${last.period_no} 期`, `Latest period ${last.period_no}`));
+                      if (last.task_status) meta.push(taskStatusLabel(last.task_status, zh));
+                    }
+                  }
+                  meta.push(
+                    item.baseline_version_id
+                      ? t(`对比基准 V${item.baseline_version_id}`, `Baseline V${item.baseline_version_id}`)
+                      : t("尚未设置对比基准", "No baseline yet"),
+                  );
+                  if (item.created_at) {
+                    meta.push(
+                      t(
+                        `创建于 ${new Date(item.created_at).toLocaleDateString()}`,
+                        `Created ${new Date(item.created_at).toLocaleDateString()}`,
+                      ),
+                    );
+                  }
+                  return (
+                    <li key={item.id}>
+                      <Link
+                        href={`/research/?project=${projectId}&series=${item.id}`}
+                        className="flex items-center justify-between gap-3 rounded-lg border p-3 transition-colors hover:bg-muted"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="wrap-anywhere font-medium text-sm">{item.title}</p>
+                          <p className="text-muted-foreground text-xs">{meta.join(" · ")}</p>
+                        </div>
+                        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+              <ListPager page={listPage} pages={listPages} total={listTotal} onPage={setListPage} />
+            </ModuleCard>
+          )}
+        </>
+      )}
+      {loaded && current && mode === "overview" && (
+        <>
+          <div className="space-y-2">
+            <Link
+              href={`/research/?project=${projectId}`}
+              className="inline-flex items-center gap-1 text-muted-foreground text-sm hover:text-foreground"
+            >
+              <ArrowLeft className="size-4" />
+              {t("全部连续研究", "All research series")}
+            </Link>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <h1 className="font-semibold text-xl">{current.title}</h1>
+              <DeleteResearchSeries
+                project={projectId}
+                series={current}
+                periods={periods}
+                onDeleted={() => router.push(`/research/?project=${projectId}`)}
+              />
+            </div>
+          </div>
+          <ModuleCard tone="sky" title={t("研究概况", "Research overview")}>
+            <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+              <ModuleBlock title={t("已执行期数", "Periods run")}>
+                <p className="font-medium">{periods.length}</p>
+              </ModuleBlock>
+              <ModuleBlock title={t("最新一期", "Latest period")}>
+                {latestPeriod ? (
+                  <p className="font-medium">
+                    {t(`第 ${latestPeriod.period_no} 期`, `Period ${latestPeriod.period_no}`)}
+                    {latestPeriod.task_status ? ` · ${taskStatusLabel(latestPeriod.task_status, zh)}` : ""}
+                    {latestPeriod.exploration_id ? (
+                      <>
+                        {" · "}
+                        <Link
+                          className="underline"
+                          href={`/tasks/?project=${projectId}&id=${latestPeriod.exploration_id}`}
+                        >
+                          {t("任务", "Task")} #{latestPeriod.exploration_id}
+                        </Link>
+                      </>
+                    ) : null}
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">{t("暂无期次", "No periods yet")}</p>
+                )}
+              </ModuleBlock>
+              <ModuleBlock title={t("对比基准", "Baseline")}>
+                <p className="font-medium">
+                  {current.baseline_version_id ? `V${current.baseline_version_id}` : t("未设置", "Not set")}
+                </p>
+              </ModuleBlock>
+              <ModuleBlock title={t("成果版本", "Result versions")}>
+                <p className="font-medium">
+                  {versions.length}
+                  {confirmedCount > 0 ? t(`（已确认 ${confirmedCount}）`, ` (${confirmedCount} confirmed)`) : ""}
+                </p>
+              </ModuleBlock>
+            </div>
+          </ModuleCard>
           {current.baseline_version_id ? (
-            <p className="text-muted-foreground text-sm">
-              {t(
-                `当前对比基准为 V${current.baseline_version_id}，可从该版本继续或设置周期计划。`,
-                `V${current.baseline_version_id} is your baseline. Continue from it or set up recurring runs.`,
-              )}
-            </p>
+            <ModuleCard tone="emerald" title={t("当前对比基准", "Current baseline")}>
+              <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                <p className="text-muted-foreground">
+                  {t(
+                    `当前对比基准为 V${current.baseline_version_id}，可在下方周期研究计划中立即执行或设置定时运行。`,
+                    `V${current.baseline_version_id} is your baseline. Run manually or set up recurring runs in the schedule below.`,
+                  )}
+                </p>
+                <Link
+                  href={`${base}&view=results&to=${current.baseline_version_id}`}
+                  className="shrink-0 font-medium underline"
+                >
+                  {t("查看基准成果", "View baseline")}
+                </Link>
+              </div>
+            </ModuleCard>
           ) : (
             first && (
               <FirstPeriodStatus
@@ -275,83 +450,167 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                 first={first}
                 result={firstResult}
                 review={() => {
-                  if (firstResult) setTo(String(firstResult.id));
-                  document.getElementById("research-results")?.scrollIntoView({ block: "start" });
+                  if (firstResult) router.push(`${base}&view=results&to=${firstResult.id}`);
                 }}
               />
             )
           )}
           <ResearchAutomation
-            key={projectId + "-" + current.id + "-" + (current.baseline_version_id ?? 0)}
+            key={`${projectId}-${current.id}-${current.baseline_version_id ?? 0}`}
             project={projectId}
             series={current.id}
             baseline={current.baseline_version_id}
             suggested={periods[0]?.frozen_input?.interval ?? periods[0]?.frozen_input?.weekly}
             confirmed={versions.filter((v) => v.status === "confirmed").map((v) => ({ id: v.id, label: label(v) }))}
           />
-          {!!periods.length && (
-            <details open={periods.length < 4} className="space-y-3">
-              <summary className="cursor-pointer text-sm font-medium">
-                {t("研究历史", "Research history")} · {periods.length}
-              </summary>
+          <ModuleCard tone="violet" title={t("继续查看", "Continue")}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Link
+                href={`${base}&view=history`}
+                className="flex items-start gap-3 rounded-lg border border-background/70 bg-background/75 p-4 transition-colors hover:bg-background dark:border-white/10 dark:bg-background/40"
+              >
+                <History className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-medium text-sm">{t("研究历史", "Research history")}</p>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      `共 ${periods.length} 期，查看每期任务与成果版本`,
+                      `${periods.length} periods — browse tasks and result versions`,
+                    )}
+                  </p>
+                </div>
+                <ChevronRight className="ml-auto size-4 shrink-0 self-center text-muted-foreground" />
+              </Link>
+              {versions.length > 0 ? (
+                <Link
+                  href={`${base}&view=results`}
+                  className="flex items-start gap-3 rounded-lg border border-background/70 bg-background/75 p-4 transition-colors hover:bg-background dark:border-white/10 dark:bg-background/40"
+                >
+                  <GitCompare className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-medium text-sm">{t("查看成果与对比变化", "Review and compare results")}</p>
+                    <p className="text-muted-foreground text-xs">
+                      {t(
+                        `${versions.length} 个成果版本，阅读报告、验收并对比两期差异`,
+                        `${versions.length} versions — read reports, accept and compare changes`,
+                      )}
+                    </p>
+                  </div>
+                  <ChevronRight className="ml-auto size-4 shrink-0 self-center text-muted-foreground" />
+                </Link>
+              ) : (
+                <div className="flex items-start gap-3 rounded-lg border p-4 opacity-60">
+                  <GitCompare className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-medium text-sm">{t("查看成果与对比变化", "Review and compare results")}</p>
+                    <p className="text-muted-foreground text-xs">{t("暂无成果", "No results yet")}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </ModuleCard>
+        </>
+      )}
+      {loaded && current && mode === "history" && (
+        <>
+          <div className="space-y-2">
+            <Link
+              href={base}
+              className="inline-flex items-center gap-1 text-muted-foreground text-sm hover:text-foreground"
+            >
+              <ArrowLeft className="size-4" />
+              {t(`返回 ${current.title}`, `Back to ${current.title}`)}
+            </Link>
+            <h2 className="font-semibold text-xl">
+              {t("研究历史", "Research history")} · {periods.length}
+            </h2>
+          </div>
+          {periods.length === 0 ? (
+            <p className="text-muted-foreground text-sm">{t("暂无期次", "No periods yet")}</p>
+          ) : (
+            <ModuleCard tone="indigo" title={t("期次记录", "Period records")}>
               <ol className="space-y-2 text-sm">
-                {periods
-                  .slice()
-                  .reverse()
-                  .map((period) => {
-                    const periodVersions = versions.filter((item) => item.period_id === period.id);
-                    return (
-                      <li key={period.id} className="rounded border p-3">
-                        {t("第", "Period")} {period.period_no}
+                {pagedHistory.items.map((period) => {
+                  const periodVersions = versions.filter((item) => item.period_id === period.id);
+                  return (
+                    <li
+                      key={period.id}
+                      className="rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+                    >
+                      <ModuleBlock title={`${t("第", "Period")} ${period.period_no}`}>
                         {period.exploration_id ? (
-                          <>
-                            {" · "}
+                          <p>
                             <Link
                               className="underline"
                               href={`/tasks/?project=${projectId}&id=${period.exploration_id}`}
                             >
                               {t("任务", "Task")} #{period.exploration_id}
                             </Link>
-                          </>
-                        ) : null}
-                        {period.source_version_id ? ` · ${t("来源版本", "Source")} #${period.source_version_id}` : ""}
-                        {periodVersions.map((version) => (
-                          <p key={version.id}>
-                            {t("成果版本", "Result")}{" "}
-                            <button
-                              className="cursor-pointer underline"
-                              type="button"
-                              disabled={busy}
-                              onClick={() => {
-                                setTo(String(version.id));
-                                setFrom(String(period.previous_baseline_version_id ?? ""));
-                                document.getElementById("research-results")?.scrollIntoView({ block: "start" });
-                              }}
-                            >
-                              V{version.id}
-                            </button>{" "}
-                            ·{" "}
-                            {version.id === current?.baseline_version_id
-                              ? t("对比基准", "Baseline")
-                              : version.status === "confirmed"
-                                ? t("已确认", "Confirmed")
-                                : researchStatusLabel(version.status, zh)}
-                            {!!version.baseline_blockers?.length &&
-                              ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers
-                                .slice(0, 5)
-                                .map((item) => issueLabel(item, zh))
-                                .join(" · ")}`}
+                            {period.source_version_id
+                              ? ` · ${t("来源版本", "Source")} #${period.source_version_id}`
+                              : ""}
                           </p>
-                        ))}
-                      </li>
-                    );
-                  })}
+                        ) : (
+                          period.source_version_id && (
+                            <p>
+                              {t("来源版本", "Source")} #{period.source_version_id}
+                            </p>
+                          )
+                        )}
+                        {periodVersions.map((version) => {
+                          const resultHref =
+                            `${base}&view=results&to=${version.id}` +
+                            (period.previous_baseline_version_id ? `&from=${period.previous_baseline_version_id}` : "");
+                          return (
+                            <p key={version.id}>
+                              {t("成果版本", "Result")}{" "}
+                              <Link className="underline" href={resultHref}>
+                                V{version.id}
+                              </Link>{" "}
+                              ·{" "}
+                              {version.id === current?.baseline_version_id
+                                ? t("对比基准", "Baseline")
+                                : version.status === "confirmed"
+                                  ? t("已确认", "Confirmed")
+                                  : researchStatusLabel(version.status, zh)}
+                              {!!version.baseline_blockers?.length &&
+                                ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers
+                                  .slice(0, 5)
+                                  .map((item) => issueLabel(item, zh))
+                                  .join(" · ")}`}
+                            </p>
+                          );
+                        })}
+                      </ModuleBlock>
+                    </li>
+                  );
+                })}
               </ol>
-            </details>
+              <ListPager
+                page={pagedHistory.page}
+                pages={pagedHistory.pages}
+                total={pagedHistory.total}
+                onPage={pagedHistory.setPage}
+              />
+            </ModuleCard>
           )}
-          {versions.length > 0 && (
-            <section id="research-results" className="space-y-3 rounded-xl border p-4 text-sm">
-              <h2 className="font-semibold">{t("查看成果与对比变化", "Review and compare results")}</h2>
+        </>
+      )}
+      {loaded && current && mode === "results" && (
+        <>
+          <div className="space-y-2">
+            <Link
+              href={base}
+              className="inline-flex items-center gap-1 text-muted-foreground text-sm hover:text-foreground"
+            >
+              <ArrowLeft className="size-4" />
+              {t(`返回 ${current.title}`, `Back to ${current.title}`)}
+            </Link>
+          </div>
+          {versions.length === 0 ? (
+            <p className="text-muted-foreground text-sm">{t("暂无成果", "No results yet")}</p>
+          ) : (
+            <ModuleCard id="research-results" tone="teal" title={t("查看成果与对比变化", "Review and compare results")}>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="min-w-0 space-y-1">
                   <span>{t("查看研究结果", "Result to review")}</span>
@@ -381,15 +640,25 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                 <p>{t("请选择两个不同版本查看变化。", "Choose different versions to see changes.")}</p>
               )}
               {selectedVersion?.report && (
-                <details key={to}>
-                  <summary className="cursor-pointer font-medium">{t("阅读本期报告", "Read report")}</summary>
-                  <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-sm">
-                    {selectedVersion.report}
-                  </pre>
-                </details>
+                <ModuleBlock title={t("本期报告", "Period report")}>
+                  <details key={`report-${to}`}>
+                    <summary className="cursor-pointer font-medium">{t("阅读本期报告", "Read report")}</summary>
+                    <div className="mt-2">
+                      <MarkdownFileView
+                        path={t("本期报告.md", "report.md")}
+                        text={selectedVersion.report}
+                        partial={false}
+                      >
+                        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-sm">
+                          {selectedVersion.report}
+                        </pre>
+                      </MarkdownFileView>
+                    </div>
+                  </details>
+                </ModuleBlock>
               )}
               {canReject && !readyForReview && (
-                <p className="text-sm text-muted-foreground">
+                <p className="text-muted-foreground text-sm">
                   {t(
                     "验收和确认基准需要任务已达成，且成果属于当前修订。",
                     "Review requires a completed task and a result from its current revision.",
@@ -418,30 +687,17 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                   </>
                 )}
               </div>
-              {selectedVersion?.id === current.baseline_version_id && selectedVersion && (
-                <ResearchContinue project={projectId} key={selectedVersion.id} versionId={selectedVersion.id} />
-              )}
-              <div className="flex flex-wrap items-center gap-3">
-                {to && (
-                  <>
-                    <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/report`}>
-                      {t("下载 Markdown", "Download Markdown")}
-                    </a>
-                    <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/data`}>
-                      {t("下载 JSON", "Download JSON")}
-                    </a>
-                  </>
-                )}
-                {from && (
-                  <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${from}/data`}>
-                    {t("下载对照期 JSON", "Download baseline JSON")}
+              {to && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/report`}>
+                    {t("下载 Markdown", "Download Markdown")}
                   </a>
-                )}
-              </div>
-            </section>
+                </div>
+              )}
+            </ModuleCard>
           )}
           {diff && (
-            <section className="space-y-3">
+            <ModuleCard tone="amber" title={t("对比变化", "Compared changes")}>
               <p className="text-sm">
                 {t("已核实无变化", "Verified unchanged")} {diff.summary.unchanged ?? 0} · {t("未核实", "Unverified")}{" "}
                 {diff.summary.unverified ?? 0} · {t("变化", "Changed")} {diff.summary.changed ?? 0}
@@ -493,24 +749,8 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
               {paged.items.map((item) => (
                 <ResearchDiffCard key={`${item.product_id}-${item.metric_id}-${item.kind}`} item={item} zh={zh} />
               ))}
-              {paged.pages > 1 && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="mr-auto text-sm">
-                    {paged.page + 1} / {paged.pages}
-                  </span>
-                  <Button variant="outline" disabled={paged.page <= 0} onClick={() => setPage(paged.page - 1)}>
-                    {t("上一页", "Previous")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={paged.page + 1 >= paged.pages}
-                    onClick={() => setPage(paged.page + 1)}
-                  >
-                    {t("下一页", "Next")}
-                  </Button>
-                </div>
-              )}
-            </section>
+              <ListPager page={paged.page} pages={paged.pages} total={paged.total} onPage={setPage} />
+            </ModuleCard>
           )}
         </>
       )}
@@ -529,7 +769,7 @@ export default function ResearchPage() {
 function ResearchDiffCard({ item, zh }: { item: ResearchDiffItem; zh: boolean }) {
   const t = (a: string, b: string) => (zh ? a : b);
   return (
-    <article className="min-w-0 space-y-2 rounded border p-3 text-sm">
+    <article className="min-w-0 space-y-2 rounded-lg border border-background/70 bg-background/75 p-3 text-sm dark:border-white/10 dark:bg-background/40">
       <div className="flex flex-wrap gap-2">
         <strong className="wrap-anywhere min-w-0">
           {item.product_name ?? item.product_id}
@@ -626,6 +866,112 @@ function ResearchValueBlock({ label, text }: { label?: string; text: string }) {
   );
 }
 
+function DeleteResearchSeries({
+  project,
+  series,
+  periods,
+  onDeleted,
+}: {
+  project: string;
+  series: Series;
+  periods: Period[];
+  onDeleted: () => void;
+}) {
+  const zh = useLocale().locale === "zh";
+  const t = (a: string, b: string) => (zh ? a : b);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [blockers, setBlockers] = useState<number[]>([]);
+  const running = periods.filter((period) => period.task_status === "open" && period.exploration_id);
+  const blocked = running.length > 0 || blockers.length > 0;
+  const runningIds = blockers.length > 0 ? blockers : running.map((period) => period.exploration_id as number);
+  async function remove() {
+    if (busy || blocked) return;
+    setBusy(true);
+    setError("");
+    try {
+      await runtimeMutate(`/api/v1/projects/${project}/research/${series.id}`, undefined, "DELETE");
+      setOpen(false);
+      onDeleted();
+    } catch (err) {
+      if (err instanceof RuntimeAPIError && err.code === "task_running") {
+        setBlockers((err.blockers ?? []).map((item) => item.task_id));
+        setBusy(false);
+        return;
+      }
+      if (err instanceof RuntimeAPIError && err.status === 404) {
+        setOpen(false);
+        onDeleted();
+        return;
+      }
+      setError(t("删除失败，请稍后重试。", "Could not delete. Please try again."));
+      setBusy(false);
+    }
+  }
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(value) => {
+        if (!busy) {
+          setOpen(value);
+          setError("");
+          setBlockers([]);
+        }
+      }}
+    >
+      <AlertDialogTrigger asChild>
+        <Button type="button" size="sm" variant="destructive">
+          <Trash2 />
+          {t("删除连续研究", "Delete research")}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">
+            {t(`删除连续研究「${series.title}」？`, `Delete research “${series.title}”?`)}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {blocked
+              ? t(
+                  "该研究有进行中的任务，请先手动终止以下任务，再删除连续研究。",
+                  "Stop the following tasks before deleting this research series.",
+                )
+              : t(
+                  "将永久删除该连续研究的期次、成果版本、对比记录和周期计划。已创建的任务会保留在任务列表中。此操作无法撤销。",
+                  "This permanently deletes the series, its periods, result versions, baseline history and schedule. Created tasks stay in the task list. This cannot be undone.",
+                )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {blocked && (
+          <ul className="max-h-[40vh] space-y-2 overflow-y-auto text-sm">
+            {runningIds.map((taskId) => (
+              <li key={taskId}>
+                <Link className="text-primary underline" href={`/tasks/?project=${project}&id=${taskId}`}>
+                  {t(`查看任务 #${taskId}`, `View task #${taskId}`)}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {error && (
+          <p role="alert" className="text-destructive text-sm">
+            {error}
+          </p>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t("取消", "Cancel")}</AlertDialogCancel>
+          {!blocked && (
+            <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+              {busy ? t("正在删除…", "Deleting…") : t("确认删除", "Confirm deletion")}
+            </Button>
+          )}
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 function FirstPeriodStatus({
   project,
   first,
@@ -640,13 +986,6 @@ function FirstPeriodStatus({
   const zh = useLocale().locale === "zh";
   const t = (a: string, b: string) => (zh ? a : b);
   const state = first.task_status ?? "";
-  const labels: Record<string, string> = {
-    open: t("执行中", "Running"),
-    paused: t("已暂停", "Paused"),
-    cancelled: t("已取消", "Cancelled"),
-    failed: t("失败", "Failed"),
-    achieved: t("已达成", "Completed"),
-  };
   const blocked = result?.baseline_blockers ?? [];
   const ready = state === "achieved" && (result?.status === "validated" || result?.status === "accepted");
   const restart = ["cancelled", "failed", "achieved"].includes(state);
@@ -663,9 +1002,9 @@ function FirstPeriodStatus({
             "Complete the task and validate the result before accepting and confirming the baseline.",
           );
   return (
-    <section className="space-y-2 rounded-lg border bg-muted/30 p-4 text-sm">
+    <section className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/80 p-4 text-sm shadow-xs sm:p-5 dark:border-amber-400/25 dark:bg-amber-500/10">
       <h2 className="font-medium">
-        {t("第一期", "First period")} · {t("任务", "Task")} #{first.exploration_id} · {labels[state] ?? state} ·{" "}
+        {t("第一期", "First period")} · {t("任务", "Task")} #{first.exploration_id} · {taskStatusLabel(state, zh)} ·{" "}
         {result
           ? `V${result.id} ${researchStatusLabel(result.status, zh)}`
           : t("当前修订尚未提交成果", "No result for this revision")}
@@ -681,7 +1020,7 @@ function FirstPeriodStatus({
           </p>
           <ul className="list-disc pl-5">
             {blocked.slice(0, 3).map((i) => (
-              <li className="wrap-anywhere" key={i.path + "-" + i.code + "-" + i.message}>
+              <li className="wrap-anywhere" key={`${i.path}-${i.code}-${i.message}`}>
                 {issueLabel(i, zh)}
               </li>
             ))}
@@ -692,7 +1031,7 @@ function FirstPeriodStatus({
               {blocked.map((i) => (
                 <li className="wrap-anywhere" key={`${i.path}-${i.code}-${i.message}`}>
                   {issueLabel(i, zh)}
-                  {zh && !issueLabel(i, zh).includes(i.message) ? " · " + i.message : ""}
+                  {zh && !issueLabel(i, zh).includes(i.message) ? ` · ${i.message}` : ""}
                 </li>
               ))}
             </ul>

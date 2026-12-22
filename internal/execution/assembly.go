@@ -99,6 +99,8 @@ func SeedUnlockFromHistory(msgs []llm.Message, unlockSkill func(string)) {
 type AssemblyConfig struct {
 	CurrentEngine          func() *Engine
 	KnowledgeScope         string
+	KnowledgeFocus         string
+	KnowledgeFocusDetail   string
 	KnowledgeIndex         *db.KnowledgeIndex
 	Store                  *db.AegissStore
 	Sandbox                *sandbox.Manager
@@ -177,6 +179,13 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		}
 	}
 	base = append(base, cfg.ExtraTools...)
+	if cfg.AgentRole == "planner" && cfg.TaskID > 0 {
+		for i, t := range base {
+			if t.Name() == "Bash" || t.Name() == "sleep" {
+				base[i] = plannerWaitGuard{t}
+			}
+		}
+	}
 	// An MCP tool must not hide or replace a host operation.
 	hostNames := hostToolNames(base)
 	// Keep a non-nil empty slice: Norma treats nil as a request for default tools.

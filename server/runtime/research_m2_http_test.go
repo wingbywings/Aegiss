@@ -88,6 +88,40 @@ func TestM2HTTPResearchAndIsolation(t *testing.T) {
 	if rec.Code == 200 {
 		t.Fatal("model or unauthenticated confirm path accepted an unfinished version")
 	}
+	req = httptest.NewRequest(http.MethodGet, "/?page=0&page_size=10", nil)
+	req.SetPathValue("project", itoa(project.ID))
+	rec = httptest.NewRecorder()
+	api.listResearch(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var listed struct {
+		Items []db.ResearchSeries `json:"items"`
+		Total int                 `json:"total"`
+		Page  int                 `json:"page"`
+	}
+	if err = json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || listed.Total != 1 || listed.Page != 0 || len(listed.Items) != 1 {
+		t.Fatalf("paged list %#v %v", listed, err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/", nil)
+	req.SetPathValue("project", itoa(other.ID))
+	req.SetPathValue("series", itoa(created.Series.ID))
+	rec = httptest.NewRecorder()
+	api.deleteResearch(rec, req)
+	if rec.Code == 200 {
+		t.Fatal("cross-domain research delete succeeded")
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/", nil)
+	req.SetPathValue("project", itoa(project.ID))
+	req.SetPathValue("series", itoa(created.Series.ID))
+	rec = httptest.NewRecorder()
+	api.deleteResearch(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err = store.ResearchSeries(ctx, project.ID, created.Series.ID); err == nil {
+		t.Fatal("deleted series still readable")
+	}
 }
 
 func itoa(v int64) string {

@@ -285,6 +285,12 @@ function MemorySettings({ project }: { project: string }) {
                   />
                   {t("任务结束后自动生成待审候选", "Suggest candidates on completion")}
                 </label>
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "记忆管理助手将读取本领域的任务事实、经核验的报告和研究数据，可能产生模型费用。候选经人工确认后才会召回。",
+                    "The memory agent reads task facts, verified reports and research data in this domain. Model charges may apply. Recall requires your approval.",
+                  )}
+                </p>
               </>
             )}
           </>

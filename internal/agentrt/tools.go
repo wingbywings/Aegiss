@@ -521,7 +521,7 @@ func (t *ToolSet) proveGoalTool() actool.CoreTool {
 			"summary":  map[string]any{"type": "string"},
 		}, "goal_id", "fact_ids", "summary"),
 		Permissions: allowAll,
-		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var args struct {
 				GoalID  int64   `json:"goal_id"`
 				FactIDs []int64 `json:"fact_ids"`
@@ -537,17 +537,42 @@ func (t *ToolSet) proveGoalTool() actool.CoreTool {
 			for _, id := range args.FactIDs {
 				ids[id] = true
 			}
+			reject := func(err error) (actool.Result, error) {
+				gap := db.AsProofGap(err)
+				if gap == nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if es, ok := t.ts.(*db.ExplorationStore); ok {
+					call := ""
+					if tc != nil {
+						call = tc.ToolUseID
+					}
+					recorded, e := es.RecordProofGap(ctx, args.GoalID, call, *gap)
+					if e != nil {
+						return actool.Errorf(fmt.Sprintf("proof check failed (%s), saving diagnostic: %s", err, e)), nil
+					}
+					return actool.Errorf(recorded.JSON()), nil
+				}
+				return actool.Errorf(gap.JSON()), nil
+			}
 			if err := t.ts.ProveGoal(ctx, args.GoalID, args.FactIDs, strings.TrimSpace(args.Summary)); err != nil {
-				return actool.Errorf(err.Error()), nil
+				return reject(err)
+			}
+			clear := func() {
+				if es, ok := t.ts.(*db.ExplorationStore); ok {
+					_ = es.ClearProofGaps(ctx, args.GoalID)
+				}
 			}
 			if n, e := t.ts.GetNode(ctx, args.GoalID); e == nil && n != nil && n.State == db.StateGoalOpen {
+				clear()
 				return jsonText(map[string]any{"goal_id": args.GoalID, "state": "awaiting_user_confirmation", "all_goals_met": false})
 			}
 			var err error
 			t.GoalMet, err = allGoalsProved(ctx, t.ts)
 			if err != nil {
-				return actool.Errorf(err.Error()), nil
+				return reject(err)
 			}
+			clear()
 			if t.GoalMet {
 				t.Reason = strings.TrimSpace(args.Summary)
 			}
@@ -585,6 +610,15 @@ func (t *ToolSet) createIntentTool() actool.CoreTool {
 			}
 			if tc := TaskClockFrom(ctx); tc.Final || t.GoalMet {
 				return actool.Errorf("cannot dispatch after settlement"), nil
+			}
+			if es, ok := t.ts.(*db.ExplorationStore); ok {
+				blocked, _, err := es.ProofWait(ctx, args.ParentID)
+				if err != nil {
+					return actool.Errorf("proof state unavailable: " + err.Error()), nil
+				}
+				if blocked {
+					return actool.Errorf("proof_stalled: do not repeat this work. Supply parent_id of an independent open goal or end this round and wait for operator input"), nil
+				}
 			}
 			if args.ReviewOf != 0 {
 				payload["review_of"] = args.ReviewOf

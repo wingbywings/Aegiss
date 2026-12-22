@@ -76,6 +76,10 @@ export function ScopeSummary({ item, full = false }: { item: Partial<MemoryDraft
   const parts = keys.flatMap((k) =>
     item.scope?.[k]?.length ? [groups[k][zh ? 0 : 1] + " · " + item.scope[k]?.join(" / ")] : [],
   );
+  if (item.distinct_names?.length)
+    parts.push((zh ? "主体易混淆实体" : "Distinct subject names") + " · " + item.distinct_names.join(" / "));
+  if (item.object_distinct_names?.length)
+    parts.push((zh ? "关联易混淆实体" : "Distinct related names") + " · " + item.object_distinct_names.join(" / "));
   if (item.starts_at) parts.push((zh ? "生效" : "Starts") + " · " + new Date(item.starts_at).toLocaleString());
   if (full) {
     if (item.applies) parts.push((zh ? "适用关键词" : "Required keyword") + " · " + item.applies);

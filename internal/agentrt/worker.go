@@ -115,19 +115,21 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	intentSummary, _ := payload["summary"].(string)
 	intentDetail, _ := payload["detail"].(string)
 	assembled, err := execution.AssembleSessionTools(ctx, execution.AssemblyConfig{
-		CurrentEngine:  w.cfg.CurrentEngine,
-		KnowledgeIndex: w.cfg.KnowledgeIndex,
-		KnowledgeScope: exp.Description + " " + intentSummary,
-		TaskID:         exp.ID,
-		IntentID:       intent.ID,
-		Store:          w.cfg.Store,
-		Sandbox:        w.cfg.Sandbox,
-		DataDir:        w.cfg.DataDir,
-		ProjectID:      exp.ProjectID,
-		AgentRole:      "worker",
-		WorkDir:        taskRoot,
-		DefaultSubdir:  subdir,
-		ExtraTools:     toolSet.WorkerTools(),
+		CurrentEngine:        w.cfg.CurrentEngine,
+		KnowledgeIndex:       w.cfg.KnowledgeIndex,
+		KnowledgeScope:       exp.Description,
+		KnowledgeFocus:       intentSummary,
+		KnowledgeFocusDetail: intentDetail,
+		TaskID:               exp.ID,
+		IntentID:             intent.ID,
+		Store:                w.cfg.Store,
+		Sandbox:              w.cfg.Sandbox,
+		DataDir:              w.cfg.DataDir,
+		ProjectID:            exp.ProjectID,
+		AgentRole:            "worker",
+		WorkDir:              taskRoot,
+		DefaultSubdir:        subdir,
+		ExtraTools:           toolSet.WorkerTools(),
 		OnSkillLoad: func(skillID int64, name string) {
 			go func() {
 				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

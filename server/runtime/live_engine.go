@@ -252,6 +252,16 @@ func (le *LiveEngine) RecoverOpen(ctx context.Context) int {
 	if le == nil || le.store == nil {
 		return 0
 	}
+	// A process may have stopped after pausing a task but before publishing its notice.
+	if pending, err := le.store.PendingInterruptTasks(ctx); err != nil {
+		log.Printf("[live-engine] pending notices: %v", err)
+	} else {
+		for _, id := range pending {
+			if exp, err := le.store.GetExploration(ctx, id); err == nil && uncertainPauseSummary(exp) {
+				le.notifyUncertainPause(ctx, exp, "recovery")
+			}
+		}
+	}
 	var after int64
 	// Limit the initial burst of decomposition, planning and worker claims.
 	recovery := make(chan struct{}, 4)
@@ -619,7 +629,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 	if current != nil && uncertainPauseSummary(current) {
 		le.notifyUncertainPause(ctx, current, "recovery")
 	} else if current != nil && current.Status == "open" {
-		le.notifyInspectableInterrupt(ctx, current.ID, "recovery")
+		le.deliverInterrupts(ctx, current, 0, "recovery", true)
 	}
 	if resetErr != nil || readErr != nil || current == nil || current.Status != "open" {
 		log.Printf("[live-engine] task %d startup deferred: reset=%v read=%v", exp.ID, resetErr, readErr)
@@ -873,6 +883,9 @@ func (le *LiveEngine) Resume(expID int64) error {
 		rt.paused = false
 		rt.execMu.Unlock()
 		rt.renewExec()
+		if exp, err := le.store.GetExploration(context.Background(), expID); err == nil && exp != nil {
+			le.deliverInterrupts(context.Background(), exp, 0, "recovery", true)
+		}
 		le.Wake(expID, agentrt.TriggerEvent{Kind: "resume", Detail: "Operator resumed exploration"})
 		le.wakeWorkers(rt)
 	}
@@ -1232,6 +1245,12 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 		if exp == nil || exp.Status != "open" {
 			return
 		}
+		if isHeartbeatOnly(batch) && !rt.finalRound.Load() {
+			_, waiting, err := le.store.ExplorationGraph(expID).ProofWait(db.WithExecution(rt.ctx, exp.Revision, 0), 0)
+			if err != nil || waiting {
+				continue
+			}
+		}
 		if rt.holdAutoComplete.Load() {
 			nodes, nerr := le.store.ExplorationGraph(expID).ListNodes(rt.ctx)
 			if nerr != nil {
@@ -1523,7 +1542,7 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 	if le.holdUncertainPause(rt, exp.ID, cause) {
 		return
 	}
-	le.notifyInspectableInterrupt(context.Background(), exp.ID, cause)
+	le.deliverInterrupts(context.Background(), exp, intent.AttemptID, cause, true)
 	le.bc.PublishStatus(expStreamKey(exp.ID), StreamStatus{})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: exp.ID})
 	if rt.ctx.Err() == nil && state != db.StateIntentOpen && !rt.draining.Load() {

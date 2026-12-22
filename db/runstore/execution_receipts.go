@@ -22,17 +22,25 @@ type ExecutionReceipt struct {
 }
 
 func (es *ExplorationStore) BeginReceipt(ctx context.Context, intent int64, tool string) (int64, error) {
+	return es.beginReceipt(ctx, intent, tool, "")
+}
+
+func (es *ExplorationStore) BeginBashReceipt(ctx context.Context, intent int64, command string) (int64, error) {
+	return es.beginReceipt(ctx, intent, "Bash", toolreceipt.Hash([]byte(command)))
+}
+
+func (es *ExplorationStore) beginReceipt(ctx context.Context, intent int64, tool, target string) (int64, error) {
 	var id int64
-	err := es.store.pool.QueryRowContext(ctx, `INSERT INTO public.execution_receipts(exploration_id,revision,attempt_id,tool)
- SELECT exploration_id,revision,id,$5 FROM public.exploration_attempts WHERE exploration_id=$1 AND intent_id=$2
- AND id=$3 AND revision=$4 AND state='running' FOR SHARE RETURNING id`, es.expID, intent, ExecutionAttempt(ctx), ExecutionRevision(ctx), tool).Scan(&id)
+	err := es.store.pool.QueryRowContext(ctx, `INSERT INTO public.execution_receipts(exploration_id,revision,attempt_id,tool,target)
+ SELECT exploration_id,revision,id,$5,$6 FROM public.exploration_attempts WHERE exploration_id=$1 AND intent_id=$2
+ AND id=$3 AND revision=$4 AND state='running' FOR SHARE RETURNING id`, es.expID, intent, ExecutionAttempt(ctx), ExecutionRevision(ctx), tool, target).Scan(&id)
 	return id, err
 }
 func (es *ExplorationStore) FinishReceipt(ctx context.Context, id int64, state string, r toolreceipt.Result) error {
 	if state != "ok" && state != "failed" && state != "unknown" {
 		return errors.New("invalid result")
 	}
-	res, err := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET state=$3,target=$4,request_target=$5,digest=$6,size_bytes=$7,exit_code=$8,http_status=$9,finished_at=clock_timestamp()
+	res, err := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET state=$3,target=CASE WHEN $3='unknown' AND $4='' THEN target ELSE $4 END,request_target=$5,digest=$6,size_bytes=$7,exit_code=$8,http_status=$9,finished_at=clock_timestamp()
  WHERE exploration_id=$1 AND id=$2 AND attempt_id=$10 AND state='pending'`, es.expID, id, state, utf8Clean(r.Target), utf8Clean(r.RequestTarget), r.Digest, r.Size, r.ExitCode, r.HTTPStatus, ExecutionAttempt(ctx))
 	if err != nil {
 		return err

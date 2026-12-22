@@ -22,6 +22,7 @@ func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+root+"research/draft", a.auth(a.draftResearch))
 	mux.HandleFunc("POST "+root+"research", a.auth(a.createResearch))
 	mux.HandleFunc("GET "+root+"research/{series}", a.auth(a.getResearch))
+	mux.HandleFunc("DELETE "+root+"research/{series}", a.auth(a.deleteResearch))
 	mux.HandleFunc("POST "+root+"research/continue-preview", a.auth(a.previewContinueResearch))
 	mux.HandleFunc("POST "+root+"research/continue", a.auth(a.continueResearch))
 	mux.HandleFunc("GET "+root+"research/versions/{version}", a.auth(a.getResearchVersion))
@@ -37,6 +38,7 @@ func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+root+"knowledge/{version}/feedback", a.auth(a.listKnowledgeFeedback))
 	mux.HandleFunc("POST "+root+"knowledge/{version}/feedback", a.auth(a.postKnowledgeFeedback))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/knowledge-citations", a.auth(a.listTaskCitations))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/knowledge-quality", a.auth(a.taskKnowledgeQuality))
 }
 
 func (a *aegissAPI) researchError(w http.ResponseWriter, err error) {
@@ -59,12 +61,54 @@ func (a *aegissAPI) listResearch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	q := r.URL.Query()
+	if q.Get("page") != "" || q.Get("page_size") != "" {
+		page, _ := strconv.Atoi(q.Get("page"))
+		size, _ := strconv.Atoi(q.Get("page_size"))
+		items, total, err := a.store.ListResearchPage(r.Context(), project, page, size)
+		if err != nil {
+			a.researchError(w, err)
+			return
+		}
+		if page < 0 {
+			page = 0
+		}
+		if size <= 0 {
+			size = db.ResearchListDefaultPageSize
+		}
+		if size > db.ResearchListMaxPageSize {
+			size = db.ResearchListMaxPageSize
+		}
+		aegissJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+		return
+	}
 	items, err := a.store.ListResearch(r.Context(), project)
 	if err != nil {
 		a.researchError(w, err)
 		return
 	}
-	aegissJSON(w, 200, map[string]any{"items": items})
+	aegissJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+}
+
+func (a *aegissAPI) deleteResearch(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	seriesID, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	if err := a.store.DeleteResearchSeries(r.Context(), project, seriesID); err != nil {
+		var blockers db.DeletionBlockers
+		if errors.As(err, &blockers) {
+			aegissJSON(w, http.StatusConflict, map[string]any{"code": "task_running", "message": blockers.Error(), "blockers": blockers})
+			return
+		}
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, map[string]any{"deleted": seriesID})
 }
 
 func (a *aegissAPI) draftResearch(w http.ResponseWriter, r *http.Request) {
@@ -552,6 +596,34 @@ func (a *aegissAPI) postKnowledgeFeedback(w http.ResponseWriter, r *http.Request
 		return
 	}
 	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) taskKnowledgeQuality(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	var revision int64
+	if v := r.URL.Query().Get("revision"); v != "" {
+		revision, err = strconv.ParseInt(v, 10, 64)
+		if err != nil || revision <= 0 {
+			aegissError(w, http.StatusBadRequest, "invalid_revision")
+			return
+		}
+	}
+	quality, err := a.store.KnowledgeQualityAtRevision(r.Context(), exp.ProjectID, id, revision)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = w.Write(quality)
 }
 
 func (a *aegissAPI) listTaskCitations(w http.ResponseWriter, r *http.Request) {

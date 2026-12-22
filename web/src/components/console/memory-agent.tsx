@@ -18,6 +18,8 @@ export type MemoryDraft = {
   subject: string;
   aliases?: string[];
   object_aliases?: string[];
+  distinct_names?: string[];
+  object_distinct_names?: string[];
   kind: string;
   predicate: string;
   object?: string;

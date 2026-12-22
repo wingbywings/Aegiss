@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -226,6 +227,12 @@ func buildUncertainPauseNotice(exp *db.Exploration, items []uncertainCheckItem, 
 func buildInspectableInterruptNotice(exp *db.Exploration, items []uncertainCheckItem, cause string, workerLimit time.Duration) (summary, detail string) {
 	zh := noticeUsesChinese(exp)
 	reason := interruptReason(zh, cause, workerLimit)
+	if cause == "recovery" || cause == "interrupted" {
+		reason = "This is an earlier worker receipt. The current planner turn was not cancelled."
+		if zh {
+			reason = "这是此前 Worker 的只读回执，当前 Planner 回合未被取消。"
+		}
+	}
 	if zh {
 		summary = "只读命令被中断，Planner 将核对工作区后继续，无需人工恢复。"
 		var b strings.Builder
@@ -270,19 +277,10 @@ func buildInspectableInterruptNotice(exp *db.Exploration, items []uncertainCheck
 	return summary, b.String()
 }
 
-func (le *LiveEngine) collectUncertainChecks(ctx context.Context, expID int64, inspectable bool) []uncertainCheckItem {
-	if le == nil || le.store == nil {
-		return nil
-	}
-	receipts, err := le.store.ExplorationGraph(expID).ClassifiedUncertainReceipts(ctx)
-	if err != nil {
-		return nil
-	}
+func noticeItems(receipts []db.ClassifiedUncertainReceipt) []uncertainCheckItem {
 	items := make([]uncertainCheckItem, 0, len(receipts))
 	for _, receipt := range receipts {
-		if receipt.Inspectable != inspectable {
-			continue
-		}
+
 		command := receipt.Command
 		items = append(items, uncertainCheckItem{
 			ReceiptID: receipt.ID,
@@ -300,42 +298,37 @@ func (le *LiveEngine) collectUncertainChecks(ctx context.Context, expID int64, i
 	return items
 }
 
-func (le *LiveEngine) alreadyNotified(ctx context.Context, expID int64, mark string) bool {
-	page, _, err := le.store.ExplorationGraph(expID).ActivityPage(ctx, db.ActivityPageFilter{Session: "planner", Limit: 20})
+func (le *LiveEngine) deliverInterrupts(ctx context.Context, exp *db.Exploration, attempt int64, cause string, inspect bool) {
+	_, limit := workerRunLimits()
+	a, err := le.store.ExplorationGraph(exp.ID).AppendInterruptNotice(ctx, exp.Revision, attempt, inspect, func(receipts []db.ClassifiedUncertainReceipt, approvals []int64) db.Activity {
+		items := noticeItems(receipts)
+		act := db.Activity{Worker: "planner", Kind: "result", IsError: !inspect}
+		if inspect {
+			act.Tool = inspectableInterruptNoticeMark
+			act.Summary, act.Detail = buildInspectableInterruptNotice(exp, items, cause, limit)
+		} else {
+			act.Tool = uncertainPauseNoticeMark
+			act.Summary, act.Detail = buildUncertainPauseNotice(exp, items, cause, limit)
+			if len(approvals) > 0 {
+				act.Detail += fmt.Sprintf("\nPending approvals / 待审批 %v", approvals)
+			}
+		}
+		return act
+	})
 	if err != nil {
-		return false
+		log.Printf("[live-engine] task %d interrupt notice: %v", exp.ID, err)
+		return
 	}
-	for i := len(page) - 1; i >= 0; i-- {
-		if page[i].Tool == mark {
-			return true
-		}
-		if page[i].Kind == "round" {
-			break
-		}
+	if a != nil {
+		le.bc.Publish(expStreamKey(exp.ID), *a)
 	}
-	return false
 }
 
 func (le *LiveEngine) notifyUncertainPause(ctx context.Context, exp *db.Exploration, cause string) {
-	if le == nil || exp == nil || !uncertainPauseSummary(exp) {
+	if !uncertainPauseSummary(exp) {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if le.alreadyNotified(ctx, exp.ID, uncertainPauseNoticeMark) {
-		return
-	}
-	_, workerLimit := workerRunLimits()
-	summary, detail := buildUncertainPauseNotice(exp, le.collectUncertainChecks(ctx, exp.ID, false), cause, workerLimit)
-	le.emitExpActivity(ctx, exp.ID, db.Activity{
-		Worker:  "planner",
-		Kind:    "result",
-		Tool:    uncertainPauseNoticeMark,
-		IsError: true,
-		Summary: summary,
-		Detail:  detail,
-	})
+	le.deliverInterrupts(ctx, exp, 0, cause, false)
 	le.bc.PublishStatus(expStreamKey(exp.ID), StreamStatus{Status: "paused"})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: exp.ID, Status: "paused"})
 }
@@ -360,30 +353,4 @@ func (le *LiveEngine) holdUncertainPause(rt *expRuntime, expID int64, cause stri
 	}
 	le.notifyUncertainPause(context.Background(), exp, cause)
 	return true
-}
-
-func (le *LiveEngine) notifyInspectableInterrupt(ctx context.Context, expID int64, cause string) {
-	if le == nil || le.store == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	exp, err := le.store.GetExploration(ctx, expID)
-	if err != nil || exp == nil || exp.Status != "open" {
-		return
-	}
-	items := le.collectUncertainChecks(ctx, expID, true)
-	if len(items) == 0 || le.alreadyNotified(ctx, expID, inspectableInterruptNoticeMark) {
-		return
-	}
-	_, workerLimit := workerRunLimits()
-	summary, detail := buildInspectableInterruptNotice(exp, items, cause, workerLimit)
-	le.emitExpActivity(ctx, expID, db.Activity{
-		Worker:  "planner",
-		Kind:    "result",
-		Tool:    inspectableInterruptNoticeMark,
-		Summary: summary,
-		Detail:  detail,
-	})
 }

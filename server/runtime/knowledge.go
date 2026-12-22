@@ -18,7 +18,7 @@ func (a *aegissAPI) registerKnowledge(mux *http.ServeMux) {
 		"GET " + base, "POST " + base,
 		"GET " + base + "/recall", "GET " + base + "/settings", "PUT " + base + "/settings",
 		"GET " + base + "/dependencies",
-		"POST " + base + "/extract",
+		"POST " + base + "/extract", "GET " + base + "/extract", "POST " + base + "/archive-copies",
 		"POST " + base + "/draft",
 		"POST " + base + "/align", "GET " + base + "/alignment-check",
 		"POST " + base + "/{version}/draft",
@@ -28,6 +28,7 @@ func (a *aegissAPI) registerKnowledge(mux *http.ServeMux) {
 		"POST " + base + "/{version}/review",
 		"POST " + base + "/{version}/withdraw",
 		"POST " + base + "/{version}/reject",
+		"POST " + base + "/{version}/merge",
 		"GET " + base + "/{version}/uses",
 	} {
 		mux.HandleFunc(action, a.auth(a.knowledge))
@@ -197,6 +198,15 @@ func (a *aegissAPI) knowledge(w http.ResponseWriter, r *http.Request) {
 			if !aegissDecode(w, r, &opts) {
 				return
 			}
+			draft, err := a.store.ExtractionDraft(ctx, p, id)
+			if err != nil {
+				send(nil, err)
+				return
+			}
+			if draft != nil {
+				send(agentrt.KnowledgeDraftResponse{Draft: draft}, nil)
+				return
+			}
 			candidate, err := a.store.PendingKnowledge(ctx, p, id)
 			if err != nil {
 				send(nil, err)
@@ -262,19 +272,43 @@ func (a *aegissAPI) knowledge(w http.ResponseWriter, r *http.Request) {
 			}
 			send(saved, err)
 		}
-	case "extract":
+	case "extract", "archive-copies":
+		if r.Method == "GET" {
+			send(a.store.ExtractionStatus(ctx, p, q.Task))
+			return
+		}
 		var form struct {
 			Task int64 `json:"task"`
 		}
 		if !aegissDecode(w, r, &form) {
 			return
 		}
-		n, err := a.store.ExtractKnowledge(ctx, p, form.Task)
-		send(map[string]int64{"added": n}, err)
+		if path.Base(r.URL.Path) == "archive-copies" {
+			n, err := a.store.ArchiveLegacyCopies(ctx, p, form.Task)
+			send(map[string]int64{"archived": n}, err)
+			return
+		}
+		if _, err := memoryModel(ctx, a.live.engine.Load()); err != nil {
+			if code := memoryDependencyCode(err); code != "" {
+				aegissError(w, 503, code)
+			} else {
+				send(nil, err)
+			}
+			return
+		}
+		send(map[string]string{"state": "queued"}, a.store.QueueExtraction(ctx, p, form.Task))
 	case "uses":
 		send(a.store.KnowledgeUses(ctx, p, id, q.Before))
 	case "withdraw", "reject":
 		send(map[string]int64{"id": id}, a.store.CloseKnowledge(ctx, p, id, strings.HasSuffix(r.URL.Path, "/reject")))
+	case "merge":
+		var form struct {
+			Target int64 `json:"target"`
+		}
+		if !aegissDecode(w, r, &form) {
+			return
+		}
+		send(map[string]int64{"id": id, "merged_into": form.Target}, a.store.MergeKnowledgeCandidate(ctx, p, id, form.Target))
 	default:
 		if r.Method == "GET" {
 			q.Index = a.engine.KnowledgeIndex(p)

@@ -31,7 +31,7 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 			return err
 		}
 		if blocked {
-			return errors.New("research requires a validated result for this revision; inspect research_status and correct research_submit")
+			return proofError("research_unvalidated", "research requires a validated result for this revision; inspect research_status and correct research_submit")
 		}
 		return nil
 	}
@@ -42,7 +42,7 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 		return ErrResearchWithdrawn
 	}
 	if pending || version == 0 {
-		return errors.New("scheduled research needs a validated current result and resolved approvals")
+		return proofError("research_pending", "scheduled research needs a validated current result and resolved approvals")
 	}
 	var old, next ResearchSnapshot
 	if json.Unmarshal(previous, &old) != nil || json.Unmarshal(raw, &next) != nil {
