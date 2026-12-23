@@ -1,13 +1,17 @@
 "use client";
 import { useState } from "react";
 
+import { ChevronRight, RefreshCw } from "lucide-react";
+
 import { useConsoleContext } from "@/components/console/console-shell";
+import { ListPager, ModuleCard, moduleInsetClass } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { LLMRecord } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 import { selectClass } from "./credential-panel";
 import { RecordingControl } from "./recording-control";
 
@@ -20,12 +24,23 @@ export function Records() {
   const { data, status, refresh } = usePanel<{ items: LLMRecord[]; total: number }>(
     "/api/v1/llm/records?page=" + page + "&page_size=40&" + filters,
   );
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 40));
   return (
     <>
       <RecordingControl />
-      <section className={card}>
+      <ModuleCard
+        tone="indigo"
+        title={t("调用记录", "Model calls")}
+        actions={
+          <Button size="sm" variant="outline" type="submit" form="records-filter">
+            <RefreshCw />
+            {t("筛选并刷新", "Filter & refresh")}
+          </Button>
+        }
+      >
         <form
-          className="grid gap-3 sm:grid-cols-3 xl:grid-cols-4 text-xs"
+          id="records-filter"
+          className="grid gap-3 sm:grid-cols-3 xl:grid-cols-4"
           onSubmit={(e) => {
             e.preventDefault();
             const q = new URLSearchParams();
@@ -38,7 +53,7 @@ export function Records() {
             refresh();
           }}
         >
-          <label>
+          <label className="grid gap-1.5">
             {t("领域", "Domain")}
             <select className={selectClass} name="project_id" defaultValue={projectId}>
               <option value="">{t("全部领域", "All domains")}</option>
@@ -50,16 +65,17 @@ export function Records() {
             </select>
           </label>
           {(["model", "run_id", "session", "from", "to"] as const).map((key, i) => (
-            <label key={key} className="min-w-0">
+            <label key={key} className="grid min-w-0 gap-1.5">
               {[t("模型", "Model"), t("运行编号", "Run ID"), t("会话", "Session"), t("从", "From"), t("至", "To")][i]}
               <Input
+                className="h-9"
                 type={i >= 3 ? "datetime-local" : i === 1 ? "number" : "text"}
                 min={i === 1 ? 1 : undefined}
                 name={key}
               />
             </label>
           ))}
-          <label>
+          <label className="grid gap-1.5">
             {t("状态", "Status")}
             <select className={selectClass} name="status">
               <option value="">{t("全部", "All")}</option>
@@ -67,42 +83,52 @@ export function Records() {
               <option value="ok">{t("成功", "Success")}</option>
             </select>
           </label>
-          <Button className="self-end">{t("筛选并刷新", "Filter & refresh")}</Button>
         </form>
         {status}
         {data && (
           <>
-            <div className="flex items-center flex-wrap gap-2">
-              <span className="mr-auto">
-                {data.total} · {page + 1} / {Math.max(1, Math.ceil(data.total / 40))}
-              </span>
-              <Button variant="outline" disabled={!page} onClick={() => go(page - 1)}>
-                {t("上一页", "Previous")}
-              </Button>
-              <Button variant="outline" disabled={(page + 1) * 40 >= data.total} onClick={() => go(page + 1)}>
-                {t("下一页", "Next")}
-              </Button>
-            </div>
-            {!data.items.length && <p>{t("没有符合条件的记录。", "No matching records.")}</p>}
-            {data.items.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                className="flex w-full text-left gap-2 flex-wrap border-t pt-3 text-xs hover:underline"
-                onClick={() => select(r.id)}
-              >
-                <b>
-                  #{r.id} {r.profile_name} · {r.model}
-                </b>{" "}
-                {r.worker} ·{" "}
-                {r.status === "ok" ? t("成功", "OK") : r.status === "error" ? t("失败", "Error") : r.status} ·{" "}
-                {r.latency_ms} ms · {r.input_tokens} → {r.output_tokens} · {t("缓存读写", "Cache R/W")} {r.cache_read}/
-                {r.cache_write} <span className="ml-auto">{new Date(r.ts).toLocaleString()}</span>
-              </button>
-            ))}
+            {!data.items.length && (
+              <p className="text-center text-muted-foreground text-sm">
+                {t("没有符合条件的记录。", "No matching records.")}
+              </p>
+            )}
+            <ul className={moduleInsetClass}>
+              {data.items.map((r) => (
+                <li key={r.id} className="border-b border-background/70 last:border-0 dark:border-white/10">
+                  <button
+                    type="button"
+                    className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-left text-xs transition-colors hover:bg-muted"
+                    onClick={() => select(r.id)}
+                  >
+                    <span className="font-mono text-primary">#{r.id}</span>
+                    <span className="font-medium">{r.profile_name}</span>
+                    <span className="text-muted-foreground">{r.model}</span>
+                    <span className="text-muted-foreground">{r.worker}</span>
+                    <span className={r.status === "ok" ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}>
+                      {r.status === "ok" ? t("成功", "OK") : r.status === "error" ? t("失败", "Error") : r.status}
+                    </span>
+                    <span className="tabular-nums text-muted-foreground">{r.latency_ms} ms</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {r.input_tokens} → {r.output_tokens} · {t("缓存读写", "Cache R/W")} {r.cache_read}/{r.cache_write}
+                    </span>
+                    <span className="ml-auto tabular-nums text-muted-foreground">
+                      {new Date(r.ts).toLocaleString()}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <ListPager
+              page={page}
+              pages={pages}
+              total={data.total}
+              onPage={go}
+              hasPrev={page > 0}
+              hasNext={(page + 1) * 40 < data.total}
+            />
           </>
         )}
-      </section>
+      </ModuleCard>
       <Dialog
         open={!!id}
         onOpenChange={(open) => {
@@ -130,28 +156,31 @@ function RecordDetail({ id }: { id: number }) {
       {status}
       {r && (
         <>
-          <p className="break-all">
-            #{r.project_id} · {r.session_id} · {r.model}
+          <p className="break-all text-muted-foreground text-xs">
+            {t("领域", "Domain")} #{r.project_id} · {r.session_id} · {r.model}
           </p>
-          {(["error", "request_body", "response_body", "raw_request", "raw_response"] as const).map(
-            (key, i) =>
-              r[key] && (
-                <details key={key}>
-                  <summary>
-                    {
-                      [
-                        t("错误", "Error"),
-                        t("请求", "Request"),
-                        t("响应", "Response"),
-                        t("原始请求", "Raw request"),
-                        t("原始响应", "Raw response"),
-                      ][i]
-                    }
-                  </summary>
-                  <pre className="text-xs overflow-auto max-h-72 whitespace-pre-wrap break-all">{r[key]}</pre>
-                </details>
-              ),
-          )}
+          <div className="space-y-2">
+            {(
+              [
+                ["error", t("错误", "Error")],
+                ["request_body", t("请求", "Request")],
+                ["response_body", t("响应", "Response")],
+                ["raw_request", t("原始请求", "Raw request")],
+                ["raw_response", t("原始响应", "Raw response")],
+              ] as const
+            ).map(
+              ([key, label]) =>
+                r[key] && (
+                  <details key={key} className={cn("group p-3 text-xs", moduleInsetClass)}>
+                    <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">
+                      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+                      {label}
+                    </summary>
+                    <pre className="max-h-72 overflow-auto pt-2 whitespace-pre-wrap break-all">{r[key]}</pre>
+                  </details>
+                ),
+            )}
+          </div>
         </>
       )}
     </>

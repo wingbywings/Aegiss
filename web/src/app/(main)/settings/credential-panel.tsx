@@ -2,6 +2,10 @@
 
 import { type FormEvent, useEffect, useState } from "react";
 
+import { KeyRound, Plus } from "lucide-react";
+
+import { EmptyState, ModuleCard, ModuleRow } from "@/components/console/detail-layout";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,7 +15,7 @@ import { listAllPages, type MCPServer, mcpPath, type ProjectSummary, runtimeMuta
 import { canLeaveSettings, useDraftGuard } from "@/lib/settings-navigation";
 
 import { mcpServicesPath } from "./settings-copy";
-export const selectClass = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
+export const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 
 type Credential = { id: string; name: string; purpose: string; version: number; revoked_at?: string };
 const purposes = ["http.bearer", "embedding.bearer"];
@@ -42,6 +46,7 @@ export function CredentialPanel({
     ].join("\n");
   }
   const [items, setItems] = useState<Credential[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [mode, setMode] = useState<"create" | Credential>();
   const rotation = mode && mode !== "create" ? mode : undefined;
   const [busy, setBusy] = useState(false);
@@ -62,7 +67,10 @@ export function CredentialPanel({
         if (!abort.signal.aborted) setError(true);
       })
       .finally(() => {
-        if (!abort.signal.aborted) setBusy(false);
+        if (!abort.signal.aborted) {
+          setBusy(false);
+          setLoaded(true);
+        }
       });
     return () => abort.abort();
   }, [enabled, path, project]);
@@ -143,17 +151,11 @@ export function CredentialPanel({
   }
 
   return (
-    <section className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">{t("领域凭据", "Domain credentials")}</h3>
-        {project && enabled && (
-          <Button size="sm" disabled={busy} onClick={() => openModal("create")}>
-            {t("新建凭据", "New credential")}
-          </Button>
-        )}
-      </div>
-      <p className="text-muted-foreground text-sm">
-        {!enabled
+    <ModuleCard
+      tone="amber"
+      title={t("领域凭据", "Domain credentials")}
+      description={
+        !enabled
           ? t(
               "已有凭据记录，但缺少主密钥。请恢复原主密钥以启用凭据库。",
               "Existing credentials found. Restore the original vault key to enable the vault.",
@@ -161,11 +163,20 @@ export function CredentialPanel({
           : t(
               "操作立即生效。轮换后请在 MCP 服务中重新选择凭据，部署端引用需同步更新。",
               "Changes apply immediately. After rotation, reselect the credential in MCP services and update any host references.",
-            )}
-      </p>
+            )
+      }
+      actions={
+        project && enabled ? (
+          <Button size="sm" disabled={busy} onClick={() => openModal("create")}>
+            <Plus />
+            {t("新建凭据", "New credential")}
+          </Button>
+        ) : undefined
+      }
+    >
       {notice && <p role="status">{notice}</p>}
       {!enabled && (
-        <a href="/settings/?tab=keys" className="underline">
+        <a href="/settings/?tab=keys" className="block w-fit underline">
           {t("恢复凭据主密钥", "Restore vault key")}
         </a>
       )}
@@ -174,12 +185,15 @@ export function CredentialPanel({
           {t("凭据操作失败，请核对输入并重新选择领域。", "Check your input and reselect the domain.")}
         </p>
       )}
+      {loaded && project && enabled && !items.length && (
+        <EmptyState icon={KeyRound}>{t("暂无凭据。", "No credentials yet.")}</EmptyState>
+      )}
       {project &&
         enabled &&
         items.map((item) => (
-          <div key={item.id} className="flex flex-wrap items-center gap-2 border-t pt-3 text-sm">
-            <div className="mr-auto break-all">
-              {item.name} · {item.purpose} · ID {item.id} · v{item.version}
+          <ModuleRow key={item.id} className="flex flex-wrap items-center gap-2">
+            <div className="mr-auto wrap-anywhere">
+              <strong>{item.name}</strong> · {item.purpose} · ID {item.id} · v{item.version}
             </div>
             {connections(item).map((s) => (
               <a key={s.id} className="text-xs underline" href={mcpServicesPath}>
@@ -189,21 +203,21 @@ export function CredentialPanel({
               </a>
             ))}
             {item.revoked_at ? (
-              <span className="text-muted-foreground">{t("已撤销", "Revoked")}</span>
+              <Badge variant="secondary">{t("已撤销", "Revoked")}</Badge>
             ) : (
               <>
-                <Button variant="outline" disabled={busy} onClick={() => openModal(item)}>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => openModal(item)}>
                   {t("轮换", "Rotate")}
                 </Button>
-                <Button variant="outline" disabled={busy} onClick={() => remove(item, "revoke")}>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => remove(item, "revoke")}>
                   {t("撤销", "Revoke")}
                 </Button>
               </>
             )}
-            <Button variant="destructive" disabled={busy} onClick={() => remove(item, "delete")}>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={() => remove(item, "delete")}>
               {t("彻底删除", "Delete permanently")}
             </Button>
-          </div>
+          </ModuleRow>
         ))}
       <Dialog
         open={!!mode}
@@ -226,11 +240,11 @@ export function CredentialPanel({
             >
               {!rotation && (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label htmlFor="credential-name">
+                  <label htmlFor="credential-name" className="grid gap-1.5">
                     {t("凭据名称", "Credential name")}
                     <Input id="credential-name" name="name" maxLength={120} required autoFocus />
                   </label>
-                  <label>
+                  <label className="grid gap-1.5">
                     {t("用途", "Purpose")}
                     <select className={selectClass} name="purpose">
                       {purposes.map((p) => (
@@ -240,7 +254,7 @@ export function CredentialPanel({
                   </label>
                 </div>
               )}
-              <label htmlFor="credential-value" className="block">
+              <label htmlFor="credential-value" className="grid gap-1.5">
                 {t("凭据内容（支持多行私钥）", "Secret value (supports multiline keys)")}
                 <Textarea
                   id="credential-value"
@@ -259,10 +273,10 @@ export function CredentialPanel({
                 </p>
               )}
               <DialogFooter>
-                <Button type="button" variant="outline" disabled={busy} onClick={closeModal}>
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={closeModal}>
                   {t("取消", "Cancel")}
                 </Button>
-                <Button type="submit" disabled={busy}>
+                <Button type="submit" size="sm" disabled={busy}>
                   {rotation ? t("确认轮换", "Confirm rotation") : t("创建凭据", "Create credential")}
                 </Button>
               </DialogFooter>
@@ -270,6 +284,6 @@ export function CredentialPanel({
           )}
         </DialogContent>
       </Dialog>
-    </section>
+    </ModuleCard>
   );
 }

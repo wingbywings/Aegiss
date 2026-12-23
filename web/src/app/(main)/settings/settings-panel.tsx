@@ -2,14 +2,17 @@
 
 import { useEffect, useState } from "react";
 
-import { ChevronDown, LockKeyhole, RotateCcw, Save } from "lucide-react";
+import { ChevronRight, LockKeyhole, Plus, RotateCcw, Save } from "lucide-react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
+import { type ModuleTone, moduleInsetClass, moduleToneClass } from "@/components/console/detail-layout";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 import { useText } from "./common";
 import { CredentialPanel, selectClass } from "./credential-panel";
@@ -36,6 +39,23 @@ export type Snapshot = {
   revision: number;
   fields: Setting[];
 };
+
+const GROUP_TONES: Record<string, ModuleTone> = {
+  EMBEDDING: "teal",
+  EMBEDDING_STANDBY: "teal",
+  NETWORK: "sky",
+  WEBSEARCH: "sky",
+  MCP: "violet",
+  VAULT: "amber",
+  WEBHOOK: "rose",
+  DEPLOYMENT: "slate",
+};
+function groupTone(id: string): ModuleTone {
+  if (GROUP_TONES[id]) return GROUP_TONES[id];
+  if (id.startsWith("EMBEDDING")) return "teal";
+  if (id.startsWith("WEBSEARCH") || id.startsWith("LLM")) return "sky";
+  return "slate";
+}
 
 function failure(problem: unknown, zh: boolean) {
   const error = problem instanceof RuntimeAPIError ? problem : undefined;
@@ -258,9 +278,9 @@ export function InstanceSettings({
         if (f.source === "web") status = t("已保存 · 已锁定", "Saved · Locked");
       }
       return (
-        <div key={f.key} id={f.key} className="min-w-0 text-sm">
-          <strong>{fieldName(f, locale)}</strong>
-          <div className="break-all text-muted-foreground">{status}</div>
+        <div key={f.key} id={f.key} className="grid min-w-0 gap-1 text-sm">
+          <span className="font-medium">{fieldName(f, locale)}</span>
+          <span className="wrap-anywhere text-muted-foreground">{status}</span>
         </div>
       );
     }
@@ -285,7 +305,14 @@ export function InstanceSettings({
                   (f.key === "AEGISS_WEBSEARCH_SEARXNG_BASE_URL" ? "http://searxng:8080" : "https://")
                 : "";
     return (
-      <div key={f.key} className={"min-w-0 space-y-1.5 " + (focus === f.key ? "rounded ring-2 ring-primary p-2" : "")}>
+      <div
+        key={f.key}
+        className={cn(
+          "grid min-w-0 gap-1.5",
+          focus === f.key &&
+            "rounded-lg border border-primary/40 bg-background/75 p-2 dark:border-white/10 dark:bg-background/40",
+        )}
+      >
         <div className="flex items-center justify-between gap-2 text-sm">
           <label htmlFor={f.key} title={f.key} className="font-medium">
             {fieldName(f, locale)}
@@ -333,7 +360,7 @@ export function InstanceSettings({
             role="switch"
             aria-checked={value === "1"}
             type="checkbox"
-            className="size-5 accent-current"
+            className="size-4 justify-self-start accent-primary"
             id={f.key}
             disabled={f.locked}
             checked={value === "1"}
@@ -459,12 +486,17 @@ export function InstanceSettings({
         />
       )}
       {snapshot && hideStandby && (
-        <Button variant="outline" onClick={() => setShowStandby(true)}>
+        <Button variant="outline" size="sm" onClick={() => setShowStandby(true)}>
+          <Plus />
           {t("添加备用向量服务", "Add standby embeddings")}
         </Button>
       )}
       <div className="min-w-0 space-y-3">
-        {!snapshot && !error && <p>{zh ? "正在加载…" : "Loading…"}</p>}
+        {!snapshot && !error && (
+          <p role="status" className="text-muted-foreground text-sm">
+            {zh ? "正在加载…" : "Loading…"}
+          </p>
+        )}
         {snapshot &&
           list.map((id, index) => {
             const items = fields.filter((f) => f.group === id);
@@ -484,8 +516,15 @@ export function InstanceSettings({
                       ? t("已配置", "Configured")
                       : t("已配置 · 待核对", "Configured · check required")
                     : t("未配置", "Not configured");
+            const statusVariant = dirty
+              ? "default"
+              : warning
+                ? "destructive"
+                : ["已初始化", "已配置", "Initialized", "Configured"].includes(status)
+                  ? "secondary"
+                  : "outline";
             const body = (
-              <fieldset disabled={!!busy} className="min-w-0 space-y-4 border-t p-5">
+              <fieldset disabled={!!busy} className="mb-4 min-w-0 space-y-4">
                 {id === "MCP" && (
                   <div className="space-y-1 text-sm text-muted-foreground">
                     <p>
@@ -680,26 +719,37 @@ export function InstanceSettings({
               </fieldset>
             );
             const keys = (
-              <details className="p-4">
-                <summary>{zh ? "环境变量" : "Environment keys"}</summary>
-                {items.map((f) => (
-                  <div key={f.key} className="mt-1 break-all text-xs">
-                    {fieldName(f, locale)} · {f.key}
-                  </div>
-                ))}
+              <details className="group">
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground text-xs [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                  {zh ? "环境变量" : "Environment keys"}
+                </summary>
+                <div className="mt-2 grid gap-x-6 gap-y-1 rounded-lg border border-background/70 bg-background/75 p-3 text-xs dark:border-white/10 dark:bg-background/40 sm:grid-cols-2">
+                  {items.map((f) => (
+                    <div key={f.key} className="wrap-anywhere">
+                      <span className="text-muted-foreground">{fieldName(f, locale)} ·</span>{" "}
+                      <span className="font-mono">{f.key}</span>
+                    </div>
+                  ))}
+                </div>
               </details>
             );
             return (
               <details
                 key={id}
                 id={"config-" + id}
-                className="group rounded-xl border bg-card"
+                className={cn(
+                  "group min-w-0 rounded-xl border p-4 text-sm shadow-xs sm:p-5",
+                  moduleToneClass(groupTone(id)),
+                )}
                 open={requested === id || (id === standby && showStandby) || index === 0}
               >
-                <summary className="flex cursor-pointer list-none flex-wrap items-center gap-3 px-5 py-4">
-                  <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+                <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 group-open:mb-4 [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
                   <h3 className="font-semibold">{groupTitle(id, locale)}</h3>
-                  <span className="ml-auto max-w-full break-all rounded-lg bg-muted px-2.5 py-1 text-xs">{status}</span>
+                  <Badge variant={statusVariant} className="ml-auto max-w-full wrap-anywhere font-normal">
+                    {status}
+                  </Badge>
                 </summary>
                 {body}
                 {keys}

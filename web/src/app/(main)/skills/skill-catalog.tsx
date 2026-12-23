@@ -5,6 +5,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Check, FileCode2, Plus, Save, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
+import { EmptyState, ModuleCard, SearchField } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -271,43 +272,46 @@ export function SkillCatalog() {
   }
 
   const skillList = (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="mr-auto min-w-0">
-          <h2 className="font-semibold">
-            {sCopy.tabSkills} ({skills.length})
-          </h2>
-          <p className="mt-1 text-muted-foreground text-sm">
-            {sCopy.subtitle}{" "}
-            <a className="underline" href="/settings/?tab=roles" target="_blank" rel="noreferrer">
-              {locale === "zh" ? "模型与角色" : "Models & roles"} ↗
-            </a>
-          </p>
-        </div>
-        <Input
-          type="search"
-          className="w-full sm:w-64"
-          aria-label={zh ? "搜索技能" : "Search skills"}
-          placeholder={zh ? "按名称、描述或状态搜索" : "Name, description or status"}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditWorker(true)}>
-          {zh ? "Worker 技能授权" : "Worker skill access"}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            setError("");
-            setShowNewSkill(true);
-          }}
-        >
-          <Plus className="mr-1 size-3.5" />
-          {sCopy.newSkillBtn}
-        </Button>
-      </div>
-
+    <ModuleCard
+      tone="violet"
+      title={
+        <>
+          {sCopy.tabSkills} ({skills.length})
+        </>
+      }
+      description={
+        <>
+          {sCopy.subtitle}{" "}
+          <a className="underline" href="/settings/?tab=roles" target="_blank" rel="noreferrer">
+            {locale === "zh" ? "模型与角色" : "Models & roles"} ↗
+          </a>
+        </>
+      }
+      actions={
+        <>
+          <SearchField
+            className="w-full sm:w-64"
+            aria-label={zh ? "搜索技能" : "Search skills"}
+            placeholder={zh ? "按名称、描述或状态搜索" : "Name, description or status"}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditWorker(true)}>
+            {zh ? "Worker 技能授权" : "Worker skill access"}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setError("");
+              setShowNewSkill(true);
+            }}
+          >
+            <Plus />
+            {sCopy.newSkillBtn}
+          </Button>
+        </>
+      }
+    >
       {editWorker && (
         <AgentSkills
           title="Worker"
@@ -360,7 +364,7 @@ export function SkillCatalog() {
 
       <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,21rem),1fr))] gap-4">
         {visible.length === 0 ? (
-          <p className="py-6 text-muted-foreground text-sm">{copy.emptyState}</p>
+          <EmptyState icon={FileCode2}>{copy.emptyState}</EmptyState>
         ) : (
           visible.map(({ sk, bound }, idx) => {
             const displayName = sk.manifest?.name || sk.name || sk.id;
@@ -371,7 +375,7 @@ export function SkillCatalog() {
               <article
                 aria-label={displayName}
                 key={sk.id || idx}
-                className="relative flex min-w-0 flex-col gap-2.5 rounded-xl border bg-card p-4 text-xs transition-colors focus-within:border-primary hover:border-primary/50 [&_a]:relative"
+                className="relative flex min-w-0 flex-col gap-2.5 rounded-xl border border-background/70 bg-background/75 p-4 text-xs shadow-xs transition-colors hover:bg-background hover:border-primary/50 focus-within:border-primary/60 dark:border-white/10 dark:bg-background/40 dark:hover:bg-background/60 [&_a]:relative"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <button
@@ -649,7 +653,7 @@ export function SkillCatalog() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </ModuleCard>
   );
   return (
     <div className="space-y-4">

@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 
+import { ModuleCard, ModuleRow } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
@@ -8,7 +9,7 @@ import { useDraftGuard } from "@/lib/settings-navigation";
 import { AgentMCP } from "./agent-mcp";
 import { AgentSkills } from "./agent-skills";
 import { AgentTools, useRoleTitles } from "./agent-tools";
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 import { selectClass } from "./credential-panel";
 
 type Role = {
@@ -93,7 +94,7 @@ export function RoleModels() {
     const lockLabel = t("固定使用此模型", "Use only this model");
     const thinkingLabel = t("关闭思考模式", "Disable thinking");
     return (
-      <div key={k} className="space-y-2 border-b py-3 last:border-0">
+      <ModuleRow key={k} className="space-y-2">
         <div className="grid grid-cols-[1fr_auto] items-center gap-2 xl:grid-cols-[minmax(8rem,12rem)_minmax(8rem,1fr)_auto_auto_4rem] xl:gap-3">
           <strong className="col-span-2 xl:col-span-1">
             {title}
@@ -194,25 +195,25 @@ export function RoleModels() {
           <p className="text-destructive text-xs">{t("绑定失效，请重新选择", "Model unavailable. Select another.")}</p>
         )}
         {conflicts.some((c) => c.key === k) && (
-          <div role="alert">
+          <div role="alert" className="flex flex-wrap items-center gap-2">
             {t("版本冲突，当前模型", "Conflict. Current model")} · {original[k]?.model || primary}
-            <Button variant="outline" onClick={() => modify({ ...r, version: original[k].version })}>
+            <Button size="sm" variant="outline" onClick={() => modify({ ...r, version: original[k].version })}>
               {t("核对后保留我的修改", "Keep my edit after review")}
             </Button>
           </div>
         )}
-      </div>
+      </ModuleRow>
     );
   }
   return (
-    <section className={card}>
-      <h2 className="font-semibold">{t("全局角色模型", "Global role models")}</h2>
-      <p>
-        {t(
-          "内置角色的模型、工具和技能授权由所有领域共用。MCP 服务还受可用范围限制。未锁定的对话角色可在新建会话时另选模型。领域自建 Agent 在「领域管理」中配置。",
-          "Built-in roles share models, tools and skills. MCP access also depends on the service’s domain scope. Unlocked chats can select a different model. Manage custom agents in Domain management.",
-        )}
-      </p>
+    <ModuleCard
+      tone="violet"
+      title={t("全局角色模型", "Global role models")}
+      description={t(
+        "内置角色的模型、工具和技能授权由所有领域共用。MCP 服务还受可用范围限制。未锁定的对话角色可在新建会话时另选模型。领域自建 Agent 在「领域管理」中配置。",
+        "Built-in roles share models, tools and skills. MCP access also depends on the service’s domain scope. Unlocked chats can select a different model. Manage custom agents in Domain management.",
+      )}
+    >
       <p className="text-muted-foreground">
         {t("全局默认", "Global default")} · {primary || t("无可用模型", "No model available")}　
         {t(
@@ -221,11 +222,11 @@ export function RoleModels() {
         )}
       </p>
       {!models.length && (
-        <a href="/settings/?tab=llm" className="underline">
+        <a href="/settings/?tab=llm" className="block w-fit underline">
           {t("添加模型", "Add a model")}
         </a>
       )}
-      <fieldset className="min-w-0" disabled={busy}>
+      <fieldset className="min-w-0 space-y-2" disabled={busy}>
         {Object.keys(titles).map(row)}
       </fieldset>
       {mcpRole && <AgentMCP path={path + "/" + mcpRole + "/mcp"} title={titles[mcpRole]} onClose={() => showMCP("")} />}
@@ -238,17 +239,17 @@ export function RoleModels() {
       )}
       {toolRole && <AgentTools role={toolRole} onClose={() => showTools("")} />}
       {error && (
-        <div role="alert">
+        <div role="alert" className="flex flex-wrap items-center gap-2">
           {error} {conflicts.map((c) => titles[c.key]).join(" · ")}
           {status}
-          <Button variant="outline" onClick={refresh}>
+          <Button size="sm" variant="outline" onClick={refresh}>
             {t("重新读取", "Reload")}
           </Button>
         </div>
       )}
       {saved && <p role="status">{t("已保存。下次角色选模时生效。", "Saved for the next model selection.")}</p>}
       {!!changes.length && (
-        <div className="sticky bottom-2 flex flex-wrap items-center gap-2 rounded-lg border bg-card p-2">
+        <div className="sticky bottom-2 z-10 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2 shadow-md">
           {changes.length} {t("项修改", "changes")}
           <Button
             disabled={busy || !!conflicts.length || changes.some((r) => r.model && !models.includes(r.model))}
@@ -261,6 +262,6 @@ export function RoleModels() {
           </Button>
         </div>
       )}
-    </section>
+    </ModuleCard>
   );
 }

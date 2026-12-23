@@ -1,12 +1,14 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ComponentProps, type HTMLAttributes, type ReactNode, useEffect, useState } from "react";
 
 import Link from "next/link";
 
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, type LucideIcon, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DETAIL_LIST_PAGE_SIZE, paginateItems } from "@/lib/list-page";
 import { useLocale } from "@/lib/locale";
 import { cn } from "@/lib/utils";
@@ -26,6 +28,176 @@ const TONE: Record<ModuleTone, string> = {
 
 export function moduleToneClass(tone: ModuleTone = "slate") {
   return TONE[tone];
+}
+
+// Inset surface for rows and nested groups inside a module card.
+export const moduleInsetClass =
+  "rounded-lg border border-background/70 bg-background/75 dark:border-white/10 dark:bg-background/40";
+
+export function ModuleRow({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn(moduleInsetClass, "min-w-0 p-3", className)} {...props} />;
+}
+
+export function EmptyState({
+  icon: Icon,
+  children,
+  className,
+}: {
+  icon?: LucideIcon;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground", className)}>
+      {Icon && <Icon className="size-8" aria-hidden="true" />}
+      {children}
+    </div>
+  );
+}
+
+export function PageHeader({
+  icon: Icon,
+  title,
+  meta,
+  description,
+  actions,
+  className,
+}: {
+  icon?: LucideIcon;
+  title: ReactNode;
+  meta?: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <header className={cn("flex flex-wrap items-center justify-between gap-3", className)}>
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="flex min-w-0 items-center gap-2 font-semibold text-xl">
+            {Icon && <Icon className="size-5 shrink-0" aria-hidden="true" />}
+            <span className="wrap-anywhere min-w-0">{title}</span>
+          </h1>
+          {/* Kept outside the h1 so the heading name stays exactly the title. */}
+          {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
+        </div>
+        {description && <p className="text-muted-foreground text-sm">{description}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+    </header>
+  );
+}
+
+export function SearchField({ className, ...props }: ComponentProps<typeof Input>) {
+  return (
+    <div className={cn("relative w-full sm:max-w-xs", className)}>
+      <Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+      <Input className="pl-8" type="search" {...props} />
+    </div>
+  );
+}
+
+export type NavItem = { id: string; label: ReactNode; icon?: LucideIcon };
+
+const TAB_ROW = "flex items-center justify-between gap-3 border-b";
+const TAB_SCROLL = "min-w-0 overflow-x-auto pb-1";
+// Secondary tabs sit under a section row: smaller, muted, primary underline.
+const SUB_TAB =
+  "h-8 gap-1.5 px-2.5 text-xs text-muted-foreground data-active:text-primary data-active:after:bg-primary [&_svg:not([class*='size-'])]:size-3.5";
+
+/** Line tabs for content that switches in place. Role=tab. */
+export function TabRow({
+  label,
+  items,
+  value,
+  onChange,
+  variant = "default",
+  trailing,
+  className,
+  children,
+}: {
+  label: string;
+  items: NavItem[];
+  value: string;
+  onChange: (id: string) => void;
+  variant?: "default" | "sub";
+  trailing?: ReactNode;
+  className?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <Tabs activationMode="manual" value={value} onValueChange={onChange} className={cn("min-w-0 gap-4", className)}>
+      <div className={cn("flex items-center justify-between gap-3", variant === "default" && "border-b")}>
+        <div className={TAB_SCROLL}>
+          <TabsList variant="line" aria-label={label}>
+            {items.map(({ id, label: text, icon: Icon }) => (
+              <TabsTrigger key={id} value={id} className={cn("px-3", variant === "sub" && SUB_TAB)}>
+                {Icon && <Icon aria-hidden="true" />}
+                {text}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        {trailing}
+      </div>
+      {children}
+    </Tabs>
+  );
+}
+
+const LINE_TAB =
+  "relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-transparent px-3 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+const LINE_TAB_ACTIVE = "text-foreground after:absolute after:inset-x-0 after:h-0.5 after:content-['']";
+// Secondary tabs sit under a section row: smaller, muted, primary underline.
+const LINE_SUB_TAB =
+  "h-8 gap-1.5 px-2.5 text-xs after:bottom-[-1px] after:bg-primary [&_svg:not([class*='size-'])]:size-3.5";
+const LINE_TAB_UNDERLINE = "after:bottom-[-5px] after:bg-foreground";
+
+/** Line tabs for URL-driven pages. Buttons inside nav, so links and history keep working. */
+export function LineNav({
+  label,
+  items,
+  value,
+  onChange,
+  variant = "default",
+  trailing,
+  className,
+}: {
+  label: string;
+  items: NavItem[];
+  value: string;
+  onChange: (id: string) => void;
+  variant?: "default" | "sub";
+  trailing?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn(variant === "default" && TAB_ROW, className)}>
+      <nav aria-label={label} className={TAB_SCROLL}>
+        <div className="inline-flex items-center gap-1 p-[3px]">
+          {items.map(({ id, label: text, icon: Icon }) => (
+            <button
+              type="button"
+              key={id}
+              aria-current={id === value ? "page" : undefined}
+              className={cn(
+                LINE_TAB,
+                id === value && LINE_TAB_ACTIVE,
+                variant === "default" ? id === value && LINE_TAB_UNDERLINE : LINE_SUB_TAB,
+              )}
+              onClick={() => {
+                if (id !== value) onChange(id);
+              }}
+            >
+              {Icon && <Icon aria-hidden="true" />}
+              {text}
+            </button>
+          ))}
+        </div>
+      </nav>
+      {trailing}
+    </div>
+  );
 }
 
 export function BackButton({

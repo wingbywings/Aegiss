@@ -3,18 +3,30 @@ import { useEffect, useState } from "react";
 
 import { useSearchParams } from "next/navigation";
 
+import { Inbox, ListFilter, Plus, ScanSearch, ShieldAlert } from "lucide-react";
+
 import { ApprovalHistory } from "@/components/console/approval-records";
 import { useConsoleContext } from "@/components/console/console-shell";
+import {
+  EmptyState,
+  ModuleCard,
+  moduleInsetClass,
+  PageHeader,
+  SearchField,
+  TabRow,
+} from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TabsContent } from "@/components/ui/tabs";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { type ApprovalRule, deleteApprovalRule, listApprovalRules, saveApprovalRule } from "@/lib/runtime-api";
 import { canLeaveSettings, useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
+import { selectClass } from "../settings/credential-panel";
 import { ReviewSettings } from "./review-settings";
 
 export function ApprovalsPanel() {
@@ -26,44 +38,52 @@ export function ApprovalsPanel() {
   const { pendingApprovals } = useConsoleContext();
   return (
     <div className="space-y-4">
-      <header>
-        <h1 className="font-semibold text-xl">{copy.title}</h1>
-        <p className="text-muted-foreground text-sm">{copy.subtitle}</p>
-      </header>
-      <Tabs
-        activationMode="manual"
+      <PageHeader icon={ShieldAlert} title={copy.title} description={copy.subtitle} />
+      <TabRow
+        label={copy.title}
         value={tab}
-        onValueChange={(v) => {
+        onChange={(v) => {
           if (!canLeaveSettings()) return;
           const url = new URL(location.href);
           url.searchParams.set("tab", v);
           url.searchParams.delete("field");
           history.pushState(null, "", url);
         }}
+        items={[
+          {
+            id: "requests",
+            label: (
+              <>
+                {copy.tabRequests} ({pendingApprovals})
+              </>
+            ),
+            icon: Inbox,
+          },
+          { id: "rules", label: copy.tabRules, icon: ListFilter },
+          {
+            id: "review",
+            label: locale === "zh" ? "全局审查设置" : "Global review settings",
+            icon: ScanSearch,
+          },
+        ]}
       >
-        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
-          <TabsTrigger value="requests">
-            {copy.tabRequests} ({pendingApprovals})
-          </TabsTrigger>
-          <TabsTrigger value="rules">{copy.tabRules}</TabsTrigger>
-          <TabsTrigger value="review">{locale === "zh" ? "全局审查设置" : "Global review settings"}</TabsTrigger>
-        </TabsList>
-        <TabsContent className="mt-4" value="requests">
-          <ApprovalHistory />
+        <TabsContent className="min-w-0" value="requests">
+          <ModuleCard tone="amber" title={copy.tabRequests}>
+            <ApprovalHistory />
+          </ModuleCard>
         </TabsContent>
-        <TabsContent className="mt-4" value="rules">
+        <TabsContent className="min-w-0" value="rules">
           <RuleList />
         </TabsContent>
-        <TabsContent className="mt-4" value="review">
+        <TabsContent className="min-w-0" value="review">
           <ReviewSettings />
         </TabsContent>
-      </Tabs>
+      </TabRow>
     </div>
   );
 }
 
 const ruleVariant = (action: string) => (action === "deny" ? "destructive" : "secondary");
-const field = "block w-full rounded-md border bg-background px-2 h-9 text-sm";
 function RuleList() {
   const { locale } = useLocale();
   const zh = locale === "zh";
@@ -135,28 +155,31 @@ function RuleList() {
     [r.name, r.tool_pattern, r.arg_pattern, r.action].join(" ").toLowerCase().includes(filter.toLowerCase()),
   );
   return (
-    <div className="space-y-3 text-sm">
-      <div className="flex flex-wrap items-center gap-3">
-        <Input
-          type="search"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="max-w-sm"
-          placeholder={t("筛选名称、工具或参数", "Filter rules, tools or arguments")}
-        />
-        <span>
-          {matches.length} / {rules.length}
-        </span>
-        <Button className="ml-auto" disabled={busy} onClick={() => start()}>
-          {t("新增规则", "Add rule")}
-        </Button>
-      </div>
-      <p className="text-muted-foreground text-xs">
-        {t(
-          "规则对所有领域生效。优先级高的先匹配，同级按 ID 升序。首条命中即生效。",
-          "Rules apply across all domains and run from highest priority to lowest, then by ascending ID. First match wins.",
-        )}
-      </p>
+    <ModuleCard
+      tone="amber"
+      title={copy.tabRules}
+      description={t(
+        "规则对所有领域生效。优先级高的先匹配，同级按 ID 升序。首条命中即生效。",
+        "Rules apply across all domains and run from highest priority to lowest, then by ascending ID. First match wins.",
+      )}
+      actions={
+        <>
+          <SearchField
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label={t("筛选规则", "Filter rules")}
+            placeholder={t("筛选名称、工具或参数", "Filter rules, tools or arguments")}
+          />
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {matches.length} / {rules.length}
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => start()}>
+            <Plus />
+            {t("新增规则", "Add rule")}
+          </Button>
+        </>
+      }
+    >
       {!draft && error && (
         <p className="text-destructive" role="alert">
           {error}
@@ -183,7 +206,7 @@ function RuleList() {
                 void mutate(() => saveApprovalRule(draft, draft.id), true);
               }}
             >
-              <label htmlFor="approval-name">
+              <label htmlFor="approval-name" className="grid gap-1.5">
                 {copy.ruleName}
                 <Input
                   id="approval-name"
@@ -192,7 +215,7 @@ function RuleList() {
                   onChange={(e) => edit({ name: e.target.value })}
                 />
               </label>
-              <label htmlFor="approval-priority">
+              <label htmlFor="approval-priority" className="grid gap-1.5">
                 {t("优先级", "Priority")}
                 <Input
                   id="approval-priority"
@@ -204,10 +227,10 @@ function RuleList() {
                   onChange={(e) => edit({ priority: Number(e.target.value) })}
                 />
               </label>
-              <label>
+              <label className="grid gap-1.5">
                 {t("工具匹配方式", "Tool matching")}
                 <select
-                  className={field}
+                  className={selectClass}
                   value={draft.tool_match}
                   onChange={(e) => edit({ tool_match: e.target.value as ApprovalRule["tool_match"] })}
                 >
@@ -216,7 +239,7 @@ function RuleList() {
                   <option value="regex">{t("正则表达式", "Regex")}</option>
                 </select>
               </label>
-              <label htmlFor="approval-tool_pattern" className="lg:col-span-2">
+              <label htmlFor="approval-tool_pattern" className="grid gap-1.5 lg:col-span-2">
                 {copy.toolPattern}
                 <Input
                   id="approval-tool_pattern"
@@ -225,10 +248,10 @@ function RuleList() {
                   onChange={(e) => edit({ tool_pattern: e.target.value })}
                 />
               </label>
-              <label>
+              <label className="grid gap-1.5">
                 {t("参数匹配方式", "Argument matching")}
                 <select
-                  className={field}
+                  className={selectClass}
                   value={draft.match_type}
                   onChange={(e) => edit({ match_type: e.target.value as ApprovalRule["match_type"] })}
                 >
@@ -237,7 +260,7 @@ function RuleList() {
                   <option value="string">{t("包含字符串", "Contains")}</option>
                 </select>
               </label>
-              <label htmlFor="approval-arg_pattern" className="lg:col-span-2">
+              <label htmlFor="approval-arg_pattern" className="grid gap-1.5 lg:col-span-2">
                 {t("参数模式，留空匹配全部", "Argument pattern, blank matches all")}
                 <Input
                   id="approval-arg_pattern"
@@ -245,10 +268,10 @@ function RuleList() {
                   onChange={(e) => edit({ arg_pattern: e.target.value })}
                 />
               </label>
-              <label>
+              <label className="grid gap-1.5">
                 {copy.action}
                 <select
-                  className={field}
+                  className={selectClass}
                   value={draft.action}
                   onChange={(e) => edit({ action: e.target.value as ApprovalRule["action"] })}
                 >
@@ -257,7 +280,7 @@ function RuleList() {
                   ))}
                 </select>
               </label>
-              <label htmlFor="approval-message" className="lg:col-span-2">
+              <label htmlFor="approval-message" className="grid gap-1.5 lg:col-span-2">
                 {t("自定义提示", "Decision message")}
                 <Input
                   id="approval-message"
@@ -267,7 +290,7 @@ function RuleList() {
               </label>
               {draft.action === "ask" && (
                 <>
-                  <label className="flex items-center gap-2">
+                  <label className="flex min-h-9 items-center gap-2">
                     <input
                       type="checkbox"
                       checked={draft.timeout_enabled}
@@ -277,7 +300,7 @@ function RuleList() {
                   </label>
                   {draft.timeout_enabled && (
                     <>
-                      <label htmlFor="approval-timeout_seconds">
+                      <label htmlFor="approval-timeout_seconds" className="grid gap-1.5">
                         {t("等待秒数", "Wait seconds")}
                         <Input
                           id="approval-timeout_seconds"
@@ -289,10 +312,10 @@ function RuleList() {
                           onChange={(e) => edit({ timeout_seconds: Number(e.target.value) })}
                         />
                       </label>
-                      <label>
+                      <label className="grid gap-1.5">
                         {t("超时处理", "On timeout")}
                         <select
-                          className={field}
+                          className={selectClass}
                           value={draft.timeout_action}
                           onChange={(e) => edit({ timeout_action: e.target.value as "allow" | "deny" })}
                         >
@@ -310,7 +333,7 @@ function RuleList() {
                 </p>
               )}
               <DialogFooter className="col-span-full items-center">
-                <label className="mr-auto flex items-center gap-2">
+                <label className="mr-auto flex min-h-8 items-center gap-2">
                   <input
                     type="checkbox"
                     checked={draft.enabled}
@@ -321,6 +344,7 @@ function RuleList() {
                 <Button
                   type="button"
                   variant="outline"
+                  size="sm"
                   disabled={busy}
                   onClick={() => {
                     setError("");
@@ -329,7 +353,7 @@ function RuleList() {
                 >
                   {t("取消", "Cancel")}
                 </Button>
-                <Button type="submit" disabled={busy || !draft.name.trim()}>
+                <Button type="submit" size="sm" disabled={busy || !draft.name.trim()}>
                   {consoleCopy[locale].save}
                 </Button>
               </DialogFooter>
@@ -337,47 +361,53 @@ function RuleList() {
           )}
         </DialogContent>
       </Dialog>
-      <div className="divide-y rounded-xl border bg-card">
-        {matches.map((r) => (
-          <div className="flex flex-wrap items-center gap-3 p-3" key={r.id}>
-            <div className="min-w-48 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">{r.priority}</Badge>
-                <strong className="break-all">{r.name}</strong>
-                <Badge variant={r.enabled ? ruleVariant(r.action) : "outline"}>{r.action}</Badge>
+      {!matches.length ? (
+        <EmptyState icon={ListFilter}>
+          {rules.length ? t("没有匹配的规则。", "No matching rules.") : t("暂无拦截规则。", "No rules yet.")}
+        </EmptyState>
+      ) : (
+        <div className="space-y-2">
+          {matches.map((r) => (
+            <div className={cn("flex flex-wrap items-center gap-3 p-3 shadow-xs", moduleInsetClass)} key={r.id}>
+              <div className="min-w-48 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline">{r.priority}</Badge>
+                  <strong className="break-all">{r.name}</strong>
+                  <Badge variant={r.enabled ? ruleVariant(r.action) : "outline"}>{r.action}</Badge>
+                </div>
+                <p className="wrap-anywhere text-muted-foreground text-xs">
+                  {r.tool_pattern} {r.arg_pattern && <code> · {r.arg_pattern}</code>}
+                </p>
               </div>
-              <p className="break-all text-muted-foreground text-xs">
-                {r.tool_pattern} {r.arg_pattern && <code> · {r.arg_pattern}</code>}
-              </p>
+              <div className="flex items-center gap-1">
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => start(r)}>
+                  {t("编辑", "Edit")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || draft?.id === r.id}
+                  onClick={() => void mutate(() => saveApprovalRule({ ...r, enabled: !r.enabled }, r.id))}
+                >
+                  {r.enabled ? t("停用", "Disable") : t("启用", "Enable")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-destructive"
+                  disabled={busy || draft?.id === r.id}
+                  onClick={() => {
+                    if (confirm(`${t("确认删除规则 ", "Delete rule ") + r.name}?`))
+                      void mutate(() => deleteApprovalRule(r.id));
+                  }}
+                >
+                  {t("删除", "Delete")}
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-1">
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => start(r)}>
-                {t("编辑", "Edit")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || draft?.id === r.id}
-                onClick={() => void mutate(() => saveApprovalRule({ ...r, enabled: !r.enabled }, r.id))}
-              >
-                {r.enabled ? t("停用", "Disable") : t("启用", "Enable")}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-destructive"
-                disabled={busy || draft?.id === r.id}
-                onClick={() => {
-                  if (confirm(`${t("确认删除规则 ", "Delete rule ") + r.name}?`))
-                    void mutate(() => deleteApprovalRule(r.id));
-                }}
-              >
-                {t("删除", "Delete")}
-              </Button>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
+          ))}
+        </div>
+      )}
+    </ModuleCard>
   );
 }

@@ -4,16 +4,13 @@ import { useState } from "react";
 import { redirect, useSearchParams } from "next/navigation";
 
 import { useConsoleContext } from "@/components/console/console-shell";
-import { BackButton } from "@/components/console/detail-layout";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { BackButton, LineNav, ModuleCard, PageHeader, SearchField, TabRow } from "@/components/console/detail-layout";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { allowPageUnload, canLeaveSettings } from "@/lib/settings-navigation";
 import { outboundMCP, resolveSettings, settingsSections } from "@/lib/settings-sections";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 import { selectClass } from "./credential-panel";
 import { DomainList, DomainManager } from "./domain-manager";
 import { Logs, Overview, Records, Sandbox, Updates } from "./maintenance";
@@ -23,6 +20,7 @@ import { RecordingControl } from "./recording-control";
 import { ModelPolicy } from "./retry";
 import { RoleModels } from "./role-models";
 import { fieldName, settingsGroups as groups, groupTitle, mcpServicesPath, type Setting } from "./settings-copy";
+import { navIcon, settingsPageIcon, settingsSectionIcon } from "./settings-icons";
 import { InstanceSettings } from "./settings-panel";
 import { WebhookSettings } from "./webhook-settings";
 
@@ -73,23 +71,25 @@ function SearchResults({ query, go }: { query: string; go: (id: string, focus?: 
     if (id) targets.set(id + "#" + f.key, groupTitle(f.group, locale) + " · " + fieldName(f, locale) + " · " + f.key);
   }
   return (
-    <div className={card}>
+    <ModuleCard tone="slate" title={t("搜索结果", "Search results")}>
       {status}
-      {data && !targets.size && <p>{t("未找到匹配设置。", "No matches.")}</p>}
-      {[...targets].map(([key, label]) => {
-        const [id, focus] = key.split("#");
-        return (
-          <button
-            type="button"
-            key={key}
-            className="block w-full text-left py-1.5 hover:underline"
-            onClick={() => go(id, focus)}
-          >
-            {label} →
-          </button>
-        );
-      })}
-    </div>
+      {data && !targets.size && <p className="text-muted-foreground">{t("未找到匹配设置。", "No matches.")}</p>}
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {[...targets].map(([key, label]) => {
+          const [id, focus] = key.split("#");
+          return (
+            <button
+              type="button"
+              key={key}
+              className="block min-w-0 rounded-lg border border-background/70 bg-background/75 px-3 py-2 text-left transition-colors hover:bg-muted dark:border-white/10 dark:bg-background/40"
+              onClick={() => go(id, focus)}
+            >
+              <span className="wrap-anywhere">{label} →</span>
+            </button>
+          );
+        })}
+      </div>
+    </ModuleCard>
   );
 }
 
@@ -100,6 +100,7 @@ export default function SettingsPage() {
   const focus = params.get("field") || "";
   const { projectId, projects } = useConsoleContext();
   const { locale } = useLocale();
+  const Icon = navIcon(navKey);
   const title = consoleCopy[locale][navKey];
   const t = useText();
   const [query, setQuery] = useState("");
@@ -138,18 +139,20 @@ export default function SettingsPage() {
   }
   const header = (
     <>
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold">{title}</h1>
-        {!domains && <span className="text-xs text-muted-foreground">{t("全实例", "Instance")}</span>}
-        <Input
-          type="search"
-          className="h-9 sm:w-72 sm:ml-auto"
-          placeholder={t("搜索设置、环境变量…", "Search settings or variables…")}
-          aria-label={t("搜索设置", "Search settings")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
+      <PageHeader
+        icon={Icon}
+        title={title}
+        meta={!domains ? t("全实例", "Instance") : undefined}
+        actions={
+          <SearchField
+            className="sm:ml-auto sm:w-72"
+            placeholder={t("搜索设置、环境变量…", "Search settings or variables…")}
+            aria-label={t("搜索设置", "Search settings")}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        }
+      />
       {tab !== "records" && <RecordingControl compact />}
       {query.trim() && <SearchResults query={query} go={go} />}
     </>
@@ -163,97 +166,66 @@ export default function SettingsPage() {
       </div>
     );
   }
+  const pageItems = section.pages.map(([id, z, e]) => ({ id, label: t(z, e), icon: settingsPageIcon(id) }));
+  const sectionItems = sections.map((s) => ({
+    id: s.id,
+    label: s.name ? t(s.name[0], s.name[1]) : title,
+    icon: settingsSectionIcon(s.id),
+  }));
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       {header}
       {domain && (
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <BackButton href="/settings/?tab=domains">{t("返回领域列表", "Back to domains")}</BackButton>
-          <h2 className="min-w-0 font-semibold text-lg [overflow-wrap:anywhere]">{domain.name}</h2>
-          <span className="text-muted-foreground text-xs">#{domain.id}</span>
+          <span className="hidden h-4 w-px shrink-0 bg-border sm:block" aria-hidden="true" />
+          <span className="font-mono text-muted-foreground text-xs">#{domain.id}</span>
+          <h2 className="wrap-anywhere min-w-0 font-semibold text-lg" title={domain.name}>
+            {domain.name}
+          </h2>
         </div>
       )}
-      {section.navKey === "navModels" ? (
-        <Tabs
-          activationMode="manual"
-          value={tab}
-          onValueChange={(id) => {
-            if (id !== tab) go(id);
-          }}
-        >
-          <TabsList
-            aria-label={title}
-            className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto [&>button]:min-h-8"
-          >
-            {section.pages.map(([id, z, e]) => (
-              <TabsTrigger key={id} value={id}>
-                {t(z, e)}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+      {section.navKey ? (
+        <LineNav label={title} items={pageItems} value={tab} onChange={go} />
       ) : (
-        <div className="md:hidden">
-          <select
-            aria-label={t("配置分类", "Settings section")}
-            className={selectClass}
-            value={external ? outboundMCP.pages[0][0] : tab}
-            onChange={(e) => go(e.target.value)}
-          >
-            {sections.map((s) =>
-              s.id === outboundMCP.id ? (
-                <option key={s.id} value={outboundMCP.pages[0][0]}>
-                  {t(outboundMCP.name[0], outboundMCP.name[1])}
-                </option>
-              ) : (
-                <optgroup key={s.id} label={s.name ? t(s.name[0], s.name[1]) : title}>
-                  {s.pages.map(([id, z, e]) => (
-                    <option key={id} value={id}>
-                      {t(z, e)}
-                    </option>
-                  ))}
-                </optgroup>
-              ),
-            )}
-          </select>
-        </div>
-      )}
-      <div className="hidden md:block space-y-3">
-        {sections.length > 1 && (
-          <Tabs
-            activationMode="manual"
+        <div className="space-y-1">
+          <TabRow
+            label={title}
+            items={sectionItems}
             value={section.id}
-            onValueChange={(id) => {
+            onChange={(id) => {
               const next = sections.find((s) => s.id === id);
               if (next) go(next.pages[0][0]);
             }}
-          >
-            <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto [&>button]:min-h-8">
-              {sections.map((s) => (
-                <TabsTrigger key={s.id} value={s.id} className="px-4">
-                  {s.name ? t(s.name[0], s.name[1]) : title}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        )}
-        {!external && section.navKey !== "navModels" && (
-          <nav className="flex flex-wrap gap-1">
-            {section.pages.map(([id, z, e]) => (
-              <Button
-                size="sm"
-                variant={id === tab ? "secondary" : "ghost"}
-                aria-current={id === tab ? "page" : undefined}
-                key={id}
-                onClick={() => {
-                  if (id !== tab) go(id);
-                }}
-              >
-                {t(z, e)}
-              </Button>
-            ))}
-          </nav>
-        )}
+          />
+          {!external && (
+            <LineNav variant="sub" label={t("配置页面", "Pages")} items={pageItems} value={tab} onChange={go} />
+          )}
+        </div>
+      )}
+      <div className="md:hidden">
+        <select
+          aria-label={t("配置分类", "Settings section")}
+          className={selectClass}
+          value={external ? outboundMCP.pages[0][0] : tab}
+          onChange={(e) => go(e.target.value)}
+        >
+          {sections.map((s) =>
+            s.id === outboundMCP.id ? (
+              <option key={s.id} value={outboundMCP.pages[0][0]}>
+                {t(outboundMCP.name[0], outboundMCP.name[1])}
+              </option>
+            ) : (
+              <optgroup key={s.id} label={s.name ? t(s.name[0], s.name[1]) : title}>
+                {s.pages.map(([id, z, e]) => (
+                  <option key={id} value={id}>
+                    {t(z, e)}
+                  </option>
+                ))}
+              </optgroup>
+            ),
+          )}
+        </select>
       </div>
       {external ? (
         <OutboundMCP tab={tab} focus={focus} onChange={go} />

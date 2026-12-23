@@ -4,12 +4,15 @@ import { useState } from "react";
 
 import { CalendarClock } from "lucide-react";
 
+import { ModuleBlock, ModuleCard, moduleInsetClass } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
+import { selectClass } from "./credential-panel";
 
 type Settings = {
   ai_enabled: boolean;
@@ -51,24 +54,24 @@ function AuditSchedule({ cfg, update }: { cfg: Settings; update: (change: Partia
     <fieldset className="min-w-0 space-y-3">
       <legend className="mb-2 font-medium">{t("定时巡检", "Scheduled checks")}</legend>
       <div className="flex flex-wrap gap-x-6 gap-y-2">
-        <label className="flex cursor-pointer items-center gap-2">
+        <label className="flex min-h-9 cursor-pointer items-center gap-2">
           <input type="checkbox" checked={cfg.daily} onChange={(e) => update({ daily: e.target.checked })} />
           {t("每日增量巡检", "Daily incremental check")}
         </label>
-        <label className="flex cursor-pointer items-center gap-2">
+        <label className="flex min-h-9 cursor-pointer items-center gap-2">
           <input type="checkbox" checked={cfg.weekly} onChange={(e) => update({ weekly: e.target.checked })} />
           {t("每周全量巡检", "Weekly full check")}
         </label>
       </div>
       {(cfg.daily || cfg.weekly) && (
-        <div className="space-y-3 rounded-lg border bg-muted/30 p-3">
+        <div className={cn(moduleInsetClass, "space-y-3 p-3")}>
           <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
             <label className="grid gap-1.5 text-xs">
               {shared
                 ? t("共用巡检时间（UTC+8）", "Shared check time (UTC+8)")
                 : t("巡检时间（UTC+8）", "Check time (UTC+8)")}
               <select
-                className="h-9 min-w-36 rounded-lg border bg-background px-2 text-sm tabular-nums"
+                className={cn(selectClass, "min-w-36 tabular-nums")}
                 value={cfg.hour}
                 onChange={(e) => update({ hour: Number(e.target.value) })}
               >
@@ -163,14 +166,14 @@ export function MemoryAuditSettings({
     }
   }
   return (
-    <section className={card}>
-      <h2 className="font-semibold">{t("记忆质量巡检", "Memory quality checks")}</h2>
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        {t(
-          "每次巡检先在本地检查重复、结构化冲突、实体重名和写法差异，不消耗 Token。两种检查共用下方触发方式和待处理列表。关闭某个触发方式会取消对应的未完成巡检。",
-          "Every check starts with free local checks for duplicates, conflicts, shared names and inconsistent wording. Both methods share triggers and a review list. Disabling a trigger cancels its unfinished checks.",
-        )}
-      </p>
+    <ModuleCard
+      tone="teal"
+      title={t("记忆质量巡检", "Memory quality checks")}
+      description={t(
+        "每次巡检先在本地检查重复、结构化冲突、实体重名和写法差异，不消耗 Token。两种检查共用下方触发方式和待处理列表。关闭某个触发方式会取消对应的未完成巡检。",
+        "Every check starts with free local checks for duplicates, conflicts, shared names and inconsistent wording. Both methods share triggers and a review list. Disabling a trigger cancels its unfinished checks.",
+      )}
+    >
       {status}
       {cfg && (
         <form
@@ -181,9 +184,8 @@ export function MemoryAuditSettings({
           }}
         >
           <fieldset disabled={busy} className="min-w-0 space-y-4">
-            <div className="space-y-2 rounded-lg border p-3">
-              <p className="font-medium">{t("基础检查 · 本地执行", "Basic checks · Local")}</p>
-              <label className="flex cursor-pointer items-center gap-2">
+            <ModuleBlock title={t("基础检查 · 本地执行", "Basic checks · Local")}>
+              <label className="flex min-h-9 cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
                   checked={cfg.ai_enabled}
@@ -197,13 +199,13 @@ export function MemoryAuditSettings({
                   "The memory agent sends redacted statements, entities, relations, conditions and dates to the model to assess duplicates, conflicts, differences in scope and changes over time. It also reviews structural conflicts. Charges may apply. Suggestions leave recall unchanged.",
                 )}
               </p>
-            </div>
+            </ModuleBlock>
             <AuditSchedule cfg={cfg} update={update} />
             <fieldset className="min-w-0">
               <legend className="mb-2 font-medium">{t("其他触发方式", "Other triggers")}</legend>
               <div className="flex flex-wrap gap-x-6 gap-y-2">
                 {switches.map(([key, label]) => (
-                  <label key={key} className="flex cursor-pointer items-center gap-2">
+                  <label key={key} className="flex min-h-9 cursor-pointer items-center gap-2">
                     <input type="checkbox" checked={cfg[key]} onChange={(e) => update({ [key]: e.target.checked })} />
                     {label}
                   </label>
@@ -211,13 +213,14 @@ export function MemoryAuditSettings({
               </div>
             </fieldset>
             {cfg.ai_enabled && (
-              <fieldset className="min-w-0 space-y-2 border-t pt-4">
-                <legend className="pr-2 font-medium">{t("AI 深度检查用量", "AI usage limits")}</legend>
+              <fieldset className="min-w-0 space-y-2">
+                <legend className="mb-2 font-medium text-muted-foreground text-xs tracking-wide">
+                  {t("AI 深度检查用量", "AI usage limits")}
+                </legend>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label>
+                  <label className="grid gap-1.5">
                     {t("每日批次上限", "Daily batch limit")}
                     <Input
-                      className="mt-1"
                       type="number"
                       required
                       min={1}
@@ -226,10 +229,9 @@ export function MemoryAuditSettings({
                       onChange={(e) => update({ daily_limit: Number(e.target.value) })}
                     />
                   </label>
-                  <label>
+                  <label className="grid gap-1.5">
                     {t("每日估算 Token 预算（0 不限）", "Estimated daily tokens (0 for unlimited)")}
                     <Input
-                      className="mt-1"
                       type="number"
                       required
                       min={0}
@@ -256,6 +258,6 @@ export function MemoryAuditSettings({
           </div>
         </form>
       )}
-    </section>
+    </ModuleCard>
   );
 }

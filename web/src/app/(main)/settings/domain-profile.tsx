@@ -1,12 +1,13 @@
 "use client";
 import { useState } from "react";
 
+import { ModuleCard } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 
 type Profile = {
   description: string;
@@ -47,16 +48,16 @@ export function ProfileEditor({ project }: { project: string }) {
     rules: t("领域规则", "Domain rules"),
   };
   return (
-    <section className={card}>
-      <h2 className="font-semibold">{t("领域信息", "Domain profile")}</h2>
-      <p className="text-xs text-muted-foreground">
-        {t(
-          "供本领域任务和对话参考。长期目标不会自动执行，规则不会授予操作权限。",
-          "Shared with tasks and chats. Goals do not start tasks and rules cannot grant permissions.",
-        )}
-      </p>
+    <ModuleCard
+      tone="sky"
+      title={t("领域信息", "Domain profile")}
+      description={t(
+        "供本领域任务和对话参考。长期目标不会自动执行，规则不会授予操作权限。",
+        "Shared with tasks and chats. Goals do not start tasks and rules cannot grant permissions.",
+      )}
+    >
       {(Object.keys(labels) as (keyof typeof labels)[]).map((k) => (
-        <label key={k} className="block space-y-1">
+        <label key={k} className="grid gap-1.5">
           <span>{labels[k]}</span>
           <Textarea
             rows={2}
@@ -89,6 +90,6 @@ export function ProfileEditor({ project }: { project: string }) {
         )}
         <span role="status">{message}</span>
       </div>
-    </section>
+    </ModuleCard>
   );
 }

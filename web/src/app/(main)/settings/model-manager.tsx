@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, ChevronRight, Plus } from "lucide-react";
 
+import { ModuleCard } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -291,24 +292,27 @@ export function ModelManager({ focus }: { focus: string }) {
   }
   const fallbackModelId = activeFallbackModelId(catalog.items, catalog.usable, health);
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <h3 className="font-semibold text-sm">{t("回退排序", "Fallback order")}</h3>
-          <p className="text-muted-foreground text-xs">
-            {t(
-              "首个可用模型为主模型，失败时依次回退。拖动后自动保存。",
-              "Models are tried from top to bottom, skipping disabled ones. Drag to reorder. Changes save automatically.",
-            )}
-          </p>
-        </div>
+    <ModuleCard
+      tone="sky"
+      title={t("回退排序", "Fallback order")}
+      description={t(
+        "首个可用模型为主模型，失败时依次回退。拖动后自动保存。",
+        "Models are tried from top to bottom, skipping disabled ones. Drag to reorder. Changes save automatically.",
+      )}
+      actions={
         <Button size="sm" disabled={actionsDisabled} onClick={() => edit(blank)}>
+          <Plus />
           {zh ? "新增模型" : "Add model"}
         </Button>
-      </div>
-      {!draft && healthError && <p role="alert">{t("健康状态暂不可用", "Health unavailable")}</p>}
+      }
+    >
+      {!draft && healthError && (
+        <p role="alert" className="text-destructive">
+          {t("健康状态暂不可用", "Health unavailable")}
+        </p>
+      )}
       {!draft && blocked && (
-        <a href="/settings/?tab=roles" className="block underline">
+        <a href="/settings/?tab=roles" className="block w-fit underline">
           {t("重新绑定", "Rebind roles")}
         </a>
       )}
@@ -352,7 +356,7 @@ export function ModelManager({ focus }: { focus: string }) {
                   </p>
                 )}
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  <label>
+                  <label className="grid gap-1.5">
                     {labels.format}
                     <select
                       {...fieldProps("format")}
@@ -384,7 +388,7 @@ export function ModelManager({ focus }: { focus: string }) {
                       ))}
                     </select>
                   </label>
-                  <label>
+                  <label className="grid gap-1.5">
                     {labels.baseUrl}
                     <Input
                       {...fieldProps("base_url")}
@@ -396,7 +400,7 @@ export function ModelManager({ focus }: { focus: string }) {
                       }}
                     />
                   </label>
-                  <label>
+                  <label className="grid gap-1.5">
                     {labels.apiKey}
                     <Input
                       {...fieldProps("api_key")}
@@ -412,7 +416,7 @@ export function ModelManager({ focus }: { focus: string }) {
                       }}
                     />
                   </label>
-                  <label>
+                  <label className="grid gap-1.5">
                     {labels.model}
                     <Input
                       {...fieldProps("model")}
@@ -433,7 +437,7 @@ export function ModelManager({ focus }: { focus: string }) {
                       <option key={m} value={m} />
                     ))}
                   </datalist>
-                  <label>
+                  <label className="grid gap-1.5">
                     {labels.profileName}
                     <Input
                       required
@@ -448,8 +452,9 @@ export function ModelManager({ focus }: { focus: string }) {
                     {zh ? "密钥不可用或连接信息已修改，请重新输入密钥。" : "Enter a key for this connection."}
                   </p>
                 )}
-                <details>
-                  <summary className="cursor-pointer">
+                <details className="group rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40">
+                  <summary className="flex cursor-pointer list-none items-center gap-2 font-medium [&::-webkit-details-marker]:hidden">
+                    <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
                     {zh ? "高级设置 · 推理、输出、限流与计价" : "Advanced · reasoning, output, limits and pricing"}
                   </summary>
                   <p className="mt-2 text-muted-foreground text-xs">
@@ -459,7 +464,7 @@ export function ModelManager({ focus }: { focus: string }) {
                     )}
                   </p>
                   <div className="mt-3 grid gap-3 md:grid-cols-3">
-                    <label>
+                    <label className="grid gap-1.5">
                       {zh ? "代理" : "Proxy"}
                       <Input
                         type={(draft.proxy ?? "").includes("@") ? "password" : "text"}
@@ -496,7 +501,7 @@ export function ModelManager({ focus }: { focus: string }) {
                           (field === "reasoning_effort" && draft.format === "openai-responses"),
                       )
                       .map(([field, title, choices]) => (
-                        <label key={field}>
+                        <label key={field} className="grid gap-1.5">
                           {title}
                           <select
                             className={selectClass}
@@ -521,7 +526,7 @@ export function ModelManager({ focus }: { focus: string }) {
                         ["output_micros", zh ? "输出单价 (USD/1M tokens)" : "Output (USD/1M tokens)"],
                       ] as const
                     ).map(([field, title]) => (
-                      <label key={field}>
+                      <label key={field} className="grid gap-1.5">
                         {title}
                         <Input
                           type="number"
@@ -540,7 +545,7 @@ export function ModelManager({ focus }: { focus: string }) {
                         />
                       </label>
                     ))}
-                    <label className="flex items-center gap-2">
+                    <label className="flex min-h-9 items-center gap-2">
                       <input
                         type="checkbox"
                         checked={draft.streaming ?? true}
@@ -549,7 +554,7 @@ export function ModelManager({ focus }: { focus: string }) {
                       {zh ? "流式输出" : "Streaming"}
                     </label>
                     {!draft.is_default && catalog.items.length > 0 && (
-                      <label className="flex items-center gap-2">
+                      <label className="flex min-h-9 items-center gap-2">
                         <input
                           type="checkbox"
                           checked={draft.pool_exclude}
@@ -812,6 +817,6 @@ export function ModelManager({ focus }: { focus: string }) {
           {t("测试连接可能产生费用。", "Connection tests may incur charges.")}
         </p>
       )}
-    </div>
+    </ModuleCard>
   );
 }

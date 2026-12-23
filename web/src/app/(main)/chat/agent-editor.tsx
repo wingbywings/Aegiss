@@ -122,12 +122,12 @@ export function AgentEditor({
             />
           </div>
           {(profiles.length > 0 || agent?.llm_profile_id) && (
-            <label className="grid gap-1">
+            <label className="grid gap-1.5">
               {c.defaultModel}
               <select
                 name="profile"
                 defaultValue={agent?.llm_profile_id ?? ""}
-                className="h-9 w-full rounded-md border border-input bg-background px-2"
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
                 <option value="">{c.modelDefaultOption}</option>
                 {agent?.llm_profile_id && !profiles.some((p) => p.id === agent.llm_profile_id) && (

@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
 
-import { Plus, X } from "lucide-react";
+import { ChevronRight, Plus, X } from "lucide-react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
+import { moduleInsetClass } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -26,8 +27,10 @@ import {
   saveMCPServer,
 } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 import { useText } from "../settings/common";
+import { selectClass } from "../settings/credential-panel";
 import { connectionValues, parseMCPConfig } from "./config";
 
 type Row = { id: string; key: string; value: string };
@@ -230,12 +233,12 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
         >
           <fieldset className="min-w-0 space-y-4" disabled={busy}>
             {server && (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <p className="font-medium">
                   {server.transport} · {server.url || t("本地命令", "Local command")}
                 </p>
                 <select
-                  className="h-9 w-full rounded-md border bg-background px-2"
+                  className={selectClass}
                   aria-label={t("连接修改方式", "Edit mode")}
                   value={mode}
                   onChange={(e) => reset(e.target.value)}
@@ -257,8 +260,11 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
               </div>
             )}
             {mode === "replace" && (
-              <details className="rounded-lg bg-muted/60 p-3 text-xs">
-                <summary className="cursor-pointer font-medium">{t("从 JSON 快速填入", "Fill from JSON")}</summary>
+              <details className={cn(moduleInsetClass, "group p-3 text-xs")}>
+                <summary className="flex cursor-pointer list-none items-center gap-2 font-medium [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+                  {t("从 JSON 快速填入", "Fill from JSON")}
+                </summary>
                 <p className="my-2">
                   {t(
                     "支持单个服务对象或只含一个服务的 mcpServers 配置。仅在本地解析。",
@@ -279,22 +285,21 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
               </details>
             )}
             <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="mcp-name">{t("服务名称", "Service name")}</label>
+              <label htmlFor="mcp-name" className="grid gap-1.5">
+                {t("服务名称", "Service name")}
                 <Input
                   id="mcp-name"
-                  className="mt-1"
                   required
                   placeholder="docs"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
-              </div>
+              </label>
               {mode === "replace" && (
-                <label>
+                <label className="grid gap-1.5">
                   {t("传输协议", "Transport")}
                   <select
-                    className="mt-1 h-9 w-full rounded-md border bg-background px-2"
+                    className={selectClass}
                     value={transport}
                     onChange={(e) => {
                       const next = e.target.value as MCPServer["transport"];
@@ -311,25 +316,25 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
             </div>
             {mode === "replace" && (
               <>
-                <div>
-                  <label htmlFor="mcp-endpoint">
+                <div className="space-y-1.5">
+                  <label htmlFor="mcp-endpoint" className="grid gap-1.5">
                     {local ? t("可执行文件", "Executable") : t("服务地址", "Server URL")}
+                    <Input
+                      id="mcp-endpoint"
+                      className="font-mono"
+                      type={local ? "text" : "url"}
+                      value={endpoint}
+                      required
+                      placeholder={local ? "npx" : `https://example.com/${transport === "http" ? "mcp" : "sse"}`}
+                      onChange={(e) => {
+                        setPin("");
+                        setEndpoint(e.target.value);
+                        if (!/^https:/i.test(e.target.value)) tls(false);
+                      }}
+                    />
                   </label>
-                  <Input
-                    id="mcp-endpoint"
-                    className="mt-1 font-mono"
-                    type={local ? "text" : "url"}
-                    value={endpoint}
-                    required
-                    placeholder={local ? "npx" : `https://example.com/${transport === "http" ? "mcp" : "sse"}`}
-                    onChange={(e) => {
-                      setPin("");
-                      setEndpoint(e.target.value);
-                      if (!/^https:/i.test(e.target.value)) tls(false);
-                    }}
-                  />
                   {local && (
-                    <p className="mt-1 text-muted-foreground text-xs">
+                    <p className="text-muted-foreground text-xs">
                       {t(
                         "只填命令名或路径。按顺序逐项添加参数，包含空格的参数也只占一行。",
                         "Use a command or path. Add arguments in order, one per field, including spaces.",
@@ -341,7 +346,7 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
                   <Rows args items={args} update={setArgs} label={t("启动参数", "Arguments")} mark={modified} />
                 )}
                 {!local && /^https:/i.test(endpoint) && (
-                  <label className="flex items-center gap-2 text-xs">
+                  <label className="flex min-h-9 items-center gap-2 text-xs">
                     <input
                       type="checkbox"
                       checked={insecure}
@@ -358,11 +363,10 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
             {mode !== "keep" && (
               <>
                 {!local && (
-                  <div>
-                    <label htmlFor="mcp-bearer">{t("Bearer 令牌（可选）", "Bearer token (optional)")}</label>
+                  <label htmlFor="mcp-bearer" className="grid gap-1.5">
+                    {t("Bearer 令牌（可选）", "Bearer token (optional)")}
                     <Input
                       id="mcp-bearer"
-                      className="mt-1"
                       type="password"
                       autoComplete="new-password"
                       disabled={!!pin}
@@ -370,7 +374,7 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
                       onChange={(e) => setBearer(e.target.value)}
                       placeholder={t("只需粘贴令牌，自动添加 Bearer", "Paste the token without the Bearer prefix")}
                     />
-                  </div>
+                  </label>
                 )}
                 <Rows
                   items={entries}
@@ -383,7 +387,7 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
             <fieldset className="space-y-2 rounded-lg border p-3">
               <legend className="px-1 font-medium">{t("可用范围", "Domain access")}</legend>
               <select
-                className="w-full rounded-md border bg-background p-2"
+                className={selectClass}
                 aria-label={t("可用范围", "Domain access")}
                 value={restricted ? "selected" : "all"}
                 onChange={(e) => {
@@ -432,7 +436,7 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
                         }}
                       />
                     )}
-                  <label className="flex items-start gap-2 border-t pt-2">
+                  <label className="flex min-h-9 items-start gap-2 border-t pt-2">
                     <input
                       type="checkbox"
                       className="mt-1"
@@ -453,7 +457,7 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
                 </>
               )}
             </fieldset>
-            <label className="flex items-center gap-2">
+            <label className="flex min-h-9 items-center gap-2">
               <input type="checkbox" checked={enabled} onChange={(e) => enable(e.target.checked)} />
               {t("启用服务", "Enable service")}
             </label>
@@ -586,13 +590,9 @@ function BearerPin({ project, value, choose }: { project: number; value: string;
     return () => abort.abort();
   }, [project]);
   return (
-    <label className="block text-xs">
+    <label className="grid gap-1.5 text-xs">
       {t("领域凭据（可选）", "Domain credential (optional)")}
-      <select
-        value={value}
-        onChange={(e) => choose(e.target.value)}
-        className="mt-1 w-full rounded-md border bg-background p-2"
-      >
+      <select value={value} onChange={(e) => choose(e.target.value)} className={selectClass}>
         <option value="">{t("不引用领域凭据", "No credential reference")}</option>
         {items.map((c) => (
           <option key={c.id} value={`${c.id}/${c.version}`}>

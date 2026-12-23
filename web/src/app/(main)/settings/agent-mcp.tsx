@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 
+import { Cable, ChevronRight } from "lucide-react";
+
+import { EmptyState, moduleInsetClass, SearchField } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,9 +14,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { type MCPServer, RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 import { usePanel, useText } from "./common";
 import { mcpServicesPath } from "./settings-copy";
@@ -90,21 +93,21 @@ export function AgentMCP({ title, path, onClose }: { title: string; path: string
         </DialogHeader>
         {status}
         {data && !data.items.length && (
-          <p className="text-sm">
+          <EmptyState icon={Cable}>
             {t("暂无 MCP 服务。", "No MCP services yet.")}{" "}
             <a className="underline" href={mcpServicesPath} target="_blank" rel="noreferrer">
               {t("新建 MCP 服务", "New MCP service")} ↗
             </a>{" "}
-            <Button variant="ghost" size="sm" onClick={refresh}>
+            <Button variant="outline" size="sm" onClick={refresh}>
               {t("刷新", "Refresh")}
             </Button>
-          </p>
+          </EmptyState>
         )}
         {!!data?.items.length && (
           <>
             <div className="flex items-center gap-2">
-              <Input
-                type="search"
+              <SearchField
+                className="sm:max-w-none sm:flex-1"
                 aria-label={t("搜索服务或工具", "Search services or tools")}
                 placeholder={t("搜索服务或工具", "Search services or tools")}
                 value={query}
@@ -127,8 +130,8 @@ export function AgentMCP({ title, path, onClose }: { title: string; path: string
                 if (allowed === null) summary = t("全部工具", "All tools");
                 else if (allowed) summary = t(`仅限 ${allowed.length} 个工具`, `Only ${allowed.length} tools`);
                 return (
-                  <div key={s.id} className="rounded-lg border p-3">
-                    <label className="flex items-center gap-2">
+                  <div key={s.id} className={cn(moduleInsetClass, "space-y-1 p-3 shadow-xs")}>
+                    <label className="flex min-h-6 items-center gap-2">
                       <input
                         type="checkbox"
                         className="size-4 shrink-0 accent-primary"
@@ -138,7 +141,9 @@ export function AgentMCP({ title, path, onClose }: { title: string; path: string
                         onChange={() => assign(s.id, bound ? [] : s.allowed)}
                       />
                       <strong className="break-all">{s.name}</strong>
-                      <span className="ml-auto text-muted-foreground text-xs">{s.transport.toUpperCase()}</span>
+                      <span className="ml-auto font-mono text-muted-foreground text-xs">
+                        {s.transport.toUpperCase()}
+                      </span>
                       {!s.enabled && <span className="shrink-0 text-xs">{t("已停用", "Disabled")}</span>}
                     </label>
                     {!!s.project_ids?.length && (
@@ -147,8 +152,9 @@ export function AgentMCP({ title, path, onClose }: { title: string; path: string
                         {s.project_ids.map((id) => "#" + id).join(", ")}
                       </p>
                     )}
-                    <details className="mt-1 ml-6 text-xs">
-                      <summary className="cursor-pointer text-muted-foreground">
+                    <details className="group ml-6 text-xs">
+                      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground [&::-webkit-details-marker]:hidden">
+                        <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
                         {summary} ({names.length})
                       </summary>
                       {!names.length && (

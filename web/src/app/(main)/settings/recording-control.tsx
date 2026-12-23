@@ -1,10 +1,15 @@
 "use client";
 import { useEffect, useState } from "react";
 
+import { Circle } from "lucide-react";
+
+import { ModuleCard } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { runtimeMutate } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
+import { selectClass } from "./credential-panel";
 
 type Recording = { enabled: boolean; until?: string; bytes: number };
 export function RecordingControl({ compact = false }: { compact?: boolean }) {
@@ -52,20 +57,22 @@ export function RecordingControl({ compact = false }: { compact?: boolean }) {
     };
   }, [refresh]);
   if (compact && !data?.enabled) return null;
-  return (
-    <div className={compact ? "flex items-center gap-3 flex-wrap text-xs text-destructive" : card}>
+  // The compact banner is shared with feature pages; keep it as the plain inline row.
+  const body = (
+    <>
       {status}
       {data && (
         <>
           <div className="flex flex-wrap gap-2 items-center">
-            <strong>
+            <strong className="flex items-center gap-1.5">
+              {data.enabled && !compact && <Circle className="size-3.5 animate-pulse" aria-hidden="true" />}
               {data.enabled ? t("全实例调用录制中", "Instance recording active") : t("调用录制已关闭", "Recording off")}
             </strong>
             {data.enabled && data.until && new Date(data.until).toLocaleString()}
             {!data.enabled && (
               <select
                 aria-label={t("录制时长", "Duration")}
-                className="bg-background rounded border py-1"
+                className={cn(selectClass, "h-8 w-auto px-2 text-xs")}
                 value={minutes}
                 onChange={(e) => duration(+e.target.value)}
               >
@@ -86,7 +93,7 @@ export function RecordingControl({ compact = false }: { compact?: boolean }) {
             </Button>
           </div>
           {!compact && (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-muted-foreground text-xs">
               {t(
                 "全实例 · 仅覆盖接入录制器的调用。持续保留，不自动清理。含索引占用",
                 "Instance-wide · instrumented calls only. Retained until removed. Size including indexes",
@@ -97,6 +104,11 @@ export function RecordingControl({ compact = false }: { compact?: boolean }) {
         </>
       )}
       {failed && <p role="alert">{t("切换失败，正在核对状态", "Change failed. Rechecking state.")}</p>}
-    </div>
+    </>
+  );
+  return compact ? (
+    <div className="flex flex-wrap items-center gap-3 text-destructive text-xs">{body}</div>
+  ) : (
+    <ModuleCard tone="rose">{body}</ModuleCard>
   );
 }

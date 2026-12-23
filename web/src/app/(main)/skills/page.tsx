@@ -2,7 +2,10 @@
 
 import { useSearchParams } from "next/navigation";
 
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Cable, FileCode2, Sparkles } from "lucide-react";
+
+import { PageHeader, TabRow } from "@/components/console/detail-layout";
+import { TabsContent } from "@/components/ui/tabs";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { canLeaveSettings } from "@/lib/settings-navigation";
@@ -25,19 +28,23 @@ export default function SkillsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">{copy.navSkills}</h1>
-      <Tabs activationMode="manual" value={tab} onValueChange={changeTab} className="gap-4">
-        <TabsList aria-label={copy.navSkills}>
-          <TabsTrigger value="skills">{copy.skills.title}</TabsTrigger>
-          <TabsTrigger value="mcp">{copy.mcpServices}</TabsTrigger>
-        </TabsList>
+      <PageHeader icon={Sparkles} title={copy.navSkills} />
+      <TabRow
+        label={copy.navSkills}
+        value={tab}
+        onChange={changeTab}
+        items={[
+          { id: "skills", label: copy.skills.title, icon: FileCode2 },
+          { id: "mcp", label: copy.mcpServices, icon: Cable },
+        ]}
+      >
         <TabsContent value="skills" className="min-w-0">
           <SkillCatalog />
         </TabsContent>
         <TabsContent value="mcp" className="min-w-0">
           <AgentServices />
         </TabsContent>
-      </Tabs>
+      </TabRow>
     </div>
   );
 }

@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from "react";
 
+import { Plus, ShieldCheck } from "lucide-react";
+
+import { EmptyState, ModuleCard, ModuleRow } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -18,6 +21,8 @@ import {
   testJevInstance,
 } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+
+import { selectClass } from "../settings/credential-panel";
 
 function draftFor(item?: JevInstance): JevDraft {
   return {
@@ -144,28 +149,32 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
   }
   const problem = problems[error];
   return (
-    <section className="space-y-3 rounded-xl border bg-card p-4 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{t("Jev 审批实例", "Jev reviewers")}</h2>
-        <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={() => edit(draftFor())}>
+    <ModuleCard
+      tone="violet"
+      title={t("Jev 审批实例", "Jev reviewers")}
+      description={t(
+        "仅用于工具审批。新增后在下方「审批模型」中选择实例并保存全局设置。编辑已选实例会对下一次审查生效。",
+        "For tool approvals only. Select a saved instance under Reviewer below and save global settings. Edits apply to the next review.",
+      )}
+      actions={
+        <Button size="sm" variant="outline" disabled={!!busy} onClick={() => edit(draftFor())}>
+          <Plus />
           {t("新增 Jev 实例", "Add Jev instance")}
         </Button>
-      </div>
-      <p className="text-muted-foreground text-xs">
-        {t(
-          "仅用于工具审批。新增后在下方「审批模型」中选择实例并保存全局设置。编辑已选实例会对下一次审查生效。",
-          "For tool approvals only. Select a saved instance under Reviewer below and save global settings. Edits apply to the next review.",
-        )}
-      </p>
+      }
+    >
+      {!items.length && !busy && (
+        <EmptyState icon={ShieldCheck}>{t("暂无 Jev 实例。", "No Jev instances yet.")}</EmptyState>
+      )}
       {items.map((item) => (
-        <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+        <ModuleRow key={item.id} className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <strong className="break-all">{item.name}</strong>
               {item.id === selected && <Badge>{t("已选用", "Selected")}</Badge>}
               <Badge variant="secondary">{item.model}</Badge>
             </div>
-            <p className="break-all text-muted-foreground text-xs">
+            <p className="wrap-anywhere text-muted-foreground text-xs">
               {item.base_url} · {t("密钥已加密", "Key encrypted")}
               {item.has_proxy && t(" · 已设置代理", " · Proxy set")}
             </p>
@@ -183,7 +192,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
               disabled={!!busy || !!draft}
               onClick={() => edit(draftFor(item))}
             >
@@ -193,13 +202,14 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
               type="button"
               size="sm"
               variant="ghost"
+              className="text-destructive"
               disabled={!!busy || !!draft || item.id === selected || item.id === pending}
               onClick={() => remove(item)}
             >
               {t("删除", "Delete")}
             </Button>
           </div>
-        </div>
+        </ModuleRow>
       ))}
       <Dialog
         open={!!draft}
@@ -227,7 +237,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
               }}
             >
               <fieldset disabled={!!busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
-                <label htmlFor="jev-name">
+                <label htmlFor="jev-name" className="grid gap-1.5">
                   {t("实例名称", "Instance name")}
                   <Input
                     id="jev-name"
@@ -237,7 +247,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                     onChange={(e) => edit({ ...draft, name: e.target.value })}
                   />
                 </label>
-                <label htmlFor="jev-model">
+                <label htmlFor="jev-model" className="grid gap-1.5">
                   {t("模型名称", "Model name")}
                   <Input
                     id="jev-model"
@@ -253,7 +263,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                     <option key={name} value={name} />
                   ))}
                 </datalist>
-                <label htmlFor="jev-base">
+                <label htmlFor="jev-base" className="grid gap-1.5">
                   {t("服务地址", "Base URL")}
                   <Input
                     id="jev-base"
@@ -263,7 +273,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                     onChange={(e) => edit({ ...draft, base_url: e.target.value })}
                   />
                 </label>
-                <label htmlFor="jev-key">
+                <label htmlFor="jev-key" className="grid gap-1.5">
                   API Key
                   <Input
                     id="jev-key"
@@ -275,7 +285,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                     onChange={(e) => edit({ ...draft, api_key: e.target.value })}
                   />
                 </label>
-                <label htmlFor="jev-proxy">
+                <label htmlFor="jev-proxy" className="grid gap-1.5">
                   {t("代理地址（可选）", "Proxy URL (optional)")}
                   <Input
                     id="jev-proxy"
@@ -292,7 +302,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                   />
                 </label>
                 {editing?.has_proxy && (
-                  <label className="flex items-center gap-2">
+                  <label className="flex min-h-9 items-center gap-2">
                     <input
                       type="checkbox"
                       checked={draft.clear_proxy}
@@ -324,7 +334,7 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                 </Button>
                 {models.length > 0 && (
                   <select
-                    className="h-8 max-w-full rounded border bg-background px-2 text-sm"
+                    className={`${selectClass} max-w-full sm:max-w-56`}
                     aria-label={t("账号可用模型", "Available models")}
                     disabled={!!busy}
                     value={models.includes(draft.model) ? draft.model : ""}
@@ -356,13 +366,13 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
                 </p>
               )}
               <DialogFooter className="flex-wrap">
-                <Button disabled={!!busy} type="button" variant="outline" onClick={() => test(draft)}>
+                <Button disabled={!!busy} size="sm" type="button" variant="outline" onClick={() => test(draft)}>
                   {busy.startsWith("test:") ? t("测试中…", "Testing…") : t("测试连接", "Test connection")}
                 </Button>
-                <Button disabled={!!busy} type="button" variant="ghost" onClick={() => edit()}>
+                <Button disabled={!!busy} size="sm" type="button" variant="ghost" onClick={() => edit()}>
                   {t("取消", "Cancel")}
                 </Button>
-                <Button disabled={!!busy} type="submit">
+                <Button disabled={!!busy} size="sm" type="submit">
                   {t("保存实例", "Save instance")}
                 </Button>
               </DialogFooter>
@@ -380,6 +390,6 @@ export function JevInstances({ items, onUpdate, selected, pending }: Props) {
           {problem ? t(...problem) : t("操作失败，请稍后重试。", "Request failed. Try again later.")}
         </p>
       )}
-    </section>
+    </ModuleCard>
   );
 }

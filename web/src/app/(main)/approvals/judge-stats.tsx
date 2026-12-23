@@ -1,9 +1,15 @@
 "use client";
 import { useEffect, useState } from "react";
 
+import { ChartColumn, RefreshCw } from "lucide-react";
+
+import { ModuleBlock, ModuleCard } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/locale";
 import { type JevInstance, type JudgeUsage, judgeUsage, type LLMProfile } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
+
+import { selectClass } from "../settings/credential-panel";
 
 export function JudgeStats({
   initial,
@@ -67,33 +73,41 @@ export function JudgeStats({
     [t("平均耗时", "Mean latency"), stats.measured ? `${stats.avg_latency_ms} ms` : "—"],
   ];
   return (
-    <section className="space-y-4 rounded-xl border bg-card p-4 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto font-semibold">{t("审批模型用量", "Reviewer usage")}</h2>
-        <select
-          aria-label={t("按审批实例筛选", "Filter by reviewer")}
-          className="h-8 max-w-full rounded border bg-background px-2"
-          value={reviewer}
-          onChange={(e) => setReviewer(e.target.value)}
-        >
-          <option value="">{t("全部审批模型", "All reviewers")}</option>
-          {Array.from(new Set([...options.map((o) => o.key), ...instances.map((i) => `jev:${i.id}`)])).map((key) => (
-            <option value={key} key={key}>
-              {label(key)}
-            </option>
-          ))}
-        </select>
-        <Button size="sm" variant="outline" onClick={() => refresh((v) => v + 1)}>
-          {t("刷新", "Refresh")}
-        </Button>
-      </div>
-      {error && <p role="alert">{t("统计刷新失败，显示上次数据。", "Refresh failed. Showing previous data.")}</p>}
+    <ModuleCard
+      tone="indigo"
+      title={t("审批模型用量", "Reviewer usage")}
+      actions={
+        <>
+          <select
+            aria-label={t("按审批实例筛选", "Filter by reviewer")}
+            className={`${selectClass} max-w-full sm:w-52`}
+            value={reviewer}
+            onChange={(e) => setReviewer(e.target.value)}
+          >
+            <option value="">{t("全部审批模型", "All reviewers")}</option>
+            {Array.from(new Set([...options.map((o) => o.key), ...instances.map((i) => `jev:${i.id}`)])).map((key) => (
+              <option value={key} key={key}>
+                {label(key)}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" variant="outline" onClick={() => refresh((v) => v + 1)}>
+            <RefreshCw />
+            {t("刷新", "Refresh")}
+          </Button>
+        </>
+      }
+    >
+      {error && (
+        <p role="alert" className="text-destructive">
+          {t("统计刷新失败，显示上次数据。", "Refresh failed. Showing previous data.")}
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {cards.map(([name, value]) => (
-          <div key={name}>
-            <p className="text-muted-foreground text-xs">{name}</p>
-            <strong className="text-base tabular-nums">{value}</strong>
-          </div>
+          <ModuleBlock key={name} title={name}>
+            <p className="font-semibold text-base tabular-nums">{value}</p>
+          </ModuleBlock>
         ))}
       </div>
       <div className="text-muted-foreground text-xs">
@@ -106,13 +120,16 @@ export function JudgeStats({
         {stats.output_tokens.toLocaleString()} · {t("缓存读取 / 写入", "Cache read / write")}{" "}
         {stats.cache_read.toLocaleString()} / {stats.cache_write.toLocaleString()} tokens
       </div>
-      <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs">
-        <strong className="mr-auto">{t("每日 Token 用量", "Daily tokens")} · UTC</strong>
+      <div className="flex flex-wrap items-center gap-2 border-t border-background/70 pt-3 text-xs dark:border-white/10">
+        <strong className="mr-auto flex items-center gap-1.5">
+          <ChartColumn className="size-4 text-muted-foreground" aria-hidden="true" />
+          {t("每日 Token 用量", "Daily tokens")} · UTC
+        </strong>
         <span className="rounded bg-sky-600 px-2 py-1 text-white">{t("输入", "In")}</span>
         <span className="rounded bg-teal-700 px-2 py-1 text-white">{t("输出", "Out")}</span>
         <select
           aria-label={t("统计天数", "Trend period")}
-          className="h-7 rounded border bg-background px-1"
+          className={cn(selectClass, "h-8 w-auto px-2 text-xs")}
           value={days}
           onChange={(e) => setDays(Number(e.target.value))}
         >
@@ -123,7 +140,7 @@ export function JudgeStats({
           ))}
         </select>
       </div>
-      <div className="flex h-28 items-end gap-px border-b bg-muted/25">
+      <div className="flex h-28 items-end gap-px border-b border-background/70 bg-muted/25 dark:border-white/10">
         {chart.map((d) => (
           <button
             type="button"
@@ -153,6 +170,6 @@ export function JudgeStats({
           )}
         </p>
       )}
-    </section>
+    </ModuleCard>
   );
 }

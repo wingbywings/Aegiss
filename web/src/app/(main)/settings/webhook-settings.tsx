@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { Copy, Eye, EyeOff, KeyRound, LockKeyhole, Webhook } from "lucide-react";
+import { Copy, Eye, EyeOff, KeyRound, LockKeyhole, RefreshCw, Webhook } from "lucide-react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
+import { ModuleBlock, ModuleCard } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,7 @@ import { RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
 import { copyText } from "@/lib/utils";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 import { selectClass } from "./credential-panel";
 import { tokenValidationMessage } from "./settings-copy";
 
@@ -130,10 +131,12 @@ export function WebhookSettings({ focus }: { focus: string }) {
       <p role="alert">{t("请先升级服务端以按领域管理 Webhook。", "Update the server to manage Webhooks by domain.")}</p>
     );
   return (
-    <section className={card + " space-y-5 p-5"}>
-      <header className="flex flex-wrap items-center gap-2">
-        <Webhook className="size-5" />
-        <h2 className="mr-auto text-base font-semibold">{t("Webhook 事件", "Webhook events")}</h2>
+    <ModuleCard
+      tone="rose"
+      className="space-y-5"
+      icon={<Webhook className="size-4" aria-hidden="true" />}
+      title={t("Webhook 事件", "Webhook events")}
+      actions={
         <Button
           size="sm"
           variant="outline"
@@ -142,35 +145,42 @@ export function WebhookSettings({ focus }: { focus: string }) {
             if (discard()) refresh();
           }}
         >
+          <RefreshCw />
           {t("重新加载", "Reload")}
         </Button>
-      </header>
+      }
+    >
       {status}
       {!projects.length ? (
-        <p>{t("请先创建领域，再配置 Webhook。", "Create a domain to configure a Webhook.")}</p>
+        <p className="text-muted-foreground">
+          {t("请先创建领域，再配置 Webhook。", "Create a domain to configure a Webhook.")}
+        </p>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-3">
-            <label htmlFor="AEGISS_WEBHOOK_PROJECT" className="font-medium">
-              {t("查看领域", "View domain")}
-            </label>
-            <select
-              className={selectClass + " h-9 min-w-0 max-w-full flex-1 sm:max-w-sm"}
-              id="AEGISS_WEBHOOK_PROJECT"
-              value={selected}
-              disabled={busy}
-              onChange={(e) => {
-                if (discard()) select(e.target.value);
-              }}
+            <label
+              htmlFor="AEGISS_WEBHOOK_PROJECT"
+              className="grid min-w-0 flex-1 basis-56 gap-1.5 text-sm sm:max-w-md"
             >
-              {!project && <option value="">{t("选择领域", "Select a domain")}</option>}
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} · #{p.id}
-                  {String(p.id) !== selected && data.webhooks[p.id]?.set ? t(" · 已启用", " · Enabled") : ""}
-                </option>
-              ))}
-            </select>
+              {t("查看领域", "View domain")}
+              <select
+                className={selectClass}
+                id="AEGISS_WEBHOOK_PROJECT"
+                value={selected}
+                disabled={busy}
+                onChange={(e) => {
+                  if (discard()) select(e.target.value);
+                }}
+              >
+                {!project && <option value="">{t("选择领域", "Select a domain")}</option>}
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} · #{p.id}
+                    {String(p.id) !== selected && data.webhooks[p.id]?.set ? t(" · 已启用", " · Enabled") : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
             {project && (
               <Badge
                 variant="outline"
@@ -184,9 +194,8 @@ export function WebhookSettings({ focus }: { focus: string }) {
           </div>
           {project && (
             <>
-              <div className="space-y-2">
-                <h3 className="font-medium">{t("事件接收地址", "Endpoint")}</h3>
-                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2">
+              <ModuleBlock title={t("事件接收地址", "Endpoint")}>
+                <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted px-3 py-2">
                   <code className="mr-auto min-w-0 select-all break-all">POST {path}</code>
                   <Button
                     variant="outline"
@@ -199,29 +208,32 @@ export function WebhookSettings({ focus }: { focus: string }) {
                     {t("复制地址", "Copy URL")}
                   </Button>
                 </div>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-muted-foreground text-xs">
                   {t(
                     "请求头使用 Authorization: Bearer <令牌>。匹配的事件目标会创建 Run，不会创建 ReAct 任务。",
                     "Send Authorization: Bearer <token>. Matching event objectives start a Run without creating a ReAct task.",
                   )}
                 </p>
-              </div>
-              <div className="space-y-3 border-t pt-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="mr-auto font-medium">{t("访问令牌", "Access token")}</h3>
-                  {current?.locked ? (
-                    <Badge variant="secondary">
-                      <LockKeyhole />
-                      {t("部署端管理", "Managed by host")}
-                    </Badge>
-                  ) : (
-                    current?.set && (
-                      <Button size="sm" variant="destructive" disabled={busy || !!token} onClick={() => save(true)}>
-                        {t("撤销令牌", "Revoke token")}
-                      </Button>
-                    )
-                  )}
-                </div>
+              </ModuleBlock>
+              <ModuleBlock
+                title={
+                  <span className="flex w-full flex-wrap items-center gap-2">
+                    <span className="mr-auto">{t("访问令牌", "Access token")}</span>
+                    {current?.locked ? (
+                      <Badge variant="secondary">
+                        <LockKeyhole />
+                        {t("部署端管理", "Managed by host")}
+                      </Badge>
+                    ) : (
+                      current?.set && (
+                        <Button size="xs" variant="destructive" disabled={busy || !!token} onClick={() => save(true)}>
+                          {t("撤销令牌", "Revoke token")}
+                        </Button>
+                      )
+                    )}
+                  </span>
+                }
+              >
                 {current?.locked ? (
                   <p className="text-muted-foreground">
                     {t(
@@ -308,7 +320,7 @@ export function WebhookSettings({ focus }: { focus: string }) {
                     )}
                   </fieldset>
                 )}
-              </div>
+              </ModuleBlock>
             </>
           )}
         </>
@@ -319,6 +331,6 @@ export function WebhookSettings({ focus }: { focus: string }) {
         </p>
       )}
       {message && <p role="status">{message}</p>}
-    </section>
+    </ModuleCard>
   );
 }

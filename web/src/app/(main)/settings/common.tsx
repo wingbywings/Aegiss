@@ -1,11 +1,12 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 
+import { RotateCw } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/locale";
 import { RuntimeAPIError, runtimeFetch } from "@/lib/runtime-api";
 
-export const card = "rounded-xl border bg-card p-4 space-y-3 min-w-0 text-sm [overflow-wrap:anywhere]";
 export function useText() {
   const { locale } = useLocale();
   return (zh: string, en: string) => (locale === "zh" ? zh : en);
@@ -35,17 +36,22 @@ export function usePanel<T>(path: string, enabled = true) {
   const t = useText();
   const { data, error, at } = result.path === path ? result : {};
   const status = error ? (
-    <div role="alert" className="text-destructive text-sm">
-      {data
-        ? t("刷新失败，显示上次成功值", "Refresh failed. Showing previous data")
-        : t("读取失败，状态未知", "Unavailable · status unknown")}{" "}
-      · {error}{" "}
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive text-sm">
+      <span className="wrap-anywhere min-w-0">
+        {data
+          ? t("刷新失败，显示上次成功值", "Refresh failed. Showing previous data")
+          : t("读取失败，状态未知", "Unavailable · status unknown")}{" "}
+        · {error}
+      </span>
       <Button size="sm" variant="outline" onClick={refresh}>
+        <RotateCw />
         {t("重试", "Retry")}
       </Button>
     </div>
   ) : !data ? (
-    <p role="status">{t("正在加载…", "Loading…")}</p>
+    <p role="status" className="text-muted-foreground text-sm">
+      {t("正在加载…", "Loading…")}
+    </p>
   ) : null;
   return { data, error, at, status, refresh, replace };
 }

@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 
+import { moduleInsetClass, SearchField } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { type ChatAgent, RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 import { usePanel, useText } from "./common";
 import { selectClass } from "./credential-panel";
@@ -267,7 +268,7 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
       <fieldset disabled={busy} className="space-y-4 min-w-0">
         <div className="flex gap-2 flex-wrap items-center">
           <select
-            className={`${selectClass} h-8 max-w-40`}
+            className={cn(selectClass, "h-8 max-w-40")}
             aria-label={t("筛选工具", "Filter tools")}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -282,9 +283,8 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
               {t("已勾选", "Checked")} ({data.catalog.filter(checked).length})
             </option>
           </select>
-          <Input
-            type="search"
-            className="h-8 min-w-36 flex-1"
+          <SearchField
+            className="min-w-36 flex-1 [&_input]:h-8"
             placeholder={t("搜索工具或角色", "Find tools or roles")}
             value={query}
             onChange={(e) => search(e.target.value)}
@@ -304,7 +304,7 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
           if (!items.length) return null;
           return (
             <div key={group} className="space-y-2">
-              <h3 className="font-medium text-xs">
+              <h3 className="font-medium text-muted-foreground text-xs tracking-wide">
                 {title} · {items.filter(checked).length}/{items.length}
               </h3>
               {group === "automatic" && (
@@ -319,7 +319,10 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
                 {items.map((c) => (
                   <label
                     key={c.key}
-                    className="flex gap-2 rounded-lg border p-2.5 cursor-pointer hover:bg-muted/50 has-checked:bg-accent/30 has-disabled:cursor-not-allowed has-disabled:bg-muted/40"
+                    className={cn(
+                      moduleInsetClass,
+                      "flex cursor-pointer gap-2 p-2.5 transition-colors hover:bg-muted/50 has-checked:border-primary/50 has-checked:bg-primary/5 has-disabled:cursor-not-allowed has-disabled:bg-muted/40 has-disabled:opacity-60",
+                    )}
                     title={c.description}
                   >
                     <input

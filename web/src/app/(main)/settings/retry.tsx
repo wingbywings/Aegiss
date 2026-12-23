@@ -1,27 +1,27 @@
 "use client";
 
+import { ModuleCard, ModuleRow, type ModuleTone } from "@/components/console/detail-layout";
 import type { LLMRetryPolicy } from "@/lib/runtime-api";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 
 type Row = [name: string, value: string, description: string];
 
-function PolicyGroup({ title, rows }: { title: string; rows: Row[] }) {
+function PolicyGroup({ title, tone, rows }: { title: string; tone: ModuleTone; rows: Row[] }) {
   return (
-    <section className={card}>
-      <h2 className="font-medium text-base">{title}</h2>
-      <dl className="divide-y border-t">
+    <ModuleCard tone={tone} title={title}>
+      <dl className="grid gap-2">
         {rows.map(([name, value, description]) => (
-          <div key={name} className="grid gap-1 py-3 last:pb-0 md:grid-cols-[11rem_1fr] md:gap-4">
-            <dt className="font-medium">{name}</dt>
+          <ModuleRow key={name} className="space-y-1">
+            <dt className="font-medium text-muted-foreground text-xs tracking-wide">{name}</dt>
             <dd className="space-y-1">
               <p className="font-medium tabular-nums">{value}</p>
               <p className="text-muted-foreground leading-relaxed">{description}</p>
             </dd>
-          </div>
+          </ModuleRow>
         ))}
       </dl>
-    </section>
+    </ModuleCard>
   );
 }
 
@@ -42,13 +42,14 @@ export function ModelPolicy() {
   return (
     <div className="space-y-4" data-testid="model-policy">
       {status}
-      <p className="text-sm text-muted-foreground">
+      <p className="text-muted-foreground text-sm">
         {t(
           "以下策略由系统统一执行。重试次数不含首次请求。",
           "These policies are fixed. Retry counts exclude the initial request.",
         )}
       </p>
       <PolicyGroup
+        tone="indigo"
         title={t("重试与熔断", "Retries & circuit breaker")}
         rows={[
           [
@@ -92,6 +93,7 @@ export function ModelPolicy() {
         ]}
       />
       <PolicyGroup
+        tone="teal"
         title={t("规划请求", "Planning requests")}
         rows={[
           [

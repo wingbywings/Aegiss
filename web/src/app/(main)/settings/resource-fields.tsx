@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 
+import { moduleInsetClass } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+import { cn } from "@/lib/utils";
 
 import { useText } from "./common";
 import { embeddingMessage, networkProxyMessage, type Setting, webSearchMessage } from "./settings-copy";
@@ -76,7 +78,7 @@ export function ResourcePath({ field, value, edit }: { field: Setting; value: st
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-              <div className="max-h-[45dvh] space-y-1 overflow-y-auto rounded-lg border p-2 text-xs">
+              <div className={cn("max-h-[45dvh] space-y-1 overflow-y-auto p-2 text-xs", moduleInsetClass)}>
                 {!filtered.length ? (
                   <p className="py-4 text-center text-muted-foreground">{t("没有匹配的路径", "No matching paths")}</p>
                 ) : (
@@ -115,10 +117,11 @@ export function ConnectionTest({ group }: { group: string }) {
   const isWebSearch = group === "WEBSEARCH" || group.startsWith("WEBSEARCH_");
   const isNetwork = group === "NETWORK";
   return (
-    <div>
+    <div className="flex flex-wrap items-center gap-2">
       <Button
         type="button"
         variant="outline"
+        size="sm"
         disabled={busy}
         onClick={async () => {
           if (
@@ -160,7 +163,9 @@ export function ConnectionTest({ group }: { group: string }) {
       >
         {busy ? t("检测中…", "Testing…") : t("测试已保存连接", "Test saved connection")}
       </Button>{" "}
-      <span role="status">{result}</span>
+      <span role="status" className="text-xs">
+        {result}
+      </span>
     </div>
   );
 }

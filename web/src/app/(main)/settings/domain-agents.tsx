@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import { Bot, Plus } from "lucide-react";
 
+import { EmptyState, ModuleCard, ModuleRow } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
@@ -15,7 +16,7 @@ import { AgentEditor } from "../chat/agent-editor";
 import { AgentMCP } from "./agent-mcp";
 import { AgentSkills } from "./agent-skills";
 import { AgentTools } from "./agent-tools";
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 
 export function DomainAgents({ project }: { project: string }) {
   const { locale } = useLocale();
@@ -30,30 +31,32 @@ export function DomainAgents({ project }: { project: string }) {
   const [editing, edit] = useState<ChatAgent | null>();
   const items = agents.data?.items ?? [];
   return (
-    <section className={card}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto font-semibold">{t("领域 Agent", "Domain agents")}</h2>
+    <ModuleCard
+      tone="indigo"
+      title={t("领域 Agent", "Domain agents")}
+      description={
+        <>
+          {c.agentInfo}{" "}
+          <Link className="underline" href="/settings/?tab=roles">
+            {t("配置全局 Agent", "Manage global agents")} →
+          </Link>
+        </>
+      }
+      actions={
         <Button size="sm" onClick={() => edit(null)} disabled={!agents.data}>
           <Plus />
           {c.newAgent}
         </Button>
-      </div>
-      <p className="text-muted-foreground text-xs">
-        {c.agentInfo}{" "}
-        <Link className="underline" href="/settings/?tab=roles">
-          {t("配置全局 Agent", "Manage global agents")} →
-        </Link>
-      </p>
+      }
+    >
       {agents.status}
       {catalog.status}
       {agents.data && !items.length && (
-        <p className="rounded-lg border border-dashed p-6 text-center text-muted-foreground">
-          {t("此领域还没有自定义 Agent。", "This domain has no custom agents yet.")}
-        </p>
+        <EmptyState icon={Bot}>{t("此领域还没有自定义 Agent。", "This domain has no custom agents yet.")}</EmptyState>
       )}
       {items.map((agent) => (
-        <div key={agent.key} className="flex flex-wrap items-center gap-2 border-t pt-3">
-          <Bot className="size-4" />
+        <ModuleRow key={agent.key} className="flex flex-wrap items-center gap-2">
+          <Bot className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="min-w-0 mr-auto">
             <strong>{agent.name}</strong> <span className="text-muted-foreground">@{agent.key}</span>
             <p className="text-muted-foreground text-xs">
@@ -95,7 +98,7 @@ export function DomainAgents({ project }: { project: string }) {
               {t("去对话", "Go to chat")}
             </Link>
           </Button>
-        </div>
+        </ModuleRow>
       ))}
       {tools && <AgentTools project={project} agent={tools} onClose={() => showTools(undefined)} />}
       {mcp && (
@@ -125,6 +128,6 @@ export function DomainAgents({ project }: { project: string }) {
           }}
         />
       )}
-    </section>
+    </ModuleCard>
   );
 }

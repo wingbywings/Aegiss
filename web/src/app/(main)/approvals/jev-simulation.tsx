@@ -3,8 +3,10 @@
 import { useState } from "react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
+import { ModuleCard, moduleInsetClass } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useLocale } from "@/lib/locale";
 import { type ApprovalReview, type JevSimulation, simulateJev } from "@/lib/runtime-api";
 
@@ -48,32 +50,37 @@ export function JevSimulationPanel({
     }
   }
   return (
-    <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 text-sm">
-      <h3 className="font-semibold">{t("Jev 策略模拟", "Jev policy simulation")}</h3>
-      <p className="text-muted-foreground text-xs">
-        {projectId
-          ? `${t("凭据脱敏使用领域", "Mask credentials from domain")} #${projectId}`
-          : t("无领域凭据脱敏", "Global scope, no domain credential masking")}{" "}
-        ·{" "}
-        {t(
-          "按当前草稿模拟启用审查，优先匹配规则。不读取会话文件、不执行工具、不创建审批，不计入正式统计。请使用虚构样例。",
-          "Tests the current draft as enabled. Rules run first. No session files are read, tools executed, approvals created or live statistics recorded. Use synthetic examples.",
-        )}
-      </p>
+    <ModuleCard
+      tone="teal"
+      title={t("Jev 策略模拟", "Jev policy simulation")}
+      description={
+        <>
+          {projectId
+            ? `${t("凭据脱敏使用领域", "Mask credentials from domain")} #${projectId}`
+            : t("无领域凭据脱敏", "Global scope, no domain credential masking")}{" "}
+          ·{" "}
+          {t(
+            "按当前草稿模拟启用审查，优先匹配规则。不读取会话文件、不执行工具、不创建审批，不计入正式统计。请使用虚构样例。",
+            "Tests the current draft as enabled. Rules run first. No session files are read, tools executed, approvals created or live statistics recorded. Use synthetic examples.",
+          )}
+        </>
+      }
+    >
       <div className="grid gap-3 sm:grid-cols-2">
-        <label htmlFor="jev-sample-tool">
+        <label htmlFor="jev-sample-tool" className="grid gap-1.5">
           {t("模拟工具名", "Sample tool")}
           <Input id="jev-sample-tool" value={tool} onChange={(e) => setTool(e.target.value)} />
         </label>
-        <label htmlFor="jev-sample-background">
+        <label htmlFor="jev-sample-background" className="grid gap-1.5">
           {t("模拟用户背景（可选）", "User context (optional)")}
           <Input id="jev-sample-background" value={background} onChange={(e) => setBackground(e.target.value)} />
         </label>
       </div>
-      <label className="block">
+      <label htmlFor="jev-sample-args" className="grid gap-1.5">
         {t("模拟工具参数（JSON 对象）", "Tool arguments (JSON object)")}
-        <textarea
-          className="mt-1 min-h-24 w-full rounded-md border bg-background p-3 font-mono text-xs"
+        <Textarea
+          id="jev-sample-args"
+          className="field-sizing-fixed min-h-24 font-mono text-xs"
           value={args}
           onChange={(e) => setArgs(e.target.value)}
         />
@@ -81,13 +88,19 @@ export function JevSimulationPanel({
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
+          size="sm"
           variant="outline"
           disabled={busy || disabled || !tool.trim() || !args.trim()}
           onClick={() => run("preview")}
         >
           {t("本地预览请求", "Preview locally")}
         </Button>
-        <Button type="button" disabled={busy || disabled || !tool.trim() || !args.trim()} onClick={() => run("run")}>
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy || disabled || !tool.trim() || !args.trim()}
+          onClick={() => run("run")}
+        >
           {t("调用 Jev 模拟", "Run with Jev")}
         </Button>
       </div>
@@ -104,7 +117,7 @@ export function JevSimulationPanel({
         </p>
       )}
       {result && (
-        <div aria-live="polite" className="min-w-0 space-y-2 break-words rounded-md bg-muted p-3 text-xs">
+        <div aria-live="polite" className={`${moduleInsetClass} min-w-0 space-y-2 break-words p-3 text-xs`}>
           {result.source === "skipped" ? (
             <p>{t("工具不在审查范围内，未调用模型。", "Outside review scope. No model call.")}</p>
           ) : (
@@ -152,6 +165,6 @@ export function JevSimulationPanel({
           )}
         </div>
       )}
-    </section>
+    </ModuleCard>
   );
 }

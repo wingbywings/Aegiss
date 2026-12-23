@@ -1,8 +1,12 @@
 "use client";
 import { useEffect, useState } from "react";
 
+import { ChevronRight } from "lucide-react";
+
+import { ModuleCard } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useLocale } from "@/lib/locale";
 import {
   type ApprovalReview,
@@ -15,13 +19,13 @@ import {
 } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
 
+import { selectClass } from "../settings/credential-panel";
 import { JevInstances } from "./jev-instances";
 import { JevSimulationPanel } from "./jev-simulation";
 import { JudgeStats } from "./judge-stats";
 
 type Judge = ApprovalReview["judge"];
 const compatible = "Bash,WebFetch,web_search,shell_open,shell_send,Write,Edit,MultiEdit";
-const field = "block w-full rounded-md border bg-background px-2 h-9 text-sm";
 export function ReviewSettings() {
   const { locale } = useLocale();
   const t = (cn: string, en: string) => (locale === "zh" ? cn : en);
@@ -70,7 +74,7 @@ export function ReviewSettings() {
     max: number,
   ) {
     return (
-      <label htmlFor={k}>
+      <label htmlFor={k} className="grid gap-1.5">
         {label}
         <Input
           id={k}
@@ -91,9 +95,9 @@ export function ReviewSettings() {
     items: string[],
   ) {
     return (
-      <label>
+      <label className="grid gap-1.5">
         {label}
-        <select className={field} value={j[k]} onChange={(e) => change({ [k]: e.target.value })}>
+        <select className={selectClass} value={j[k]} onChange={(e) => change({ [k]: e.target.value })}>
           {items.map((v) => (
             <option key={v}>{v}</option>
           ))}
@@ -128,47 +132,51 @@ export function ReviewSettings() {
           }
         }}
       >
-        <div className="space-y-2 rounded-xl border bg-card p-4">
-          <label>
-            {t("审查范围预设", "Review scope")}
-            <select
-              className={field}
-              value={scope}
-              onChange={(e) => {
-                setSaved(false);
-                const v = e.target.value;
-                let tools = "";
-                if (v === "all") tools = "*";
-                if (v === "compatible") tools = compatible;
-                setDraft({ ...config, tools });
-              }}
-            >
-              <option value="all">{t("全部工具", "All tools")}</option>
-              <option value="compatible">{t("预设范围（8 个工具）", "Preset scope (8 tools)")}</option>
-              <option value="custom">{t("自定义工具范围", "Custom tools")}</option>
-            </select>
-          </label>
-          <label htmlFor="approval-tools">
-            {t("纳入审查的工具", "Tools subject to review")}
-            <Input
-              id="approval-tools"
-              required
-              value={draft.tools}
-              onChange={(e) => {
-                setSaved(false);
-                setDraft({ ...config, tools: e.target.value });
-              }}
-            />
-          </label>
-          <p className="text-muted-foreground text-xs">
-            {t(
-              "设置影响所有领域的规则和模型审查。用逗号分隔工具名，* 表示全部。未列出的工具跳过审查。",
-              "Applies to rules and model review across all domains. Use comma-separated names or * for all. Unlisted tools skip review.",
-            )}
-          </p>
-        </div>
-        <div className="space-y-4 rounded-xl border bg-card p-4">
-          <label className="flex gap-2 font-semibold">
+        <ModuleCard
+          tone="sky"
+          title={t("审查范围", "Review scope")}
+          description={t(
+            "设置影响所有领域的规则和模型审查。用逗号分隔工具名，* 表示全部。未列出的工具跳过审查。",
+            "Applies to rules and model review across all domains. Use comma-separated names or * for all. Unlisted tools skip review.",
+          )}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label htmlFor="approval-scope" className="grid gap-1.5">
+              {t("审查范围预设", "Review scope")}
+              <select
+                id="approval-scope"
+                className={selectClass}
+                value={scope}
+                onChange={(e) => {
+                  setSaved(false);
+                  const v = e.target.value;
+                  let tools = "";
+                  if (v === "all") tools = "*";
+                  if (v === "compatible") tools = compatible;
+                  setDraft({ ...config, tools });
+                }}
+              >
+                <option value="all">{t("全部工具", "All tools")}</option>
+                <option value="compatible">{t("预设范围（8 个工具）", "Preset scope (8 tools)")}</option>
+                <option value="custom">{t("自定义工具范围", "Custom tools")}</option>
+              </select>
+            </label>
+            <label htmlFor="approval-tools" className="grid gap-1.5">
+              {t("纳入审查的工具", "Tools subject to review")}
+              <Input
+                id="approval-tools"
+                required
+                value={draft.tools}
+                onChange={(e) => {
+                  setSaved(false);
+                  setDraft({ ...config, tools: e.target.value });
+                }}
+              />
+            </label>
+          </div>
+        </ModuleCard>
+        <ModuleCard tone="amber" title={t("模型审查", "Model review")}>
+          <label className="flex min-h-8 cursor-pointer items-center gap-2 font-semibold">
             <input type="checkbox" checked={j.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
             {t("未命中规则时启用模型审查", "Review unmatched calls with a model")}
           </label>
@@ -179,11 +187,11 @@ export function ReviewSettings() {
             )}
           </p>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <label>
+            <label htmlFor="approval-reviewer" className="grid gap-1.5">
               {t("审批模型", "Reviewer")}
               <select
                 id="approval-reviewer"
-                className={field}
+                className={selectClass}
                 value={j.jev ? `jev:${j.jev_id ?? ""}` : String(j.profile_id)}
                 onChange={(e) => {
                   const value = e.target.value;
@@ -240,16 +248,22 @@ export function ReviewSettings() {
                   "Jev checks denial before escalation. Incomplete evidence, invalid responses or configuration errors override fallback allow with manual review.",
                 )}
               </p>
-              <details>
-                <summary className="cursor-pointer">{t("查看内置审批策略", "View built-in policy")}</summary>
-                <p className="mt-2 whitespace-pre-wrap">{data.default_prompt}</p>
+              <details className="group">
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                  {t("查看内置审批策略", "View built-in policy")}
+                </summary>
+                <div className="mt-2 rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40">
+                  <p className="whitespace-pre-wrap">{data.default_prompt}</p>
+                </div>
               </details>
             </div>
           )}
-          <label className="block">
+          <label htmlFor="approval-prompt" className="grid gap-1.5">
             {t("审查提示词，留空使用默认策略", "Review policy, blank uses default")}
-            <textarea
-              className="mt-2 min-h-36 w-full rounded-md border bg-background p-3 text-sm"
+            <Textarea
+              id="approval-prompt"
+              className="field-sizing-fixed min-h-36"
               value={j.prompt}
               placeholder={data.default_prompt}
               onChange={(e) => change({ prompt: e.target.value })}
@@ -264,9 +278,9 @@ export function ReviewSettings() {
               {tooLong && t("超出限制，请缩短后保存。", "Limit exceeded. Shorten the policy to save.")}
             </p>
           )}
-        </div>
-        <div className="flex items-center gap-3">
-          <Button disabled={busy || tooLong} type="submit">
+        </ModuleCard>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button size="sm" disabled={busy || tooLong} type="submit">
             {t("保存全局设置", "Save global settings")}
           </Button>
           {saved && <span role="status">{t("已保存", "Saved")}</span>}

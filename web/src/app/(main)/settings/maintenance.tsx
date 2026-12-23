@@ -1,6 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 
+import { ChevronRight, RefreshCw, SlidersHorizontal } from "lucide-react";
+
+import { ModuleBlock, ModuleCard, ModuleRow, moduleInsetClass, SearchField } from "@/components/console/detail-layout";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -16,8 +20,10 @@ import {
   updateSandboxConfig,
 } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
+import { selectClass } from "./credential-panel";
 
 export { Records } from "./records";
 
@@ -26,20 +32,26 @@ export function Overview() {
   const { data: m, status, at, refresh } = usePanel<SystemMetrics>("/api/v1/system/metrics");
   const connections = usePanel<{ warnings?: string[] }>("/api/v1/settings");
   return (
-    <section className={card}>
-      <div className="flex flex-wrap items-center gap-3">
-        <strong>{t("运行概览", "Runtime overview")}</strong>
-        <span className="ml-auto text-xs">{at && new Date(at).toLocaleString()}</span>
-        <Button
-          variant="outline"
-          onClick={() => {
-            refresh();
-            connections.refresh();
-          }}
-        >
-          {t("刷新", "Refresh")}
-        </Button>
-      </div>
+    <ModuleCard
+      tone="sky"
+      title={t("运行概览", "Runtime overview")}
+      actions={
+        <>
+          {at && <span className="text-muted-foreground text-xs">{new Date(at).toLocaleString()}</span>}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              refresh();
+              connections.refresh();
+            }}
+          >
+            <RefreshCw />
+            {t("刷新", "Refresh")}
+          </Button>
+        </>
+      }
+    >
       {status}
       {connections.status}
       {!!connections.data?.warnings?.length && (
@@ -81,25 +93,27 @@ export function Overview() {
                     : t("状态未知", "Unknown"),
               ],
             ].map(([label, value, hint]) => (
-              <div className="space-y-1 rounded-lg border p-4" key={label}>
-                <div className="text-muted-foreground">{label}</div>
-                <div className="font-semibold text-xl">{value}</div>
-                <div className="text-xs">{hint}</div>
-              </div>
+              <ModuleBlock key={label} title={label}>
+                <p className="wrap-anywhere font-semibold text-xl">{value}</p>
+                <p className="text-muted-foreground text-xs">{hint}</p>
+              </ModuleBlock>
             ))}
           </div>
-          <details>
-            <summary className="cursor-pointer">{t("技术详情", "Technical details")}</summary>
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+              {t("技术详情", "Technical details")}
+            </summary>
             <p className="my-2">
               {m.go_version} · {m.goos}/{m.goarch} · CPU {m.num_cpu} · {t("协程", "Goroutines")} {m.goroutines} ·{" "}
               {t("堆", "Heap")} {(m.memory.live_heap_bytes / 1048576).toFixed(1)} MiB · GC {m.memory.num_gc} ·{" "}
               {t("连接等待", "DB waits")} {m.db.wait_count} / {m.db.wait_duration_ms}ms
             </p>
-            <pre className="max-h-72 overflow-auto text-xs">{JSON.stringify(m, null, 2)}</pre>
+            <pre className={`${moduleInsetClass} max-h-72 overflow-auto p-3 text-xs`}>{JSON.stringify(m, null, 2)}</pre>
           </details>
         </>
       )}
-    </section>
+    </ModuleCard>
   );
 }
 
@@ -152,20 +166,27 @@ export function Sandbox() {
     }
   }
   return (
-    <section className={card}>
+    <ModuleCard
+      tone="amber"
+      title={t("ReAct 任务沙箱", "Task sandbox")}
+      actions={
+        <>
+          <Badge variant="outline">{sb.mode === "local" ? t("本机", "Local") : "Docker"}</Badge>
+          <Badge variant={sb.available ? "secondary" : "destructive"}>
+            {sb.available ? t("可用", "Available") : t("不可用", "Unavailable")}
+          </Badge>
+          <Button size="sm" variant="outline" disabled={busy || dirty} onClick={refresh}>
+            <RefreshCw />
+            {t("刷新", "Refresh")}
+          </Button>
+        </>
+      }
+    >
       {status}
-      <div className="flex flex-wrap items-center gap-2">
-        <strong>{t("ReAct 任务沙箱", "Task sandbox")}</strong>
-        <span>
-          {sb.mode === "local" ? t("本机运行", "Local execution") : "Docker"} ·{" "}
-          {sb.available ? t("可用", "Available") : t("不可用", "Unavailable")}
-        </span>
-        <Button className="ml-auto" variant="outline" disabled={busy || dirty} onClick={refresh}>
-          {t("刷新", "Refresh")}
-        </Button>
-      </div>
       {sb.docker_proxy_needs_upgrade && (
-        <p role="alert">{t("需升级宿主机 Docker 代理", "Host Docker proxy upgrade required")}</p>
+        <p role="alert" className="text-destructive">
+          {t("需升级宿主机 Docker 代理", "Host Docker proxy upgrade required")}
+        </p>
       )}
       {sb.mode === "local" && (!sb.available || sb.error) && (
         <p role="alert" className="text-destructive">
@@ -187,7 +208,7 @@ export function Sandbox() {
       )}
       {sb.enabled && (
         <>
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               type="button"
               variant="outline"
@@ -198,8 +219,21 @@ export function Sandbox() {
                 setOverridesOpen(true);
               }}
             >
+              <SlidersHorizontal />
               {t("高级 · 新建容器的运行设置", "Advanced · new containers")}
             </Button>
+            <span className="text-muted-foreground text-xs">
+              {t("容器", "Containers")} · {sb.containers?.length ?? 0}　{sb.cpus} CPU · {sb.memory_mb} MiB
+            </span>
+            <label className="ml-auto flex min-h-8 cursor-pointer items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={stats}
+                disabled={busy || dirty}
+                onChange={(e) => showStats(e.target.checked)}
+              />
+              {t("获取运行中容器的资源用量", "Include resource usage for running containers")}
+            </label>
           </div>
           <Dialog
             open={overridesOpen}
@@ -213,7 +247,7 @@ export function Sandbox() {
               </DialogHeader>
               <fieldset disabled={busy || !!error || !sb.available} className="space-y-3">
                 {(["image", "network"] as const).map((k) => (
-                  <label key={k} className="grid gap-1">
+                  <label key={k} className="grid gap-1.5">
                     {k === "image" ? t("沙箱镜像", "Sandbox image") : t("Docker 网络名称", "Docker network name")}
                     <Input
                       value={draft[k] ?? sb[k] ?? ""}
@@ -229,20 +263,21 @@ export function Sandbox() {
                 {message && <p role="status">{message}</p>}
               </fieldset>
               <DialogFooter className="flex-wrap">
-                <Button type="button" variant="outline" disabled={busy} onClick={() => save(true)}>
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => save(true)}>
                   {t("恢复镜像和网络的部署默认值", "Reset image and network to deployment defaults")}
                 </Button>
                 {dirty && (
-                  <Button type="button" variant="ghost" disabled={busy} onClick={() => set({})}>
+                  <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => set({})}>
                     {t("撤销", "Undo")}
                   </Button>
                 )}
-                <Button type="button" variant="outline" disabled={busy} onClick={closeOverrides}>
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={closeOverrides}>
                   {t("关闭", "Close")}
                 </Button>
                 {dirty && (
                   <Button
                     type="button"
+                    size="sm"
                     disabled={busy || Object.values(draft).some((v) => !v.trim() || /\s/.test(v))}
                     onClick={() => save()}
                   >
@@ -253,43 +288,44 @@ export function Sandbox() {
             </DialogContent>
           </Dialog>
           {!overridesOpen && message && <p role="status">{message}</p>}
-          <p>
-            {t("容器", "Containers")} · {sb.containers?.length ?? 0}　{sb.cpus} CPU · {sb.memory_mb} MiB
-          </p>
-          <label className="flex gap-2">
-            <input
-              type="checkbox"
-              checked={stats}
-              disabled={busy || dirty}
-              onChange={(e) => showStats(e.target.checked)}
-            />
-            {t("获取运行中容器的资源用量", "Include resource usage for running containers")}
-          </label>
-          {sb.containers?.map((c) => (
-            <div key={c.container_id || c.name} className="flex flex-wrap gap-3 border-t pt-2 text-xs">
-              <strong>{c.name || c.short_id}</strong> {c.state} · {c.image} · {c.scope} #{c.owner_id} ·{" "}
-              {t("活跃", "Active")} {c.active_runs ?? 0}
-              {stats && c.state === "running" && (
-                <span>
-                  {c.mem_usage_bytes === undefined && c.cpu_percent === undefined
-                    ? t("暂无采样", "No sample")
-                    : "CPU " +
-                      (c.cpu_percent ?? 0).toFixed(1) +
-                      "% · " +
-                      ((c.mem_usage_bytes ?? 0) / 1048576).toFixed(1) +
-                      " MiB"}
-                </span>
-              )}
-              {c.scope === "task" && c.owner_id && /^\d+$/.test(c.owner_id) && (
-                <a className="underline" href={`/tasks/?id=${c.owner_id}`}>
-                  {t("查看任务", "Open task")}
-                </a>
-              )}
+          {!!sb.containers?.length && (
+            <div className="space-y-2">
+              {sb.containers.map((c) => (
+                <ModuleRow
+                  key={c.container_id || c.name}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+                >
+                  <strong className="font-mono">{c.name || c.short_id}</strong>
+                  <Badge variant="outline">{c.state}</Badge>
+                  <span className="wrap-anywhere text-muted-foreground">
+                    {c.image} · {c.scope} #{c.owner_id}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {t("活跃", "Active")} {c.active_runs ?? 0}
+                  </span>
+                  {stats && c.state === "running" && (
+                    <span className="tabular-nums">
+                      {c.mem_usage_bytes === undefined && c.cpu_percent === undefined
+                        ? t("暂无采样", "No sample")
+                        : "CPU " +
+                          (c.cpu_percent ?? 0).toFixed(1) +
+                          "% · " +
+                          ((c.mem_usage_bytes ?? 0) / 1048576).toFixed(1) +
+                          " MiB"}
+                    </span>
+                  )}
+                  {c.scope === "task" && c.owner_id && /^\d+$/.test(c.owner_id) && (
+                    <a className="ml-auto underline" href={`/tasks/?id=${c.owner_id}`}>
+                      {t("查看任务", "Open task")}
+                    </a>
+                  )}
+                </ModuleRow>
+              ))}
             </div>
-          ))}
+          )}
         </>
       )}
-    </section>
+    </ModuleCard>
   );
 }
 
@@ -340,15 +376,20 @@ export function Logs() {
     if (seq !== undefined && follow && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
   }, [seq, follow]);
   return (
-    <section className={card}>
+    <ModuleCard
+      tone="slate"
+      title={t("实时日志", "Live logs")}
+      description={
+        <>
+          {connected ? t("实时连接", "Connected") : t("正在连接或重连…", "Connecting or retrying…")} ·{" "}
+          {t("最近 200 条", "Latest 200 entries")}
+        </>
+      }
+    >
       {status}
-      <p>
-        {connected ? t("实时连接", "Connected") : t("正在连接或重连…", "Connecting or retrying…")} ·{" "}
-        {t("最近 200 条", "Latest 200 entries")}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Input
-          className="sm:w-48"
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchField
+          className="sm:w-48 sm:max-w-none"
           aria-label={t("搜索日志", "Search logs")}
           placeholder={t("搜索日志", "Search logs")}
           value={query}
@@ -357,7 +398,7 @@ export function Logs() {
         {(["level", "tag"] as const).map((k) => (
           <select
             key={k}
-            className="max-w-44 rounded-md border bg-background px-2"
+            className={cn(selectClass, "w-auto max-w-44 px-2")}
             aria-label={k}
             value={k === "level" ? level : tag}
             onChange={(e) => (k === "level" ? choose : setTag)(e.target.value)}
@@ -368,10 +409,11 @@ export function Logs() {
             ))}
           </select>
         ))}
-        <Button variant="outline" onClick={() => toggle(!follow)}>
+        <Button size="sm" variant="outline" onClick={() => toggle(!follow)}>
           {follow ? t("暂停跟随", "Pause scroll") : t("回到底部", "Jump to bottom")}
         </Button>
         <Button
+          size="sm"
           variant="outline"
           disabled={!filtered.length}
           onClick={async () => {
@@ -398,14 +440,16 @@ export function Logs() {
         </Button>
       </div>
       {copyResult && <p role="status">{copyResult}</p>}
-      <div ref={ref} className="max-h-[60vh] space-y-1.5 overflow-auto bg-muted/30 p-3 font-mono text-xs">
+      <div ref={ref} className={`${moduleInsetClass} max-h-[60vh] space-y-1.5 overflow-auto p-3 font-mono text-xs`}>
         {filtered.map((l) => (
           <div key={l.seq}>
-            {new Date(l.ts).toLocaleTimeString()} [{l.level}] {l.tag} {l.text}
+            <span className="text-muted-foreground">{new Date(l.ts).toLocaleTimeString()}</span>{" "}
+            <span className={l.level === "error" ? "text-destructive" : undefined}>[{l.level}]</span>{" "}
+            <span className="text-muted-foreground">{l.tag}</span> {l.text}
           </div>
         ))}
       </div>
-    </section>
+    </ModuleCard>
   );
 }
 
@@ -498,68 +542,97 @@ export function Updates() {
     failed: t("失败", "Failed"),
   };
   return (
-    <section className={card}>
+    <ModuleCard
+      tone="emerald"
+      title={t("系统升级", "Updates")}
+      actions={
+        <span className="font-mono text-muted-foreground text-xs">
+          {t("当前版本", "Version")} {u.current_version}
+        </span>
+      }
+    >
       {status}
-      <h2 className="font-semibold">
-        {t("当前版本", "Version")} {u.current_version} · {u.repo}
-      </h2>
-      <p>
-        {u.checking ? t("检查中…", "Checking…") : phase[u.phase] || u.phase}{" "}
-        {u.progress_pct > 0 && `${u.progress_pct}%`} {u.last_checked_at && new Date(u.last_checked_at).toLocaleString()}
-      </p>
-      {target && (
-        <p role="status">
-          {verified ? t("重启后版本已核对", "Version verified") : `${t("目标版本", "Target")} ${target}`}
-          {error && t(" · 正在重连", " · reconnecting")}
-        </p>
-      )}
-      {expired && !verified && (
-        <div role="alert">
-          {t("尚未核对目标版本，请检查服务状态。", "Version not confirmed. Check service status.")}{" "}
-          <Button
-            onClick={() => {
-              expire(false);
-              refresh();
-            }}
-          >
-            {t("重新核对", "Verify again")}
-          </Button>
-        </div>
-      )}
-      {u.in_docker && (
-        <p>
-          {t(
-            "容器部署建议通过宿主机更新，容器内修改可能丢失。",
-            "Update container deployments on the host. In-container changes may be lost.",
+      <ModuleBlock title={u.repo}>
+        <p className="flex flex-wrap items-center gap-2">
+          <Badge variant={u.phase === "failed" ? "destructive" : u.checking || u.staging ? "secondary" : "outline"}>
+            {u.checking ? t("检查中…", "Checking…") : phase[u.phase] || u.phase}
+          </Badge>
+          {u.progress_pct > 0 && (
+            <span className="tabular-nums">
+              <progress className="h-1.5 w-24 accent-emerald-600" max={100} value={u.progress_pct} /> {u.progress_pct}%
+            </span>
+          )}
+          {u.last_checked_at && (
+            <span className="text-muted-foreground text-xs">
+              · {t("上次检查", "Checked")} {new Date(u.last_checked_at).toLocaleString()}
+            </span>
           )}
         </p>
-      )}
-      {!u.selfupdate_enabled && <p>{t("部署端未开启自升级", "Self-update disabled on host")}</p>}
-      {u.comparable === false && <p>{t("非发行版本，无法比较版本", "Not a comparable release build")}</p>}
+        {target && (
+          <p role="status">
+            {verified ? t("重启后版本已核对", "Version verified") : `${t("目标版本", "Target")} ${target}`}
+            {error && t(" · 正在重连", " · reconnecting")}
+          </p>
+        )}
+        {expired && !verified && (
+          <div role="alert" className="flex flex-wrap items-center gap-2">
+            {t("尚未核对目标版本，请检查服务状态。", "Version not confirmed. Check service status.")}{" "}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                expire(false);
+                refresh();
+              }}
+            >
+              {t("重新核对", "Verify again")}
+            </Button>
+          </div>
+        )}
+        {(u.in_docker || !u.selfupdate_enabled || u.comparable === false) && (
+          <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground text-xs">
+            {u.in_docker && (
+              <li>
+                {t(
+                  "容器部署建议通过宿主机更新，容器内修改可能丢失。",
+                  "Update container deployments on the host. In-container changes may be lost.",
+                )}
+              </li>
+            )}
+            {!u.selfupdate_enabled && <li>{t("部署端未开启自升级", "Self-update disabled on host")}</li>}
+            {u.comparable === false && <li>{t("非发行版本，无法比较版本", "Not a comparable release build")}</li>}
+          </ul>
+        )}
+      </ModuleBlock>
       {release && (
-        <div>
-          <strong>
-            {release.tag_name} ·{" "}
-            {u.update_available
-              ? t("可用更新", "Update available")
-              : u.comparable
-                ? t("已是最新", "Up to date")
-                : t("不可比较", "Unknown")}
-          </strong>
+        <ModuleBlock
+          title={
+            <>
+              {release.tag_name} ·{" "}
+              {u.update_available
+                ? t("可用更新", "Update available")
+                : u.comparable
+                  ? t("已是最新", "Up to date")
+                  : t("不可比较", "Unknown")}
+            </>
+          }
+        >
           <p className="max-h-56 overflow-auto whitespace-pre-wrap">{release.body}</p>
-        </div>
+        </ModuleBlock>
       )}
       {(note || u.last_error) && (
         <p role="status">{note || t("升级或检查失败，请重试。", "Check or staging failed. Retry.")}</p>
       )}
       <fieldset disabled={busy || u.staging || u.checking || u.phase === "staged" || !!error} className="space-y-3">
-        <details>
-          <summary>
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
             {t("更新代理", "Update proxy")} · {u.proxy_set ? t("已保存", "Saved") : t("未设置", "Unset")}
           </summary>
-          <label>
+          <label htmlFor="update-proxy" className="mt-3 grid gap-1.5">
             {t("本次使用，留空沿用已保存的代理", "Temporary override. Blank uses saved proxy.")}
             <Input
+              id="update-proxy"
               type={proxy.includes("@") ? "password" : "text"}
               autoComplete={proxy.includes("@") ? "new-password" : "off"}
               placeholder="http(s):// · socks5://"
@@ -568,23 +641,23 @@ export function Updates() {
             />
           </label>
           <div className="my-2 flex gap-2">
-            <Button variant="outline" disabled={!proxy.trim()} onClick={() => run("save")}>
+            <Button size="sm" variant="outline" disabled={!proxy.trim()} onClick={() => run("save")}>
               {t("保存代理", "Save proxy")}
             </Button>
-            <Button disabled={!u.proxy_set} variant="outline" onClick={() => run("clear")}>
+            <Button size="sm" variant="outline" disabled={!u.proxy_set} onClick={() => run("clear")}>
               {t("清除代理", "Clear proxy")}
             </Button>
           </div>
         </details>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => run("check")}>
+          <Button size="sm" variant="outline" onClick={() => run("check")}>
             {t("检查更新", "Check for updates")}
           </Button>
-          <Button disabled={!u.can_apply} onClick={() => run("apply")}>
+          <Button size="sm" disabled={!u.can_apply} onClick={() => run("apply")}>
             {t("下载并重启升级", "Apply & restart")}
           </Button>
         </div>
       </fieldset>
-    </section>
+    </ModuleCard>
   );
 }

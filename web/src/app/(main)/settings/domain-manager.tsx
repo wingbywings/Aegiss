@@ -8,6 +8,7 @@ import { ChevronRight, FolderPlus } from "lucide-react";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
 import { DeleteResource } from "@/components/console/delete-resource";
+import { ModuleCard, ModuleRow, moduleInsetClass } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,8 +17,9 @@ import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { type ProjectSummary, RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
-import { card, usePanel, useText } from "./common";
+import { usePanel, useText } from "./common";
 import { DomainAgents } from "./domain-agents";
 import { ProfileEditor } from "./domain-profile";
 import { MemoryAuditSettings } from "./memory-audit";
@@ -55,19 +57,17 @@ function DomainName({ project }: { project: ProjectSummary }) {
     }
   }
   return (
-    <form
-      className={card}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
-      <label className="font-medium" htmlFor="domain-name">
-        {t("领域名称", "Domain name")}
-      </label>
-      <div className="flex gap-2 mt-2">
+    <ModuleCard tone="slate" title={<label htmlFor="domain-name">{t("领域名称", "Domain name")}</label>}>
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
         <Input
           id="domain-name"
+          className="min-w-0 flex-1 basis-56"
           value={name}
           required
           maxLength={120}
@@ -77,12 +77,12 @@ function DomainName({ project }: { project: ProjectSummary }) {
             notice("");
           }}
         />
-        <Button variant="outline" type="submit" disabled={busy || !changed || !name.trim()}>
+        <Button variant="outline" size="sm" type="submit" disabled={busy || !changed || !name.trim()}>
           {t("重命名", "Rename")}
         </Button>
-      </div>
+      </form>
       {note && <p role="status">{note}</p>}
-    </form>
+    </ModuleCard>
   );
 }
 
@@ -117,9 +117,10 @@ function MCPVisibility({ project }: { project: ProjectSummary }) {
   }
 
   return (
-    <section className={card}>
-      <label htmlFor="mcp-visible" className="flex items-center justify-between gap-3">
-        <span className="font-semibold">{t("允许外部 MCP 客户端访问", "Allow external MCP clients")}</span>
+    <ModuleCard
+      tone="violet"
+      title={<label htmlFor="mcp-visible">{t("允许外部 MCP 客户端访问", "Allow external MCP clients")}</label>}
+      actions={
         <Switch
           id="mcp-visible"
           aria-describedby="mcp-visible-help"
@@ -127,15 +128,20 @@ function MCPVisibility({ project }: { project: ProjectSummary }) {
           disabled={busy}
           onCheckedChange={change}
         />
-      </label>
-      <p id="mcp-visible-help" className="text-xs text-muted-foreground">
+      }
+    >
+      <p id="mcp-visible-help" className="text-muted-foreground text-xs leading-relaxed">
         {t(
           "开启后，外部客户端可按令牌权限查看和操作本领域。关闭后，所有令牌均无法通过 MCP 访问本领域。本领域的 Agent 仍可使用已授权的 MCP 服务。",
           "When enabled, external clients can access this domain within their token permissions. Turning this off blocks MCP access for all tokens. Agents can still use their authorized MCP servers.",
         )}
       </p>
-      {error && <p role="alert">{error}</p>}
-    </section>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+    </ModuleCard>
   );
 }
 
@@ -210,11 +216,10 @@ function MemorySettings({ project }: { project: string }) {
   }
   return (
     <>
-      <section className={card}>
-        <h2 className="font-semibold">{t("记忆设置", "Memory settings")}</h2>
+      <ModuleCard tone="emerald" title={t("记忆设置", "Memory settings")}>
         {showDependencies && dependencies.status}
         {showDependencies && dependencies.data && !dependencies.error && (
-          <div className="flex flex-wrap items-center gap-2 text-sm">
+          <ModuleRow className="flex flex-wrap items-center gap-2">
             {dependencies.data.ready ? (
               <span className="text-muted-foreground">
                 {t("记忆管理助手 · 首选模型", "Memory agent · Preferred model")} · {dependencies.data.model}
@@ -233,17 +238,17 @@ function MemorySettings({ project }: { project: string }) {
                 </a>
               </>
             )}
-            <Button size="xs" variant="outline" onClick={dependencies.refresh}>
+            <Button size="xs" variant="outline" className="ml-auto" onClick={dependencies.refresh}>
               {t("重新检查", "Recheck")}
             </Button>
-          </div>
+          </ModuleRow>
         )}
         {status}
         {data && (
           <>
             <label
               htmlFor="memory-recall"
-              className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-3.5 has-disabled:cursor-wait"
+              className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-background/70 bg-background/75 px-4 py-3.5 has-disabled:cursor-wait dark:border-white/10 dark:bg-background/40"
             >
               <span className="flex flex-wrap items-center gap-2">
                 <span id="memory-recall-label" className="font-semibold text-base">
@@ -276,7 +281,7 @@ function MemorySettings({ project }: { project: string }) {
                     "Turning off recall pauses automatic extraction and cancels unfinished checks. Saved settings apply again when recall resumes.",
                   )}
                 </p>
-                <label className="flex items-center gap-2">
+                <label className="flex min-h-9 items-center gap-2">
                   <input
                     type="checkbox"
                     checked={data.extract}
@@ -300,7 +305,7 @@ function MemorySettings({ project }: { project: string }) {
             {t("保存失败，请核对最新设置后重试。", "Save failed. Review the current settings and retry.")}
           </p>
         )}
-      </section>
+      </ModuleCard>
       {data?.recall && (
         <MemoryAuditSettings
           project={project}
@@ -322,27 +327,34 @@ export function DomainList({ tab, target }: { tab: string; target?: string }) {
   const t = useText();
   if (!projects.length) return <EmptyDomain />;
   return (
-    <section className="overflow-hidden rounded-xl border bg-card text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-        <h2 className="font-semibold">
+    <ModuleCard
+      tone="violet"
+      title={
+        <>
           {t("领域列表", "Domains")} · {projects.length}
-        </h2>
+        </>
+      }
+      actions={
         <Button size="sm" onClick={openNewProject}>
           <FolderPlus />
           {copy.newProject}
         </Button>
-      </div>
+      }
+    >
       {target && (
-        <p className="px-4 pb-3 text-muted-foreground">
+        <p className="text-muted-foreground">
           {t(`请选择领域以查看「${target}」。`, `Select a domain to view ${target}.`)}
         </p>
       )}
-      <ul className="divide-y border-t">
+      <ul className="space-y-2">
         {projects.map((p) => (
-          <li key={p.id} className="flex items-center pr-3">
+          <li key={p.id} className="flex items-center gap-2">
             <Link
               href={`/settings/?tab=${tab}&project=${p.id}`}
-              className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted focus-visible:bg-muted"
+              className={cn(
+                moduleInsetClass,
+                "flex min-w-0 flex-1 items-center gap-3 p-3 transition-colors hover:bg-muted focus-visible:bg-muted",
+              )}
             >
               <span className="min-w-0 flex-1">
                 <span className="block font-medium [overflow-wrap:anywhere]">{p.name}</span>
@@ -358,12 +370,13 @@ export function DomainList({ tab, target }: { tab: string; target?: string }) {
           </li>
         ))}
       </ul>
-    </section>
+    </ModuleCard>
   );
 }
 
 export function DomainManager({ tab, project }: { tab: string; project: ProjectSummary }) {
   const projectId = String(project.id);
+  const t = useText();
   return (
     <div className="min-w-0 space-y-4" key={projectId}>
       {tab === "domains" && (
@@ -371,7 +384,16 @@ export function DomainManager({ tab, project }: { tab: string; project: ProjectS
           <DomainName project={project} />
           <MCPVisibility project={project} />
           <ProfileEditor project={projectId} />
-          <DeleteResource project={project} />
+          <ModuleCard
+            tone="rose"
+            title={t("删除领域", "Delete domain")}
+            description={t(
+              "删除后无法恢复。领域内有进行中的任务时需先终止任务。",
+              "Deletion cannot be undone. Stop running tasks in this domain first.",
+            )}
+          >
+            <DeleteResource project={project} />
+          </ModuleCard>
         </>
       )}
       {tab === "agents" && <DomainAgents project={projectId} />}

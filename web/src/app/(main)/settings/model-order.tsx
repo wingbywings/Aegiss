@@ -13,6 +13,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronDown, ChevronUp, GripVertical } from "lucide-react";
 
+import { moduleInsetClass } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import type { LLMProfile } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
@@ -83,7 +84,8 @@ export function ModelOrder({ items, disabled, onReorder, children, usable, rowCl
               key={p.id}
               aria-label={p.name}
               className={cn(
-                "flex min-w-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-xs",
+                moduleInsetClass,
+                "flex min-w-0 flex-wrap items-center gap-3 p-3 text-xs shadow-xs",
                 rowClassName?.(p),
               )}
             >
@@ -124,10 +126,12 @@ function ModelRow({
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
-        "relative rounded-xl border bg-card",
-        model.disabled && "bg-muted/40",
+        "relative min-w-0",
+        moduleInsetClass,
+        "shadow-xs",
+        model.disabled && "bg-muted/40 dark:bg-muted/40",
         className,
-        isDragging && "z-10 bg-card shadow-lg ring-1 ring-primary",
+        isDragging && "z-10 bg-card shadow-lg ring-1 ring-primary dark:bg-card",
       )}
     >
       <fieldset aria-label={model.name} className="flex min-w-0 items-center gap-2 p-3 pl-2 text-xs">

@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 
+import { FileCode2 } from "lucide-react";
+
+import { EmptyState, moduleInsetClass, SearchField } from "@/components/console/detail-layout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,9 +14,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { useDraftGuard } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 import { usePanel, useText } from "./common";
 
@@ -84,21 +87,21 @@ export function AgentSkills({ title, path, onClose }: { title: string; path: str
         </DialogHeader>
         {status}
         {data && !items.length && (
-          <p className="text-sm">
+          <EmptyState icon={FileCode2}>
             {t("暂无已启用的技能。", "No enabled skills yet.")}{" "}
             <a href="/skills/" target="_blank" rel="noreferrer" className="underline">
               {t("管理技能", "Manage skills")} ↗
             </a>
-            <Button variant="ghost" size="sm" onClick={refresh}>
+            <Button variant="outline" size="sm" onClick={refresh}>
               {t("刷新", "Refresh")}
             </Button>
-          </p>
+          </EmptyState>
         )}
         {!!items.length && (
           <>
             <div className="flex items-center gap-2">
-              <Input
-                type="search"
+              <SearchField
+                className="sm:max-w-none sm:flex-1"
                 aria-label={t("搜索技能", "Search skills")}
                 placeholder={t("搜索技能名称或描述", "Search by name or description")}
                 value={query}
@@ -115,7 +118,10 @@ export function AgentSkills({ title, path, onClose }: { title: string; path: str
               {matches.map((item) => (
                 <label
                   key={item.id}
-                  className="flex items-start gap-3 rounded-lg border p-3 has-checked:border-primary/50 has-checked:bg-primary/5"
+                  className={cn(
+                    moduleInsetClass,
+                    "flex items-start gap-3 p-3 shadow-xs transition-colors hover:bg-muted/50 has-checked:border-primary/50 has-checked:bg-primary/5",
+                  )}
                 >
                   <input
                     type="checkbox"
