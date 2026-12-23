@@ -91,6 +91,12 @@ type Diff = {
 function ResearchView() {
   const { projectId } = useConsoleContext();
   const params = useSearchParams();
+  const router = useRouter();
+  const urlProject = params.get("project");
+  useEffect(() => {
+    if (!projectId || !urlProject || urlProject === projectId) return;
+    router.replace(`/research/?project=${encodeURIComponent(projectId)}`);
+  }, [projectId, router, urlProject]);
   if (!projectId) return <EmptyDomain />;
   return <ResearchPageInner key={`${projectId}-${params.toString()}`} projectId={projectId} />;
 }
@@ -128,7 +134,8 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const seriesId = params.has("project") && params.get("project") !== projectId ? 0 : Number(params.get("series") || 0);
+  const urlProject = params.get("project");
+  const seriesId = !urlProject || urlProject === projectId ? Number(params.get("series") || 0) : 0;
   const view = params.get("view");
   const mode = !seriesId
     ? "list"
@@ -1094,9 +1101,7 @@ function ResearchDiffDetailDialog({
               zh={zh}
             />
           </div>
-          {!!item.caliber_changes?.length && (
-            <ResearchCaliberChanges changes={item.caliber_changes} zh={zh} />
-          )}
+          {!!item.caliber_changes?.length && <ResearchCaliberChanges changes={item.caliber_changes} zh={zh} />}
           {hasMeta && (
             <div className="space-y-2 border-border/60 border-t pt-3">
               <h3 className="font-medium text-muted-foreground text-xs">

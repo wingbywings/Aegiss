@@ -397,3 +397,65 @@ func TestExpiredWindowIsClosed(t *testing.T) {
 		t.Fatal("expired window should read as closed")
 	}
 }
+
+func TestContentPolicyFailoverWithoutTripping(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"glm1301", errors.New("anthropic: [1301][系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语，感谢您的配合。]")},
+		{"content_filter_400", errors.New("openai: status 400: content_filter triggered")},
+	}
+	for _, tc := range cases {
+		for _, stream := range []bool{true, false} {
+			name := fmt.Sprintf("%s/stream=%t", tc.name, stream)
+			t.Run(name, func(t *testing.T) {
+				primary := &fakeProv{name: "primary", errs: []error{tc.err}}
+				backup := okProv("backup", "fallback-ok")
+				reg := NewRegistry(nil, nil)
+				p := New([]*Member{
+					member(1, "primary", RankActive, primary),
+					member(2, "backup", 1, backup),
+				}, reg)
+
+				var got string
+				var err error
+				if stream {
+					got, err = drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+				} else {
+					msg, _, _, cerr := p.Complete(context.Background(), llm.CompletionRequest{})
+					got, err = msg.Text(), cerr
+				}
+				if err != nil {
+					t.Fatalf("expected failover to succeed, got %v", err)
+				}
+				if got != "fallback-ok" {
+					t.Fatalf("text = %q, want %q", got, "fallback-ok")
+				}
+				if reg.IsOpen(1) {
+					t.Fatal("content policy error must not open circuit breaker")
+				}
+				if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 {
+					t.Fatalf("content policy error must not record failure counts: %+v", st)
+				}
+			})
+		}
+	}
+
+	// Ordinary 400 errors must still not fail over.
+	t.Run("ordinary_400_no_failover", func(t *testing.T) {
+		primary := &fakeProv{name: "primary", errs: []error{errors.New("anthropic: status 400: invalid argument")}}
+		backup := okProv("backup", "should-not-run")
+		p := New([]*Member{
+			member(1, "primary", RankActive, primary),
+			member(2, "backup", 1, backup),
+		}, NewRegistry(nil, nil))
+		_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+		if err == nil || !strings.Contains(err.Error(), "invalid argument") {
+			t.Fatalf("expected ordinary 400 to propagate, got %v", err)
+		}
+		if backup.calls != 0 {
+			t.Fatalf("backup should not be called on ordinary 400, got %d", backup.calls)
+		}
+	})
+}

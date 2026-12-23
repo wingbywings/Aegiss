@@ -119,9 +119,13 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				return
 			}
 			lastErr = failed
-			hard := isHardFailure(failed)
-			if p.health.Trip(m.ID, trimErr(failed), hard) {
-				log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(failed))
+			if isContentPolicyError(failed) {
+				log.Printf("[llmpool] 配置 %q(%s) 触发内容风控，单次请求故障转移（不熔断）：%s", m.Name, m.Model, trimErr(failed))
+			} else {
+				hard := isHardFailure(failed)
+				if p.health.Trip(m.ID, trimErr(failed), hard) {
+					log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(failed))
+				}
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
@@ -159,9 +163,13 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			return llm.Message{}, "", llm.Usage{}, err
 		}
 		lastErr = err
-		hard := isHardFailure(err)
-		if p.health.Trip(m.ID, trimErr(err), hard) {
-			log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(err))
+		if isContentPolicyError(err) {
+			log.Printf("[llmpool] 配置 %q(%s) 触发内容风控，单次请求故障转移（不熔断）：%s", m.Name, m.Model, trimErr(err))
+		} else {
+			hard := isHardFailure(err)
+			if p.health.Trip(m.ID, trimErr(err), hard) {
+				log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(err))
+			}
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
@@ -238,12 +246,39 @@ func statusOf(err error) int {
 	return code
 }
 
+// isContentPolicyError reports whether err is a provider content-moderation or
+// safety-filter rejection tied to the current request context rather than node health.
+func isContentPolicyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"[1301]",
+		"不安全或敏感内容",
+		"敏感内容",
+		"content_filter",
+		"content_policy_violation",
+		"content_management_policy",
+		"safety_filter",
+		"moderation_blocked",
+		"output_blocked_by_content_filter",
+	} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
-// pollute the run's termination diagnosis. Never on 400 either: a malformed or
-// over-long request fails identically everywhere.
+// pollute the run's termination diagnosis. Never on ordinary 400 either: a malformed
+// or over-long request fails identically everywhere. Content-policy rejections
+// (such as GLM 1301 or content_filter) do fail over for the single request without
+// tripping the primary profile's circuit breaker.
 func shouldFailover(ctx context.Context, err error) bool {
 	var denied interface{ LocalAdmissionDenied() }
 	if errors.As(err, &denied) {
@@ -254,6 +289,9 @@ func shouldFailover(ctx context.Context, err error) bool {
 	}
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	if isContentPolicyError(err) {
+		return true
 	}
 	switch code := statusOf(err); {
 	case code == 0:

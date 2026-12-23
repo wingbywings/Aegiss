@@ -61,12 +61,17 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	}
 	cfg := FromEnv()
 	timeout := cfg.ResolveTimeout(in.TimeoutMS)
+	var capNote string
+	if capLimit, note, ok := TimeoutCapFrom(ctx); ok && timeout > capLimit {
+		timeout = capLimit
+		capNote = note
+	}
 	if mgr := sandbox.Default(); mgr != nil {
 		if err := mgr.InitErr(); err != nil {
 			return actool.Errorf(fmt.Sprintf("Docker sandbox initialization failed: %v", err)), nil
 		}
 		if mgr.Enabled() {
-			return runGuardedBashSandbox(ctx, mgr, tc, cfg, in.Command, timeout, in.RunInBackground)
+			return runGuardedBashSandbox(ctx, mgr, tc, cfg, in.Command, timeout, capNote, in.RunInBackground)
 		}
 	}
 	if !hasWorkspace(ctx) && in.RunInBackground && tc != nil && tc.Tasks != nil && !actool.BackgroundTasksDisabled() {
@@ -112,7 +117,7 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 		return actool.Errorf(out + "\n\n" + FormatMemoryKilled(res.PeakMemoryBytes, res.MemoryLimitBytes, res.KilledByCgroup)), nil
 	}
 	if res.TimedOut {
-		return actool.Errorf(out + timeoutNote(timeout)), nil
+		return actool.Errorf(out + timeoutNoteWithHint(timeout, capNote)), nil
 	}
 	if ctx.Err() != nil {
 		return actool.Errorf("Error: " + ctx.Err().Error()), nil
@@ -150,7 +155,15 @@ func timeoutNote(limit time.Duration) string {
 	return fmt.Sprintf("\n\n[command timed out (configured limit %s)]", limit)
 }
 
-func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool.ToolContext, cfg Config, command string, timeout time.Duration, background bool) (actool.Result, error) {
+func timeoutNoteWithHint(limit time.Duration, hint string) string {
+	note := timeoutNote(limit)
+	if strings.TrimSpace(hint) != "" {
+		note += "\n" + strings.TrimSpace(hint)
+	}
+	return note
+}
+
+func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool.ToolContext, cfg Config, command string, timeout time.Duration, capNote string, background bool) (actool.Result, error) {
 	target, ok := sandbox.TargetFrom(ctx)
 	ephemeral := false
 	if !ok {
@@ -188,7 +201,7 @@ func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool
 		out += outputLimitNote
 	}
 	if res.TimedOut {
-		return actool.Errorf(out + timeoutNote(timeout)), nil
+		return actool.Errorf(out + timeoutNoteWithHint(timeout, capNote)), nil
 	}
 	if ctx.Err() != nil {
 		return actool.Errorf("Error: " + ctx.Err().Error()), nil

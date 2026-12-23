@@ -3,6 +3,7 @@
 package toolguard
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -12,19 +13,59 @@ import (
 )
 
 const (
-	EnvToolMemoryLimitMB = "AEGISS_TOOL_MEMORY_LIMIT_MB"
-	EnvToolTimeoutS      = "AEGISS_TOOL_TIMEOUT_S"
-	EnvToolPidsLimit     = "AEGISS_TOOL_PIDS_LIMIT"
-	EnvToolCgroupParent  = "AEGISS_TOOL_CGROUP_PARENT"
+	EnvToolMemoryLimitMB   = "AEGISS_TOOL_MEMORY_LIMIT_MB"
+	EnvToolTimeoutS        = "AEGISS_TOOL_TIMEOUT_S"
+	EnvPlannerToolTimeoutS = "AEGISS_PLANNER_TOOL_TIMEOUT_S"
+	EnvToolPidsLimit       = "AEGISS_TOOL_PIDS_LIMIT"
+	EnvToolCgroupParent    = "AEGISS_TOOL_CGROUP_PARENT"
 
-	DefaultToolMemoryLimitMB = 2048
-	DefaultToolTimeoutS      = 120
-	DefaultMaxToolTimeoutS   = 600
-	DefaultToolPidsLimit     = 256
-	DefaultPollInterval      = 200 * time.Millisecond
-	DefaultGrace             = 1 * time.Second
-	DefaultMaxOutputBytes    = 50 << 20 // 50 MiB, matching norma's background task cap
+	DefaultToolMemoryLimitMB   = 2048
+	DefaultToolTimeoutS        = 120
+	DefaultPlannerToolTimeoutS = 30
+	DefaultMaxToolTimeoutS     = 600
+	DefaultToolPidsLimit       = 256
+	DefaultPollInterval        = 200 * time.Millisecond
+	DefaultGrace               = 1 * time.Second
+	DefaultMaxOutputBytes      = 50 << 20 // 50 MiB, matching norma's background task cap
 )
+
+type timeoutCapKey struct{}
+
+type timeoutCap struct {
+	limit time.Duration
+	note  string
+}
+
+// PlannerTimeoutCapFromEnv returns the per-call Bash timeout ceiling for the
+// planner role, defaulting to 30 seconds when unset or invalid.
+func PlannerTimeoutCapFromEnv() time.Duration {
+	secs := parsePositiveInt(os.Getenv(EnvPlannerToolTimeoutS), DefaultPlannerToolTimeoutS)
+	if int64(secs) > math.MaxInt64/int64(time.Second) {
+		secs = DefaultPlannerToolTimeoutS
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// WithTimeoutCap attaches a per-call timeout ceiling and optional hint message
+// for guarded Bash invocations running under ctx.
+func WithTimeoutCap(ctx context.Context, limit time.Duration, note string) context.Context {
+	if limit <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, timeoutCapKey{}, timeoutCap{limit: limit, note: strings.TrimSpace(note)})
+}
+
+// TimeoutCapFrom returns the timeout ceiling attached to ctx, if any.
+func TimeoutCapFrom(ctx context.Context) (time.Duration, string, bool) {
+	if ctx == nil {
+		return 0, "", false
+	}
+	capVal, ok := ctx.Value(timeoutCapKey{}).(timeoutCap)
+	if !ok || capVal.limit <= 0 {
+		return 0, "", false
+	}
+	return capVal.limit, capVal.note, true
+}
 
 // Config controls per-command resource guards.
 type Config struct {

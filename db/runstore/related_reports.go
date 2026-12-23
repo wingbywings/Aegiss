@@ -217,8 +217,31 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return empty, err
 	}
-	if err != nil || !slices.Contains(RelatedTasks(request), source) {
+	if err != nil {
 		return empty, ErrReportUnauthorized
+	}
+	if !slices.Contains(RelatedTasks(request), source) {
+		var linked bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM public.research_periods cur
+ WHERE cur.project_id=$1 AND cur.exploration_id=$2
+ AND (
+   cur.source_exploration_id=$3
+   OR EXISTS (
+     SELECT 1 FROM public.research_periods prev
+     WHERE prev.project_id=cur.project_id
+       AND prev.series_id=cur.series_id
+       AND prev.exploration_id=$3
+       AND prev.period_no < cur.period_no
+   )
+ )
+)`, project, current, source).Scan(&linked)
+		if err != nil {
+			return empty, err
+		}
+		if !linked {
+			return empty, ErrReportUnauthorized
+		}
 	}
 	var raw []byte
 	var r TaskReport

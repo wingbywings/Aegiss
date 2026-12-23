@@ -33,6 +33,11 @@ func TestBashForeground(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.Flatten(), "timed out") {
 		t.Fatalf("missing timeout: %s", res.Flatten())
 	}
+	cappedCtx := WithTimeoutCap(context.Background(), 120*time.Millisecond, "Planner Bash is capped; delegate to a Worker via create_intent.")
+	res, _ = NewBash().Call(cappedCtx, []byte(`{"command":"sleep 10", "timeout_ms":5000}`), tc)
+	if !res.IsError || !strings.Contains(res.Flatten(), "configured limit 120ms") || !strings.Contains(res.Flatten(), "create_intent") {
+		t.Fatalf("missing timeout cap enforcement or hint: %s", res.Flatten())
+	}
 }
 
 func TestBashBackground(t *testing.T) {

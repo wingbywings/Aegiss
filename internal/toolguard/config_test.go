@@ -31,3 +31,25 @@ func TestConfigFromEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestPlannerTimeoutCapFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  string
+		want time.Duration
+	}{
+		{"default", "", 30 * time.Second},
+		{"override", "45", 45 * time.Second},
+		{"invalid", "abc", 30 * time.Second},
+		{"zero", "0", 30 * time.Second},
+		{"negative", "-5", 30 * time.Second},
+		{"overflow", "999999999999999999", 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvPlannerToolTimeoutS, tc.val)
+			if got := PlannerTimeoutCapFromEnv(); got != tc.want {
+				t.Fatalf("PlannerTimeoutCapFromEnv() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

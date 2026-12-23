@@ -109,7 +109,9 @@ function formatTaskControlError(err: unknown, locale: "zh" | "en"): string {
           ? "Worker 数量超过该周期研究计划允许的上限。"
           : "Worker count exceeds the limit configured in the recurring research plan.";
       case "revision_changed":
-        return locale === "zh" ? "任务状态已变更，请刷新页面后重试。" : "Task state has changed. Refresh the page and try again.";
+        return locale === "zh"
+          ? "任务状态已变更，请刷新页面后重试。"
+          : "Task state has changed. Refresh the page and try again.";
       default:
         return err.message;
     }

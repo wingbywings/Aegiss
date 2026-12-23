@@ -51,6 +51,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { consoleCopy } from "@/lib/console-i18n";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { useLocale } from "@/lib/locale";
+import { hrefAfterProjectDeleted, hrefAfterProjectSwitch } from "@/lib/project-switch";
 import {
   createProject,
   fetchHealth,
@@ -168,16 +169,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
 
   const setProjectId = useCallback((id: string) => {
     setProjectIdState(id);
-    if (window.location.pathname.replace(/\/$/, "") === "/tasks") {
-      window.history.replaceState(null, "", `/tasks/?project=${encodeURIComponent(id)}`);
-    } else {
-      const url = new URL(window.location.href);
-      if (url.pathname.startsWith("/chat")) url.searchParams.delete("agent");
-      if (url.searchParams.has("project") || url.pathname.startsWith("/settings")) {
-        url.searchParams.set("project", id);
-        window.history.replaceState(null, "", url);
-      }
-    }
+    const next = hrefAfterProjectSwitch(window.location.href, id);
+    if (next) window.history.replaceState(null, "", next);
     setMobileOpen(false);
     setLocalStorageValue(PROJECT_STORAGE_KEY, id);
   }, []);
@@ -264,20 +257,12 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     (id: string) => {
       setProjects((prev) => prev.filter((p) => p.id !== id));
       if (projectId === id) {
-        const next = projects.find((p) => p.id !== id)?.id ?? "";
-        setProjectIdState(next);
-        setLocalStorageValue(PROJECT_STORAGE_KEY, next);
+        const fallback = projects.find((p) => p.id !== id)?.id ?? "";
+        setProjectIdState(fallback);
+        setLocalStorageValue(PROJECT_STORAGE_KEY, fallback);
       }
-      const url = new URL(window.location.href);
-      if (url.searchParams.get("project") !== id) return;
-      if (url.pathname.startsWith("/settings")) {
-        window.history.replaceState(null, "", "/settings/?tab=domains");
-      } else {
-        url.searchParams.delete("project");
-        url.searchParams.delete("id");
-        url.searchParams.delete("agent");
-        window.history.replaceState(null, "", url);
-      }
+      const next = hrefAfterProjectDeleted(window.location.href, id);
+      if (next) window.history.replaceState(null, "", next);
     },
     [projectId, projects],
   );

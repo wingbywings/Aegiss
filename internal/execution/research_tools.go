@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 
 	"github.com/Autumn-27/norma/permission"
@@ -49,11 +50,16 @@ func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(toolError("Could not read current receipts", err)), nil
 			}
+			var priorHint string
+			if period.SourceExplorationID != nil && *period.SourceExplorationID > 0 {
+				priorHint = fmt.Sprintf(`Prior period report is available via domain_library({"source_task": %d}). Reuse verified endpoints, filters, category mappings and scripts instead of rediscovering them.`, *period.SourceExplorationID)
+			}
 			raw, _ := json.Marshal(struct {
-				Submission string                   `json:"submission"`
-				Receipts   []db.ResearchReceiptHint `json:"current_receipts"`
+				Submission      string                   `json:"submission"`
+				PriorReportHint string                   `json:"prior_report_hint,omitempty"`
+				Receipts        []db.ResearchReceiptHint `json:"current_receipts"`
 				*db.ResearchPeriod
-			}{researchInstructions, hints, period})
+			}{researchInstructions, priorHint, hints, period})
 			return actool.Text(string(raw)), nil
 		},
 	})
