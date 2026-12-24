@@ -14,6 +14,7 @@ __pycache__/
 web/node_modules/
 workers/browser/node_modules/
 scripts/sandbox-wdk/node_modules/
+scripts/sandbox-polymarket/node_modules/
 web/.next/
 web/tsconfig.tsbuildinfo
 web/next-env.d.ts

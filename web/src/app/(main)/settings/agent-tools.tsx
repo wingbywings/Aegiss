@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { moduleInsetClass, SearchField } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
@@ -10,6 +10,7 @@ import { type ChatAgent, RuntimeAPIError, runtimeMutate } from "@/lib/runtime-ap
 import { useDraftGuard } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 
+import { skillBindingsChannel } from "./agent-skills";
 import { usePanel, useText } from "./common";
 import { selectClass } from "./credential-panel";
 
@@ -19,8 +20,9 @@ type Choice = {
   description?: string;
   group: string;
   supported_by?: string[];
-  unavailable?: "role" | "automatic";
+  unavailable?: "role" | "automatic" | "skill";
   default_off?: boolean;
+  required_skill?: string;
 };
 type Catalog = {
   revision: number;
@@ -88,6 +90,9 @@ const labels: Record<string, string> = {
   list_research_series: "列出连续研究",
   get_research_series: "查看连续研究详情",
   create_research_series: "创建连续研究",
+  polymarket_market: "Polymarket 公开行情与市场研究（只读）",
+  polymarket_portfolio: "Polymarket 账户持仓与订单预览（只读）",
+  polymarket_trade: "Polymarket 下单交易与链上操作（写操作）",
 };
 
 export function useRoleTitles(): Record<string, string> {
@@ -123,6 +128,16 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
   const dirty = draft !== undefined;
   useDraftGuard(dirty, !role);
   const names = useRoleTitles();
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(skillBindingsChannel);
+    const onMessage = () => refresh();
+    channel.addEventListener("message", onMessage);
+    return () => {
+      channel.removeEventListener("message", onMessage);
+      channel.close();
+    };
+  }, [refresh]);
   function panel(content: React.ReactNode) {
     return (
       <Dialog
@@ -147,6 +162,7 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
     role: t("当前角色工具", "Current role tools"),
     workspace: t("工作区与通用工具", "Workspace & general"),
     domain: t("领域资源", "Domain resources"),
+    skill: t("技能专属工具", "Skill tools"),
     automatic: t("按需调用入口", "Deferred tool access"),
     other: t("其他角色工具", "Other roles’ tools"),
   };
@@ -154,6 +170,7 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
     disabled: t("已停用", "Disabled"),
     role: t("当前角色不支持", "Unsupported for this role"),
     automatic: t("自动", "Automatic"),
+    skill: t("需先关联技能", "Requires skill"),
   };
   function groupOf(c: Choice) {
     return c.unavailable === "role" && c.group === "role" ? "other" : c.group;
@@ -339,7 +356,11 @@ export function AgentTools({ project, agent, role, onClose }: ToolScope) {
                       <span className="block font-mono font-medium">
                         {c.name}{" "}
                         {c.unavailable && group !== "other" && (
-                          <Badge variant="outline">{reasons[c.unavailable]}</Badge>
+                          <Badge variant="outline">
+                            {c.unavailable === "skill" && c.required_skill
+                              ? t(`需先关联 ${c.required_skill} 技能`, `Link ${c.required_skill} skill first`)
+                              : reasons[c.unavailable]}
+                          </Badge>
                         )}{" "}
                       </span>
                       {c.supported_by?.length ? (

@@ -13,7 +13,7 @@ func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Catalog() error = %v", err)
 	}
-	var foundPW, foundBGW, foundWDK bool
+	var foundPW, foundBGW, foundWDK, foundPM bool
 	for _, entry := range entries {
 		if issues := entry.Manifest.CheckDependencies(true); len(issues) != 0 {
 			t.Fatalf("builtin %s has dependency issues: %+v", entry.Manifest.Name, issues)
@@ -51,9 +51,17 @@ func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
 			if len(entry.DefaultRoles) != 0 {
 				t.Fatalf("tether-wdk should have no default roles, got %v", entry.DefaultRoles)
 			}
+		case PolymarketName:
+			foundPM = true
+			if entry.DefaultState != "revoked" {
+				t.Fatalf("polymarket default state = %q, want revoked", entry.DefaultState)
+			}
+			if len(entry.DefaultRoles) != 0 {
+				t.Fatalf("polymarket should have no default roles, got %v", entry.DefaultRoles)
+			}
 		}
 	}
-	if !foundPW || !foundBGW || !foundWDK {
-		t.Fatalf("missing builtins: playwright=%v bitget-wallet=%v tether-wdk=%v", foundPW, foundBGW, foundWDK)
+	if !foundPW || !foundBGW || !foundWDK || !foundPM {
+		t.Fatalf("missing builtins: playwright=%v bitget-wallet=%v tether-wdk=%v polymarket=%v", foundPW, foundBGW, foundWDK, foundPM)
 	}
 }

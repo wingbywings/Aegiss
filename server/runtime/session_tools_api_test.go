@@ -6,6 +6,8 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/polymarket"
+	"github.com/wingbywings/Aegiss/skills"
 )
 
 func TestSessionToolCatalogByRole(t *testing.T) {
@@ -20,7 +22,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 		{"assistant", "Read", "spawn_task"},
 		{"reviewer", "Read", "spawn_task"},
 	} {
-		catalog := execution.SessionToolCatalog(tc.agent, api.roleToolCatalog())
+		catalog := execution.SessionToolCatalog(tc.agent, api.roleToolCatalog(), nil)
 		var keys []string
 		for _, c := range catalog {
 			if slices.Contains(keys, c.Key) {
@@ -34,7 +36,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 				t.Errorf("unexpected goal tool %s", c.Key)
 			}
 		}
-		for _, key := range []string{"set_goals", "add_constraint", "prove_goal", "record_fact", "spawn_task", "Read", "WebFetch", "web_search", "domain_knowledge", "Compress", "SearchExtraTools", "ExecuteExtraTool"} {
+		for _, key := range []string{"set_goals", "add_constraint", "prove_goal", "record_fact", "spawn_task", "Read", "WebFetch", "web_search", "domain_knowledge", "Compress", "SearchExtraTools", "ExecuteExtraTool", polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName} {
 			if !slices.Contains(keys, key) {
 				t.Errorf("%s catalog missing %s", tc.agent, key)
 			}
@@ -47,8 +49,59 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 		if validSessionTools(db.SessionTools{"Skill"}, catalog) || validSessionTools(db.SessionTools{"ExecuteExtraTool"}, catalog) || validSessionTools(db.SessionTools{"mcp:1:mcp__docs__read"}, catalog) {
 			t.Fatal("automatic tool can be enabled independently")
 		}
+		if validSessionTools(db.SessionTools{polymarket.MarketToolName}, catalog) || validSessionTools(db.SessionTools{polymarket.PortfolioToolName}, catalog) || validSessionTools(db.SessionTools{polymarket.TradeToolName}, catalog) {
+			t.Fatalf("polymarket tools must be rejected when polymarket skill is not linked (%s)", tc.agent)
+		}
 		if !validSessionTools(db.SessionTools{tc.allowed}, catalog) || validSessionTools(db.SessionTools{tc.denied}, catalog) || validSessionTools(db.SessionTools{tc.allowed, tc.allowed}, catalog) {
 			t.Errorf("invalid permissions for %s", tc.agent)
+		}
+	}
+}
+
+func TestSessionToolCatalogPolymarketSkillGating(t *testing.T) {
+	api := &aegissAPI{}
+	pmEnabled := map[string]bool{skills.PolymarketName: true}
+
+	workerCat := execution.SessionToolCatalog("worker", api.roleToolCatalog(), pmEnabled)
+	byKey := map[string]execution.SessionToolChoice{}
+	for _, c := range workerCat {
+		byKey[c.Key] = c
+	}
+	for _, key := range []string{polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName} {
+		c, ok := byKey[key]
+		if !ok {
+			t.Fatalf("missing %s", key)
+		}
+		if c.Group != "skill" || c.RequiredSkill != skills.PolymarketName {
+			t.Fatalf("unexpected metadata for %s: %+v", key, c)
+		}
+		if c.Unavailable != "" {
+			t.Fatalf("%s should be selectable when polymarket skill is linked, got unavailable=%q", key, c.Unavailable)
+		}
+	}
+	if byKey[polymarket.MarketToolName].DefaultOff {
+		t.Fatal("polymarket_market should be on by default once skill is linked")
+	}
+	if !byKey[polymarket.PortfolioToolName].DefaultOff || !byKey[polymarket.TradeToolName].DefaultOff {
+		t.Fatal("polymarket_portfolio and polymarket_trade must be default_off")
+	}
+	if !validSessionTools(db.SessionTools{polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName}, workerCat) {
+		t.Fatal("expected all three polymarket tools valid for worker with skill")
+	}
+
+	// Default selection (nil) allows market, denies portfolio and trade.
+	if !execution.SessionToolAllowed(nil, "worker", polymarket.MarketToolName) {
+		t.Fatal("expected polymarket_market allowed by default")
+	}
+	if execution.SessionToolAllowed(nil, "worker", polymarket.PortfolioToolName) || execution.SessionToolAllowed(nil, "worker", polymarket.TradeToolName) {
+		t.Fatal("expected polymarket_portfolio and polymarket_trade disabled by default")
+	}
+
+	// goals role keeps unavailable="role" even with polymarket skill enabled.
+	goalsCat := execution.SessionToolCatalog("goals", api.roleToolCatalog(), pmEnabled)
+	for _, c := range goalsCat {
+		if c.RequiredSkill == skills.PolymarketName && c.Unavailable != "role" {
+			t.Fatalf("goals role should keep %s unavailable=role, got %q", c.Key, c.Unavailable)
 		}
 	}
 }

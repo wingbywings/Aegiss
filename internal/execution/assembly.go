@@ -10,16 +10,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/polymarket"
 	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"github.com/wingbywings/Aegiss/internal/websearch"
+	"github.com/wingbywings/Aegiss/skills"
 	"gopkg.in/yaml.v3"
 )
 
@@ -279,6 +282,69 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		base = append(base, browser.tool())
 		closers = append(closers, browser)
 	}
+
+	var pmEnabledTools []string
+	if pmSkill, hasPM := granted[skills.PolymarketName]; hasPM && !goals {
+		allowMarket := SessionToolAllowed(selection, cfg.AgentRole, polymarket.MarketToolName)
+		allowPortfolio := SessionToolAllowed(selection, cfg.AgentRole, polymarket.PortfolioToolName)
+		allowTrade := SessionToolAllowed(selection, cfg.AgentRole, polymarket.TradeToolName)
+		if (allowPortfolio || allowTrade) && libRoot == "" && cfg.Store != nil && cfg.ProjectID > 0 && strings.TrimSpace(cfg.DataDir) != "" {
+			if synced, serr := SyncProjectLibraryMirror(ctx, cfg.Store, cfg.DataDir, cfg.ProjectID); serr != nil {
+				log.Printf("[polymarket] library mirror sync failed for project %d: %v", cfg.ProjectID, serr)
+			} else {
+				libRoot = synced
+			}
+		}
+		var pmOnce sync.Once
+		onPMUse := func() {
+			pmOnce.Do(func() {
+				if cfg.OnSkillLoad != nil && pmSkill.ID > 0 {
+					cfg.OnSkillLoad(pmSkill.ID, skills.PolymarketName)
+				}
+			})
+		}
+		liveAllowed := func(toolName string) func(context.Context) bool {
+			return func(rCtx context.Context) bool {
+				if cfg.Store == nil {
+					return true
+				}
+				if !cfg.Store.AgentHasEnabledSkill(rCtx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID, skills.PolymarketName) {
+					return false
+				}
+				liveSel, serr := cfg.Store.EffectiveSessionTools(rCtx, cfg.ProjectID, cfg.AgentRole)
+				if serr != nil {
+					return false
+				}
+				return SessionToolAllowed(liveSel, cfg.AgentRole, toolName)
+			}
+		}
+		basePMCfg := polymarket.ToolConfig{
+			ProjectID:   cfg.ProjectID,
+			DataDir:     cfg.DataDir,
+			WorkDir:     cfg.WorkDir,
+			LibraryRoot: libRoot,
+			Sandbox:     sb,
+			OnUse:       onPMUse,
+		}
+		if allowMarket {
+			c := basePMCfg
+			c.Allowed = liveAllowed(polymarket.MarketToolName)
+			base = append(base, polymarket.NewMarketTool(c))
+			pmEnabledTools = append(pmEnabledTools, polymarket.MarketToolName)
+		}
+		if allowPortfolio {
+			c := basePMCfg
+			c.Allowed = liveAllowed(polymarket.PortfolioToolName)
+			base = append(base, polymarket.NewPortfolioTool(c))
+			pmEnabledTools = append(pmEnabledTools, polymarket.PortfolioToolName)
+		}
+		if allowTrade {
+			c := basePMCfg
+			c.Allowed = liveAllowed(polymarket.TradeToolName)
+			base = append(base, polymarket.NewTradeTool(c))
+			pmEnabledTools = append(pmEnabledTools, polymarket.TradeToolName)
+		}
+	}
 	serverTools := map[string][]string{}
 	if cfg.Store != nil {
 		servers, err := cfg.Store.AgentMCPServers(ctx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID)
@@ -385,6 +451,13 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			} else if hasWalletSkill {
 				hint += "\nPriority rule: for any cryptocurrency wallet, balance, token price, security check, swap, transfer, `.bgwkey`, or on-chain task, invoke `Skill({\"name\":\"bitget-wallet\"})` and use the `bgw-wallet` CLI first."
 			}
+			if _, hasPM := granted[skills.PolymarketName]; hasPM {
+				if len(pmEnabledTools) > 0 {
+					hint += "\nPolymarket layered tools enabled in this session: `" + strings.Join(pmEnabledTools, "`, `") + "`. Use only these tools for Polymarket tasks."
+				} else {
+					hint += "\nPolymarket skill is linked, but no Polymarket tools (`polymarket_market`, `polymarket_portfolio`, `polymarket_trade`) are enabled in this agent's tool configuration."
+				}
+			}
 			domain += hint
 		}
 	}
@@ -394,7 +467,8 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		for i, t := range base {
 			_, mcp := t.(*boundMCPTool)
 			switch t.Name() {
-			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", "playwright_cli":
+			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", "playwright_cli",
+				polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName:
 			default:
 				if !mcp {
 					continue

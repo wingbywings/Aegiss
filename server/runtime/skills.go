@@ -31,9 +31,11 @@ type skillCandidateView struct {
 	BrowserCLIReady    bool                  `json:"browser_cli_ready,omitempty"`
 	WalletSandboxReady bool                  `json:"wallet_sandbox_ready,omitempty"`
 	WalletSandboxImage string                `json:"wallet_sandbox_image,omitempty"`
-	WDKSandboxReady    bool                  `json:"wdk_sandbox_ready,omitempty"`
-	WDKSandboxImage    string                `json:"wdk_sandbox_image,omitempty"`
-	State              string                `json:"state"`
+	WDKSandboxReady        bool                  `json:"wdk_sandbox_ready,omitempty"`
+	WDKSandboxImage        string                `json:"wdk_sandbox_image,omitempty"`
+	PolymarketSandboxReady bool                  `json:"polymarket_sandbox_ready,omitempty"`
+	PolymarketSandboxImage string                `json:"polymarket_sandbox_image,omitempty"`
+	State                  string                `json:"state"`
 	Issues          []resource.SkillIssue `json:"dependency_issues"`
 }
 
@@ -71,6 +73,14 @@ func (a *aegissAPI) skillView(project int64, candidate db.SkillCandidate) skillC
 			view.WDKSandboxReady = sb.WDKImageReady(context.Background())
 		} else {
 			view.WDKSandboxImage = "aegiss-sandbox-wdk:local"
+		}
+	}
+	if candidate.Builtin && candidate.Manifest.Name == skills.PolymarketName {
+		if sb := a.activeSandbox(); sb != nil {
+			view.PolymarketSandboxImage = sb.PolymarketImage()
+			view.PolymarketSandboxReady = sb.PolymarketImageReady(context.Background())
+		} else {
+			view.PolymarketSandboxImage = "aegiss-sandbox-polymarket:local"
 		}
 	}
 	return view

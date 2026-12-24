@@ -283,6 +283,8 @@ export type SkillItem = {
   wallet_sandbox_image?: string;
   wdk_sandbox_ready?: boolean;
   wdk_sandbox_image?: string;
+  polymarket_sandbox_ready?: boolean;
+  polymarket_sandbox_image?: string;
   dependency_issues?: { kind: string; name: string; reason: string }[];
   id: string;
   name?: string;

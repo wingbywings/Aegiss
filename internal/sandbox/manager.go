@@ -857,6 +857,30 @@ func (m *Manager) WDKImageReady(ctx context.Context) bool {
 	return true
 }
 
+// PolymarketImage returns the configured dedicated Polymarket sandbox image name.
+func (m *Manager) PolymarketImage() string {
+	cfg := m.Config()
+	if strings.TrimSpace(cfg.PolymarketImage) != "" {
+		return strings.TrimSpace(cfg.PolymarketImage)
+	}
+	return "aegiss-sandbox-polymarket:local"
+}
+
+// PolymarketImageReady reports whether the Polymarket sandbox image is present in Docker.
+func (m *Manager) PolymarketImageReady(ctx context.Context) bool {
+	if m == nil || !m.Enabled() || m.docker == nil {
+		return false
+	}
+	img := m.PolymarketImage()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := m.docker.InspectImage(cctx, img); err != nil {
+		log.Printf("[sandbox] polymarket image check (%s): %v", img, err)
+		return false
+	}
+	return true
+}
+
 // Ensure guarantees that target's sandbox container exists and is running.
 func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	if !m.Enabled() {

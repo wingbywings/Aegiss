@@ -370,6 +370,22 @@ export function WalletAuditDialog({
             <option value="sign_message">sign_message</option>
             <option value="tx_status">tx_status</option>
             <option value="order-status">order-status</option>
+            <option value="pm_list_wallets">pm_list_wallets</option>
+            <option value="pm_wallet_status">pm_wallet_status</option>
+            <option value="pm_get_my_positions">pm_get_my_positions</option>
+            <option value="pm_list_open_orders">pm_list_open_orders</option>
+            <option value="pm_list_trades">pm_list_trades</option>
+            <option value="pm_preview_order">pm_preview_order</option>
+            <option value="pm_setup_approvals">pm_setup_approvals</option>
+            <option value="pm_wrap_pusd">pm_wrap_pusd</option>
+            <option value="pm_unwrap_pusd">pm_unwrap_pusd</option>
+            <option value="pm_place_limit_order">pm_place_limit_order</option>
+            <option value="pm_place_market_order">pm_place_market_order</option>
+            <option value="pm_cancel_order">pm_cancel_order</option>
+            <option value="pm_cancel_all_orders">pm_cancel_all_orders</option>
+            <option value="pm_split">pm_split</option>
+            <option value="pm_merge">pm_merge</option>
+            <option value="pm_redeem">pm_redeem</option>
           </select>
           <Input
             className="h-8 w-28"

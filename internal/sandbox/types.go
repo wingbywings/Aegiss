@@ -69,6 +69,7 @@ type Config struct {
 	Image              string
 	WalletImage        string
 	WDKImage           string
+	PolymarketImage    string
 	Network            string
 	Runtime            string
 	DataDir            string
@@ -133,6 +134,10 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 	if wdkImage == "" {
 		wdkImage = "aegiss-sandbox-wdk:local"
 	}
+	polymarketImage := strings.TrimSpace(os.Getenv("AEGISS_POLYMARKET_SANDBOX_IMAGE"))
+	if polymarketImage == "" {
+		polymarketImage = "aegiss-sandbox-polymarket:local"
+	}
 	network := strings.TrimSpace(os.Getenv("AEGISS_SANDBOX_NETWORK"))
 	if network == "" {
 		network = "aegiss-sandbox"
@@ -160,6 +165,7 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 		Image:              image,
 		WalletImage:        walletImage,
 		WDKImage:           wdkImage,
+		PolymarketImage:    polymarketImage,
 		Network:            network,
 		Runtime:            strings.TrimSpace(os.Getenv("AEGISS_SANDBOX_RUNTIME")),
 		DataDir:            filepath.Clean(dataDir),

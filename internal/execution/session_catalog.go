@@ -3,20 +3,29 @@ package execution
 import (
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/polymarket"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"github.com/wingbywings/Aegiss/internal/websearch"
+	"github.com/wingbywings/Aegiss/skills"
 )
 
 // SessionToolChoice contains only model-facing metadata, never executable
 // definitions, connection settings or credentials.
 type SessionToolChoice struct {
-	Key         string   `json:"key"`
-	Name        string   `json:"name"`
-	Group       string   `json:"group"`
-	Description string   `json:"description,omitempty"`
-	Unavailable string   `json:"unavailable,omitempty"`
-	SupportedBy []string `json:"supported_by,omitempty"`
-	DefaultOff  bool     `json:"default_off,omitempty"`
+	Key           string   `json:"key"`
+	Name          string   `json:"name"`
+	Group         string   `json:"group"`
+	Description   string   `json:"description,omitempty"`
+	Unavailable   string   `json:"unavailable,omitempty"`
+	SupportedBy   []string `json:"supported_by,omitempty"`
+	DefaultOff    bool     `json:"default_off,omitempty"`
+	RequiredSkill string   `json:"required_skill,omitempty"`
+}
+
+// SkillToolDefaultOff reports skill-gated tools that stay disabled when the
+// agent follows defaults (even after linking the required skill).
+func SkillToolDefaultOff(name string) bool {
+	return polymarket.IsDefaultOff(name)
 }
 
 // MainAgentDefaultOff reports workspace tools that stay available for explicit
@@ -39,6 +48,9 @@ func SessionToolAllowed(selection db.SessionTools, role, name string) bool {
 	if role == "mainagent" && MainAgentDefaultOff(name) {
 		return false
 	}
+	if SkillToolDefaultOff(name) {
+		return false
+	}
 	return true
 }
 
@@ -46,6 +58,7 @@ func hostToolNames(tools []actool.CoreTool) map[string]bool {
 	names := map[string]bool{
 		"playwright_cli": true, "Skill": true, "TodoWrite": true, "Compress": true, "domain_library": true, knowledgeToolName: true,
 		"research_context": true, "research_submit": true, "research_status": true, "knowledge_cite": true,
+		polymarket.MarketToolName: true, polymarket.PortfolioToolName: true, polymarket.TradeToolName: true,
 		websearch.ToolName: true, actool.SearchExtraToolsName: true, actool.ExecuteExtraToolName: true,
 	}
 	for _, t := range tools {
@@ -62,7 +75,7 @@ type RoleTools struct {
 
 // SessionToolCatalog lists the union of all live session tools. A tool's presence
 // in this catalog does not grant the selected agent access to another role's handlers.
-func SessionToolCatalog(role string, roles []RoleTools) []SessionToolChoice {
+func SessionToolCatalog(role string, roles []RoleTools, enabledSkills map[string]bool) []SessionToolChoice {
 	var out []SessionToolChoice
 	byKey := map[string]int{}
 	for _, group := range roles {
@@ -110,6 +123,24 @@ func SessionToolCatalog(role string, roles []RoleTools) []SessionToolChoice {
 	add("domain", cfg.libraryTool(), cfg.knowledgeTool())
 	compress := SessionToolChoice{Key: "Compress", Name: "Compress", Group: "workspace", Unavailable: common}
 	out = append(out, compress)
+	// Skill-gated layered Polymarket tools (require linking the built-in polymarket skill first).
+	for _, meta := range polymarket.CatalogMeta() {
+		unavailable := ""
+		if role == "goals" || role == "memory" {
+			unavailable = "role"
+		} else if !enabledSkills[skills.PolymarketName] {
+			unavailable = "skill"
+		}
+		out = append(out, SessionToolChoice{
+			Key:           meta.Name,
+			Name:          meta.Name,
+			Group:         "skill",
+			Description:   meta.Description,
+			Unavailable:   unavailable,
+			DefaultOff:    meta.DefaultOff,
+			RequiredSkill: skills.PolymarketName,
+		})
+	}
 	// These two entry points appear as a pair when a deferred tool is loaded.
 	for _, tool := range []actool.CoreTool{actool.NewSearchExtraTools(nil, nil), actool.NewExecuteExtraTool(nil, nil)} {
 		out = append(out, SessionToolChoice{Key: tool.Name(), Name: tool.Name(), Description: tool.Description(), Group: "automatic", Unavailable: "automatic"})

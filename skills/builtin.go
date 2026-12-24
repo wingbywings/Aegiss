@@ -13,7 +13,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/resource"
 )
 
-//go:embed playwright-cli/SKILL.md playwright-cli/aegiss.json playwright-cli/references/*.md bitget-wallet/SKILL.md bitget-wallet/aegiss.json tether-wdk/SKILL.md tether-wdk/aegiss.json
+//go:embed playwright-cli/SKILL.md playwright-cli/aegiss.json playwright-cli/references/*.md bitget-wallet/SKILL.md bitget-wallet/aegiss.json tether-wdk/SKILL.md tether-wdk/aegiss.json polymarket/SKILL.md polymarket/aegiss.json
 var files embed.FS
 
 type Package struct {
@@ -27,6 +27,7 @@ const (
 	PlaywrightName   = "playwright-cli"
 	BitgetWalletName = "bitget-wallet"
 	TetherWDKName    = "tether-wdk"
+	PolymarketName   = "polymarket"
 )
 
 // Only explicitly reviewed versions can be upgraded in place. An older
@@ -49,6 +50,7 @@ var catalog = sync.OnceValues(func() ([]Builtin, error) {
 		{PlaywrightName, []string{"1", "2", "3"}, []string{"worker"}, "enabled"},
 		{BitgetWalletName, []string{"1", "2"}, nil, "revoked"},
 		{TetherWDKName, []string{"1"}, nil, "revoked"},
+		{PolymarketName, nil, nil, "revoked"},
 	} {
 		if seen[spec.name] {
 			return nil, resource.ErrSkillPackage

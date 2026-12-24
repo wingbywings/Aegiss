@@ -1,0 +1,11 @@
+{
+  "name": "aegiss-sandbox-polymarket",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Polymarket EOA portfolio and trading runner for Aegiss sandboxes",
+  "dependencies": {
+    "@polymarket/client": "0.24.0",
+    "viem": "^2.23.0"
+  }
+}

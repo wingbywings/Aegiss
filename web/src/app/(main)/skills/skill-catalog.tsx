@@ -480,6 +480,27 @@ export function SkillCatalog() {
                     </a>
                   </p>
                 )}
+                {sk.builtin && sk.manifest.name === "polymarket" && (
+                  <p className="text-muted-foreground text-xs">
+                    {sk.polymarket_sandbox_ready ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {zh
+                          ? `Polymarket 交易沙箱镜像就绪 (${sk.polymarket_sandbox_image ?? "aegiss-sandbox-polymarket:local"})`
+                          : `Polymarket trading sandbox ready (${sk.polymarket_sandbox_image ?? "aegiss-sandbox-polymarket:local"})`}
+                      </span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {zh
+                          ? `公开行情只读工具已可直接启用；如需使用持仓/交易工具请构建镜像 (${sk.polymarket_sandbox_image ?? "aegiss-sandbox-polymarket:local"})`
+                          : `Public market read-only tool works immediately; build image (${sk.polymarket_sandbox_image ?? "aegiss-sandbox-polymarket:local"}) to use portfolio/trade tools`}
+                      </span>
+                    )}
+                    {" · "}
+                    <a className="underline" href="/settings/?tab=roles">
+                      {zh ? "配置角色授权" : "Configure role access"}
+                    </a>
+                  </p>
+                )}
                 {sk.builtin && sk.manifest.name === "bitget-wallet" && (
                   <p className="text-muted-foreground text-xs">
                     {sk.wallet_sandbox_ready ? (

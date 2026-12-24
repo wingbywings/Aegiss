@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+# Dedicated Polymarket EOA portfolio & trading runner image for Aegiss sandboxes.
+# Uses official @polymarket/client (requires Node.js >= 24).
+# Compatible with non-root execution (1000:1000) and read-only rootfs (+ /workspace & /tmp tmpfs).
+FROM node:24-bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    jq \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -l sandbox -d /home/sandbox -m node \
+    && groupmod -n sandbox node \
+    && install -d -o 1000 -g 1000 -m 0755 /workspace \
+    && install -d -o 1000 -g 1000 -m 0755 /opt/aegiss-polymarket
+
+WORKDIR /opt/aegiss-polymarket
+COPY scripts/sandbox-polymarket/package.json scripts/sandbox-polymarket/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+COPY scripts/sandbox-polymarket/pm-runner.mjs ./pm-runner.mjs
+RUN chmod 0755 /opt/aegiss-polymarket/pm-runner.mjs \
+    && chown -R 1000:1000 /opt/aegiss-polymarket
+
+WORKDIR /workspace
+USER 1000:1000
+ENV HOME=/home/sandbox \
+    PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CMD ["sleep", "infinity"]

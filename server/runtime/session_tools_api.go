@@ -1,12 +1,14 @@
 package runtimeapi
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/agentrt"
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/skills"
 )
 
 // Build metadata from the real tool sets without connecting to a task or domain.
@@ -46,8 +48,12 @@ type sessionToolPanel struct {
 	Revision int                           `json:"revision"`
 }
 
-func (a *aegissAPI) loadToolCatalog(panel *sessionToolPanel) {
-	panel.Catalog = execution.SessionToolCatalog(panel.Agent, a.roleToolCatalog())
+func (a *aegissAPI) loadToolCatalog(ctx context.Context, project int64, panel *sessionToolPanel) {
+	enabledSkills := map[string]bool{}
+	if a.store != nil && a.store.AgentHasEnabledSkill(ctx, project, panel.Agent, 0, skills.PolymarketName) {
+		enabledSkills[skills.PolymarketName] = true
+	}
+	panel.Catalog = execution.SessionToolCatalog(panel.Agent, a.roleToolCatalog(), enabledSkills)
 	// Expand any previously saved category selections into individual checkboxes.
 	if panel.Tools != nil {
 		selected := db.SessionTools{}
@@ -99,7 +105,7 @@ func (a *aegissAPI) globalTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panel := sessionToolPanel{Agent: key, Tools: settings, Revision: revision}
-	a.loadToolCatalog(&panel)
+	a.loadToolCatalog(ctx, 0, &panel)
 	panel.serve(w, r, func(rev int, tools db.SessionTools) error { return a.store.SaveGlobalTools(ctx, key, rev, tools) })
 }
 
@@ -136,7 +142,7 @@ func (a *aegissAPI) sessionTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panel := sessionToolPanel{Agent: key, Agents: keys, Tools: settings, Revision: revision}
-	a.loadToolCatalog(&panel)
+	a.loadToolCatalog(ctx, project, &panel)
 	panel.serve(w, r, func(rev int, tools db.SessionTools) error {
 		return a.store.SaveSessionTools(ctx, project, rev, key, tools)
 	})
