@@ -285,6 +285,8 @@ export type SkillItem = {
   wdk_sandbox_image?: string;
   polymarket_sandbox_ready?: boolean;
   polymarket_sandbox_image?: string;
+  kalshi_credentials_ready?: boolean;
+  kalshi_credential_count?: number;
   dependency_issues?: { kind: string; name: string; reason: string }[];
   id: string;
   name?: string;

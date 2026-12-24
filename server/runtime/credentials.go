@@ -6,6 +6,7 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/credential"
+	"github.com/wingbywings/Aegiss/internal/kalshi"
 )
 
 func (a *aegissAPI) credentials(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +45,14 @@ func (a *aegissAPI) credentials(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, http.StatusUnprocessableEntity, "invalid_credential")
 		return
 	}
+	if input.Purpose == kalshi.CredentialPurpose {
+		parsed, err := kalshi.ParseCredentialPayload(value)
+		if err != nil {
+			aegissError(w, http.StatusUnprocessableEntity, "invalid_kalshi_credential")
+			return
+		}
+		parsed.Clear()
+	}
 	item, err := a.store.CreateCredential(r.Context(), a.vault, project, input.Name, input.Purpose, value, key)
 	if err != nil {
 		credentialError(w, err)
@@ -72,6 +81,19 @@ func (a *aegissAPI) rotateCredential(w http.ResponseWriter, r *http.Request) {
 	if len(value) == 0 || len(value) > credential.MaxSize {
 		aegissError(w, http.StatusUnprocessableEntity, "invalid_credential")
 		return
+	}
+	existing, err := a.store.GetCredential(r.Context(), project, id)
+	if err != nil {
+		credentialError(w, err)
+		return
+	}
+	if existing.Purpose == kalshi.CredentialPurpose {
+		parsed, perr := kalshi.ParseCredentialPayload(value)
+		if perr != nil {
+			aegissError(w, http.StatusUnprocessableEntity, "invalid_kalshi_credential")
+			return
+		}
+		parsed.Clear()
 	}
 	item, err := a.store.RotateCredential(r.Context(), a.vault, project, id, int64(version), value)
 	if err != nil {

@@ -13,7 +13,7 @@ func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Catalog() error = %v", err)
 	}
-	var foundPW, foundBGW, foundWDK, foundPM bool
+	var foundPW, foundBGW, foundWDK, foundPM, foundKS bool
 	for _, entry := range entries {
 		if issues := entry.Manifest.CheckDependencies(true); len(issues) != 0 {
 			t.Fatalf("builtin %s has dependency issues: %+v", entry.Manifest.Name, issues)
@@ -59,9 +59,17 @@ func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
 			if len(entry.DefaultRoles) != 0 {
 				t.Fatalf("polymarket should have no default roles, got %v", entry.DefaultRoles)
 			}
+		case KalshiName:
+			foundKS = true
+			if entry.DefaultState != "revoked" {
+				t.Fatalf("kalshi default state = %q, want revoked", entry.DefaultState)
+			}
+			if len(entry.DefaultRoles) != 0 {
+				t.Fatalf("kalshi should have no default roles, got %v", entry.DefaultRoles)
+			}
 		}
 	}
-	if !foundPW || !foundBGW || !foundWDK || !foundPM {
-		t.Fatalf("missing builtins: playwright=%v bitget-wallet=%v tether-wdk=%v polymarket=%v", foundPW, foundBGW, foundWDK, foundPM)
+	if !foundPW || !foundBGW || !foundWDK || !foundPM || !foundKS {
+		t.Fatalf("missing builtins: playwright=%v bitget-wallet=%v tether-wdk=%v polymarket=%v kalshi=%v", foundPW, foundBGW, foundWDK, foundPM, foundKS)
 	}
 }

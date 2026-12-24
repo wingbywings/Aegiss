@@ -14,6 +14,7 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/kalshi"
 	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/skills"
 	"gopkg.in/yaml.v3"
@@ -35,6 +36,8 @@ type skillCandidateView struct {
 	WDKSandboxImage        string                `json:"wdk_sandbox_image,omitempty"`
 	PolymarketSandboxReady bool                  `json:"polymarket_sandbox_ready,omitempty"`
 	PolymarketSandboxImage string                `json:"polymarket_sandbox_image,omitempty"`
+	KalshiCredentialsReady bool                  `json:"kalshi_credentials_ready,omitempty"`
+	KalshiCredentialCount  int                   `json:"kalshi_credential_count,omitempty"`
 	State                  string                `json:"state"`
 	Issues          []resource.SkillIssue `json:"dependency_issues"`
 }
@@ -81,6 +84,12 @@ func (a *aegissAPI) skillView(project int64, candidate db.SkillCandidate) skillC
 			view.PolymarketSandboxReady = sb.PolymarketImageReady(context.Background())
 		} else {
 			view.PolymarketSandboxImage = "aegiss-sandbox-polymarket:local"
+		}
+	}
+	if candidate.Builtin && candidate.Manifest.Name == skills.KalshiName && project > 0 && a.store != nil {
+		if creds, err := a.store.ListActiveCredentialsByPurpose(context.Background(), project, kalshi.CredentialPurpose); err == nil {
+			view.KalshiCredentialCount = len(creds)
+			view.KalshiCredentialsReady = len(creds) > 0
 		}
 	}
 	return view

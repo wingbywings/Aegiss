@@ -11,14 +11,14 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { Locale } from "@/lib/locale";
-import { listAllPages, type MCPServer, mcpPath, type ProjectSummary, runtimeMutate } from "@/lib/runtime-api";
+import { listAllPages, type MCPServer, mcpPath, type ProjectSummary, RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
 import { canLeaveSettings, useDraftGuard } from "@/lib/settings-navigation";
 
 import { mcpServicesPath } from "./settings-copy";
 export const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 
 type Credential = { id: string; name: string; purpose: string; version: number; revoked_at?: string };
-const purposes = ["http.bearer", "embedding.bearer"];
+const purposes = ["http.bearer", "embedding.bearer", "kalshi.api_key"];
 
 export function CredentialPanel({
   locale,
@@ -50,7 +50,9 @@ export function CredentialPanel({
   const [mode, setMode] = useState<"create" | Credential>();
   const rotation = mode && mode !== "create" ? mode : undefined;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string>("");
+  const [selectedPurpose, setSelectedPurpose] = useState<string>(purposes[0]);
+  const activePurpose = rotation ? rotation.purpose : selectedPurpose;
   const path = `/api/v1/projects/${project}/credentials`;
 
   useEffect(() => {
@@ -64,7 +66,7 @@ export function CredentialPanel({
         setServices(servers);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setError(true);
+        if (!abort.signal.aborted) setError(t("凭据加载失败。", "Failed to load credentials."));
       })
       .finally(() => {
         if (!abort.signal.aborted) {
@@ -78,8 +80,9 @@ export function CredentialPanel({
   function openModal(next: "create" | Credential) {
     if (busy) return;
     mark(false);
-    setError(false);
+    setError("");
     note("");
+    setSelectedPurpose(next === "create" ? purposes[0] : next.purpose);
     setMode(next);
   }
 
@@ -87,22 +90,31 @@ export function CredentialPanel({
     if (busy) return;
     if (dirty && !canLeaveSettings()) return;
     mark(false);
-    setError(false);
+    setError("");
     setMode(undefined);
   }
 
   async function applyChange(mutate: () => Promise<void>, message: string) {
     if (busy) return;
     setBusy(true);
-    setError(false);
+    setError("");
     note("");
     try {
       await mutate();
       setMode(undefined);
       setItems(await listAllPages<Credential>(path));
       note(message);
-    } catch {
-      setError(true);
+    } catch (err) {
+      if (err instanceof RuntimeAPIError && err.code === "invalid_kalshi_credential") {
+        setError(
+          t(
+            "Kalshi 凭据校验失败：请检查环境（demo/prod）、API Key ID 以及 Ed25519/RSA 私钥 PEM 格式。",
+            "Invalid Kalshi credential: verify env (demo/prod), API Key ID, and Ed25519/RSA private key PEM format.",
+          ),
+        );
+      } else {
+        setError(t("凭据操作失败，请核对输入并重新选择领域。", "Check your input and reselect the domain."));
+      }
     } finally {
       setBusy(false);
     }
@@ -120,9 +132,18 @@ export function CredentialPanel({
       return;
     void applyChange(
       async () => {
-        const input = Object.fromEntries(new FormData(form));
-        if (rotation) await runtimeMutate(`${path}/${rotation.id}`, { value: input.value }, "PUT", rotation.version);
-        else await runtimeMutate(path, input);
+        const raw = Object.fromEntries(new FormData(form));
+        const purpose = rotation ? rotation.purpose : String(raw.purpose ?? purposes[0]);
+        let payloadValue = String(raw.value ?? "");
+        if (purpose === "kalshi.api_key") {
+          payloadValue = JSON.stringify({
+            env: String(raw.kalshi_env ?? "demo").trim(),
+            api_key_id: String(raw.kalshi_api_key_id ?? "").trim(),
+            private_key_pem: String(raw.kalshi_private_key_pem ?? "").trim(),
+          });
+        }
+        if (rotation) await runtimeMutate(`${path}/${rotation.id}`, { value: payloadValue }, "PUT", rotation.version);
+        else await runtimeMutate(path, { name: raw.name, purpose, value: payloadValue });
         form.reset();
         mark(false);
       },
@@ -182,7 +203,7 @@ export function CredentialPanel({
       )}
       {!mode && error && (
         <p role="alert" className="text-destructive text-sm">
-          {t("凭据操作失败，请核对输入并重新选择领域。", "Check your input and reselect the domain.")}
+          {error}
         </p>
       )}
       {loaded && project && enabled && !items.length && (
@@ -246,7 +267,12 @@ export function CredentialPanel({
                   </label>
                   <label className="grid gap-1.5">
                     {t("用途", "Purpose")}
-                    <select className={selectClass} name="purpose">
+                    <select
+                      className={selectClass}
+                      name="purpose"
+                      value={selectedPurpose}
+                      onChange={(e) => setSelectedPurpose(e.target.value)}
+                    >
                       {purposes.map((p) => (
                         <option key={p}>{p}</option>
                       ))}
@@ -254,22 +280,66 @@ export function CredentialPanel({
                   </label>
                 </div>
               )}
-              <label htmlFor="credential-value" className="grid gap-1.5">
-                {t("凭据内容（支持多行私钥）", "Secret value (supports multiline keys)")}
-                <Textarea
-                  id="credential-value"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="[-webkit-text-security:disc]"
-                  required
-                  name="value"
-                  maxLength={16384}
-                  autoFocus={!!rotation}
-                />
-              </label>
+              {activePurpose === "kalshi.api_key" ? (
+                <div className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label htmlFor="kalshi-env" className="grid gap-1.5">
+                      {t("环境", "Environment")}
+                      <select id="kalshi-env" className={selectClass} name="kalshi_env" defaultValue="demo">
+                        <option value="demo">{t("Demo 沙箱（推荐演练）", "Demo sandbox")}</option>
+                        <option value="prod">{t("Production 实盘", "Production live")}</option>
+                      </select>
+                    </label>
+                    <label htmlFor="kalshi-api-key-id" className="grid gap-1.5">
+                      {t("API Key ID", "API Key ID")}
+                      <Input
+                        id="kalshi-api-key-id"
+                        name="kalshi_api_key_id"
+                        autoComplete="off"
+                        spellCheck={false}
+                        required
+                        autoFocus={!!rotation}
+                      />
+                    </label>
+                  </div>
+                  <label htmlFor="kalshi-private-key-pem" className="grid gap-1.5">
+                    {t("私钥 PEM（Ed25519 / RSA）", "Private key PEM (Ed25519 / RSA)")}
+                    <Textarea
+                      id="kalshi-private-key-pem"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="min-h-28 font-mono text-xs [-webkit-text-security:disc]"
+                      required
+                      name="kalshi_private_key_pem"
+                      maxLength={12000}
+                      placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"
+                    />
+                  </label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "仅在 Go 进程内存瞬时解密用于请求签名，不向 Agent 或沙箱暴露私钥。建议为 Demo 与 Prod 分别创建不同名称的凭据。",
+                      "Decrypted briefly in Go memory for request signing only; never exposed to agents or sandboxes. Use separate credential names for Demo and Prod.",
+                    )}
+                  </p>
+                </div>
+              ) : (
+                <label htmlFor="credential-value" className="grid gap-1.5">
+                  {t("凭据内容（支持多行私钥）", "Secret value (supports multiline keys)")}
+                  <Textarea
+                    id="credential-value"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="[-webkit-text-security:disc]"
+                    required
+                    name="value"
+                    maxLength={16384}
+                    autoFocus={!!rotation}
+                  />
+                </label>
+              )}
               {error && (
                 <p role="alert" className="text-destructive text-sm">
-                  {t("凭据操作失败，请核对输入并重新选择领域。", "Check your input and reselect the domain.")}
+                  {error}
                 </p>
               )}
               <DialogFooter>

@@ -1,0 +1,277 @@
+package kalshi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func testClientWithServers(t *testing.T, prodRead, prodTrade, demoRead, demoTrade http.HandlerFunc) *Client {
+	t.Helper()
+	var servers []*httptest.Server
+	mk := func(h http.HandlerFunc) string {
+		if h == nil {
+			h = func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "unexpected request to "+r.URL.String(), http.StatusInternalServerError)
+			}
+		}
+		s := httptest.NewServer(h)
+		servers = append(servers, s)
+		return s.URL + "/trade-api/v2"
+	}
+	c := &Client{
+		ProdReadURL:  mk(prodRead),
+		ProdTradeURL: mk(prodTrade),
+		DemoReadURL:  mk(demoRead),
+		DemoTradeURL: mk(demoTrade),
+		HTTPClient:   &http.Client{Timeout: 5 * time.Second},
+		Now:          func() time.Time { return time.UnixMilli(1700000000000) },
+	}
+	t.Cleanup(func() {
+		for _, s := range servers {
+			s.Close()
+		}
+	})
+	return c
+}
+
+func testCred(t *testing.T, env string) *ParsedCredential {
+	t.Helper()
+	_, pemKey := generateTestEd25519PEM(t)
+	raw, _ := json.Marshal(CredentialPayload{
+		Env:           env,
+		APIKeyID:      "key-" + env + "-123456",
+		PrivateKeyPEM: pemKey,
+	})
+	c, err := ParseCredentialPayload(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Clear)
+	return c
+}
+
+func TestReadTradeHostSeparationAndDemoRouting(t *testing.T) {
+	var demoReadCalls, demoTradeCalls atomic.Int32
+	c := testClientWithServers(t,
+		nil,
+		nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			demoReadCalls.Add(1)
+			if r.Method != http.MethodGet {
+				t.Errorf("expected GET on demo read host, got %s", r.Method)
+			}
+			if r.Header.Get("KALSHI-ACCESS-KEY") == "" || r.Header.Get("KALSHI-ACCESS-SIGNATURE") == "" {
+				t.Errorf("missing auth headers on private read")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"balance": 25000})
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			demoTradeCalls.Add(1)
+			if r.URL.Path != "/trade-api/v2/portfolio/events/orders" {
+				t.Errorf("expected V2 order path, got %s", r.URL.Path)
+			}
+			if r.Method != http.MethodPost {
+				t.Errorf("expected POST on demo trade host, got %s", r.Method)
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["side"] != "ask" || body["price"] != "0.6000" || body["count"] != "5.00" {
+				t.Errorf("unexpected V2 normalized body: %+v", body)
+			}
+			if body["client_order_id"] == "" {
+				t.Errorf("expected auto-generated client_order_id")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"order": map[string]any{"order_id": "ord-demo-1"}})
+		},
+	)
+
+	cred := testCred(t, EnvDemo)
+	if _, err := c.CallPortfolio(context.Background(), cred, "get_balance", nil); err != nil {
+		t.Fatalf("get_balance: %v", err)
+	}
+	_, orderID, err := c.CallTrade(context.Background(), cred, "place_order", map[string]any{
+		"ticker":  "KXTEST-26DEC",
+		"outcome": "no",
+		"action":  "buy",
+		"price":   0.40,
+		"count":   5,
+	})
+	if err != nil {
+		t.Fatalf("place_order: %v", err)
+	}
+	if orderID != "ord-demo-1" {
+		t.Fatalf("expected ord-demo-1, got %q", orderID)
+	}
+	if demoReadCalls.Load() != 1 || demoTradeCalls.Load() != 1 {
+		t.Fatalf("unexpected host call counts: read=%d trade=%d", demoReadCalls.Load(), demoTradeCalls.Load())
+	}
+}
+
+func TestOrderbookDerivationAndCandlesticksResolution(t *testing.T) {
+	c := testClientWithServers(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/trade-api/v2/markets/KXBTC-1/orderbook":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"orderbook_fp": map[string]any{
+						"yes_dollars": [][2]string{{"0.4500", "10.00"}, {"0.4000", "20.00"}},
+						"no_dollars":  [][2]string{{"0.5000", "15.00"}, {"0.4800", "30.00"}},
+					},
+				})
+			case "/trade-api/v2/markets/KXBTC-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"market": map[string]any{"ticker": "KXBTC-1", "event_ticker": "KXBTC-EVT"},
+				})
+			case "/trade-api/v2/events/KXBTC-EVT":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"event": map[string]any{"event_ticker": "KXBTC-EVT", "series_ticker": "KXBTC"},
+				})
+			case "/trade-api/v2/series/KXBTC/markets/KXBTC-1/candlesticks":
+				_ = json.NewEncoder(w).Encode(map[string]any{"candlesticks": []any{map[string]any{"end_period_ts": 1700000000}}})
+			case "/trade-api/v2/markets":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"markets": []map[string]any{
+						{"ticker": "KXBTC-1", "title": "Bitcoin above 100k?"},
+						{"ticker": "KXETH-1", "title": "Ethereum above 5k?"},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		},
+		nil, nil, nil,
+	)
+
+	obRaw, err := c.CallMarket(context.Background(), EnvProd, "get_orderbook", map[string]any{"ticker": "KXBTC-1"})
+	if err != nil {
+		t.Fatalf("get_orderbook: %v", err)
+	}
+	var ob struct {
+		Derived DerivedOrderbook `json:"derived"`
+	}
+	if err := json.Unmarshal(obRaw, &ob); err != nil {
+		t.Fatal(err)
+	}
+	if ob.Derived.BestYesBid != "0.4500" || ob.Derived.BestYesAsk != "0.5000" || ob.Derived.YesMidpoint != "0.4750" || ob.Derived.YesSpread != "0.0500" {
+		t.Fatalf("unexpected derived orderbook: %+v", ob.Derived)
+	}
+
+	csRaw, err := c.CallMarket(context.Background(), EnvProd, "get_candlesticks", map[string]any{
+		"ticker":          "KXBTC-1",
+		"period_interval": 60,
+		"start_ts":        "1699900000",
+		"end_ts":          "1700000000",
+	})
+	if err != nil || !strings.Contains(string(csRaw), "candlesticks") {
+		t.Fatalf("get_candlesticks failed: raw=%s err=%v", string(csRaw), err)
+	}
+
+	searchRaw, err := c.CallMarket(context.Background(), EnvProd, "search_markets", map[string]any{"query": "bitcoin"})
+	if err != nil {
+		t.Fatalf("search_markets: %v", err)
+	}
+	var sr struct {
+		MatchedCount int `json:"matched_count"`
+	}
+	_ = json.Unmarshal(searchRaw, &sr)
+	if sr.MatchedCount != 1 {
+		t.Fatalf("expected 1 match for bitcoin, got %d (%s)", sr.MatchedCount, string(searchRaw))
+	}
+}
+
+func TestPreviewOrderAndTradeActions(t *testing.T) {
+	var paths []string
+	c := testClientWithServers(t,
+		nil, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/trade-api/v2/markets/M1/orderbook":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"orderbook_fp": map[string]any{
+						"no_dollars": [][2]string{{"0.4500", "5.00"}}, // implies YES ask @ 0.5500
+					},
+				})
+			case "/trade-api/v2/portfolio/balance":
+				_ = json.NewEncoder(w).Encode(map[string]any{"balance": 5000}) // $50.00
+			default:
+				http.NotFound(w, r)
+			}
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.Method+" "+r.URL.Path)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		},
+	)
+	cred := testCred(t, EnvDemo)
+	prevRaw, err := c.CallPortfolio(context.Background(), cred, "preview_order", map[string]any{
+		"ticker":  "M1",
+		"outcome": "yes",
+		"action":  "buy",
+		"price":   0.56,
+		"count":   10,
+	})
+	if err != nil {
+		t.Fatalf("preview_order: %v", err)
+	}
+	var prev map[string]any
+	_ = json.Unmarshal(prevRaw, &prev)
+	if prev["sufficient_balance"] != true || prev["immediate_fillable_count"] != "5.00" || prev["will_rest_on_book_approx"] != true {
+		t.Fatalf("unexpected preview: %+v", prev)
+	}
+
+	_, _, err = c.CallTrade(context.Background(), cred, "amend_order", map[string]any{"order_id": "o1", "price": 0.52, "count": 8})
+	if err != nil {
+		t.Fatalf("amend_order: %v", err)
+	}
+	_, _, err = c.CallTrade(context.Background(), cred, "decrease_order", map[string]any{"order_id": "o1", "reduce_by": 2})
+	if err != nil {
+		t.Fatalf("decrease_order: %v", err)
+	}
+	_, _, err = c.CallTrade(context.Background(), cred, "cancel_order", map[string]any{"order_id": "o1"})
+	if err != nil {
+		t.Fatalf("cancel_order: %v", err)
+	}
+	_, _, err = c.CallTrade(context.Background(), cred, "cancel_all_orders", nil)
+	if err != nil {
+		t.Fatalf("cancel_all_orders: %v", err)
+	}
+	expected := []string{
+		"POST /trade-api/v2/portfolio/events/orders/o1/amend",
+		"POST /trade-api/v2/portfolio/events/orders/o1/decrease",
+		"DELETE /trade-api/v2/portfolio/events/orders/o1",
+		"DELETE /trade-api/v2/portfolio/events/orders",
+	}
+	if len(paths) != len(expected) {
+		t.Fatalf("unexpected trade paths: %v", paths)
+	}
+	for i := range expected {
+		if paths[i] != expected[i] {
+			t.Fatalf("paths[%d] = %q, want %q", i, paths[i], expected[i])
+		}
+	}
+}
+
+func TestGetRetries429(t *testing.T) {
+	var attempts atomic.Int32
+	c := testClientWithServers(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				http.Error(w, "rate limited", http.StatusTooManyRequests)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"exchange_active": true})
+		},
+		nil, nil, nil,
+	)
+	raw, err := c.CallMarket(context.Background(), EnvProd, "get_exchange_status", nil)
+	if err != nil || !strings.Contains(string(raw), "exchange_active") || attempts.Load() != 2 {
+		t.Fatalf("expected 429 retry success on attempt 2, got attempts=%d err=%v raw=%s", attempts.Load(), err, string(raw))
+	}
+}

@@ -167,6 +167,34 @@ func (s *AegissStore) ListCredentials(ctx context.Context, project, after int64,
 	return items, rows.Err()
 }
 
+// GetCredential returns metadata for a single project credential without decrypting it.
+func (s *AegissStore) GetCredential(ctx context.Context, project, id int64) (Credential, error) {
+	return scanCredential(s.pool.QueryRowContext(ctx, `SELECT `+credentialFields+` FROM public.project_credentials
+  WHERE project_id=$1 AND id=$2`, project, id))
+}
+
+// ListActiveCredentialsByPurpose lists non-revoked credentials matching purpose inside a project.
+func (s *AegissStore) ListActiveCredentialsByPurpose(ctx context.Context, project int64, purpose string) ([]Credential, error) {
+	if _, err := s.GetProject(ctx, project); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.QueryContext(ctx, `SELECT `+credentialFields+` FROM public.project_credentials
+  WHERE project_id=$1 AND purpose=$2 AND revoked_at IS NULL ORDER BY id ASC`, project, purpose)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Credential{}
+	for rows.Next() {
+		item, err := scanCredential(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s *AegissStore) RotateCredential(ctx context.Context, vault *credential.Vault, project, id, expected int64, value []byte) (Credential, error) {
 	if vault == nil {
 		return Credential{}, ErrCredentialVaultDisabled

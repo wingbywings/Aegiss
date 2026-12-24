@@ -16,6 +16,8 @@ import (
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/credential"
+	"github.com/wingbywings/Aegiss/internal/kalshi"
 	"github.com/wingbywings/Aegiss/internal/polymarket"
 	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
@@ -107,6 +109,7 @@ type AssemblyConfig struct {
 	KnowledgeFocusDetail   string
 	KnowledgeIndex         *db.KnowledgeIndex
 	Store                  *db.AegissStore
+	Vault                  *credential.Vault
 	Sandbox                *sandbox.Manager
 	DataDir                string
 	ProjectID              int64
@@ -345,6 +348,68 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			pmEnabledTools = append(pmEnabledTools, polymarket.TradeToolName)
 		}
 	}
+
+	var kalshiEnabledTools []string
+	if ksSkill, hasKS := granted[skills.KalshiName]; hasKS && !goals {
+		allowMarket := SessionToolAllowed(selection, cfg.AgentRole, kalshi.MarketToolName)
+		allowPortfolio := SessionToolAllowed(selection, cfg.AgentRole, kalshi.PortfolioToolName)
+		allowTrade := SessionToolAllowed(selection, cfg.AgentRole, kalshi.TradeToolName)
+		var ksOnce sync.Once
+		onKSUse := func() {
+			ksOnce.Do(func() {
+				if cfg.OnSkillLoad != nil && ksSkill.ID > 0 {
+					cfg.OnSkillLoad(ksSkill.ID, skills.KalshiName)
+				}
+			})
+		}
+		liveKSAllowed := func(toolName string) func(context.Context) bool {
+			return func(rCtx context.Context) bool {
+				if cfg.Store == nil {
+					return true
+				}
+				if !cfg.Store.AgentHasEnabledSkill(rCtx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID, skills.KalshiName) {
+					return false
+				}
+				liveSel, serr := cfg.Store.EffectiveSessionTools(rCtx, cfg.ProjectID, cfg.AgentRole)
+				if serr != nil {
+					return false
+				}
+				return SessionToolAllowed(liveSel, cfg.AgentRole, toolName)
+			}
+		}
+		vault := cfg.Vault
+		if vault == nil && cfg.CurrentEngine != nil {
+			vault = cfg.CurrentEngine().MCPVault
+		}
+		var resolver kalshi.CredentialResolver
+		if cfg.Store != nil && vault != nil && cfg.ProjectID > 0 {
+			resolver = &storeKalshiResolver{store: cfg.Store, vault: vault}
+		}
+		baseKSCfg := kalshi.ToolConfig{
+			ProjectID: cfg.ProjectID,
+			DataDir:   cfg.DataDir,
+			Resolver:  resolver,
+			OnUse:     onKSUse,
+		}
+		if allowMarket {
+			c := baseKSCfg
+			c.Allowed = liveKSAllowed(kalshi.MarketToolName)
+			base = append(base, kalshi.NewMarketTool(c))
+			kalshiEnabledTools = append(kalshiEnabledTools, kalshi.MarketToolName)
+		}
+		if allowPortfolio {
+			c := baseKSCfg
+			c.Allowed = liveKSAllowed(kalshi.PortfolioToolName)
+			base = append(base, kalshi.NewPortfolioTool(c))
+			kalshiEnabledTools = append(kalshiEnabledTools, kalshi.PortfolioToolName)
+		}
+		if allowTrade {
+			c := baseKSCfg
+			c.Allowed = liveKSAllowed(kalshi.TradeToolName)
+			base = append(base, kalshi.NewTradeTool(c))
+			kalshiEnabledTools = append(kalshiEnabledTools, kalshi.TradeToolName)
+		}
+	}
 	serverTools := map[string][]string{}
 	if cfg.Store != nil {
 		servers, err := cfg.Store.AgentMCPServers(ctx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID)
@@ -458,6 +523,13 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 					hint += "\nPolymarket skill is linked, but no Polymarket tools (`polymarket_market`, `polymarket_portfolio`, `polymarket_trade`) are enabled in this agent's tool configuration."
 				}
 			}
+			if _, hasKS := granted[skills.KalshiName]; hasKS {
+				if len(kalshiEnabledTools) > 0 {
+					hint += "\nKalshi layered tools enabled in this session: `" + strings.Join(kalshiEnabledTools, "`, `") + "`. Use only these tools for Kalshi tasks."
+				} else {
+					hint += "\nKalshi skill is linked, but no Kalshi tools (`kalshi_market`, `kalshi_portfolio`, `kalshi_trade`) are enabled in this agent's tool configuration."
+				}
+			}
 			domain += hint
 		}
 	}
@@ -468,7 +540,8 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			_, mcp := t.(*boundMCPTool)
 			switch t.Name() {
 			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", "playwright_cli",
-				polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName:
+				polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName,
+				kalshi.MarketToolName, kalshi.PortfolioToolName, kalshi.TradeToolName:
 			default:
 				if !mcp {
 					continue

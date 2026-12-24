@@ -386,6 +386,21 @@ export function WalletAuditDialog({
             <option value="pm_split">pm_split</option>
             <option value="pm_merge">pm_merge</option>
             <option value="pm_redeem">pm_redeem</option>
+            <option value="kalshi_list_accounts">kalshi_list_accounts</option>
+            <option value="kalshi_get_balance">kalshi_get_balance</option>
+            <option value="kalshi_get_positions">kalshi_get_positions</option>
+            <option value="kalshi_list_orders">kalshi_list_orders</option>
+            <option value="kalshi_get_order">kalshi_get_order</option>
+            <option value="kalshi_list_fills">kalshi_list_fills</option>
+            <option value="kalshi_list_settlements">kalshi_list_settlements</option>
+            <option value="kalshi_preview_order">kalshi_preview_order</option>
+            <option value="kalshi_place_order">kalshi_place_order</option>
+            <option value="kalshi_batch_place_orders">kalshi_batch_place_orders</option>
+            <option value="kalshi_amend_order">kalshi_amend_order</option>
+            <option value="kalshi_decrease_order">kalshi_decrease_order</option>
+            <option value="kalshi_cancel_order">kalshi_cancel_order</option>
+            <option value="kalshi_batch_cancel_orders">kalshi_batch_cancel_orders</option>
+            <option value="kalshi_cancel_all_orders">kalshi_cancel_all_orders</option>
           </select>
           <Input
             className="h-8 w-28"

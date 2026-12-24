@@ -6,6 +6,7 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/kalshi"
 	"github.com/wingbywings/Aegiss/internal/polymarket"
 	"github.com/wingbywings/Aegiss/skills"
 )
@@ -36,7 +37,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 				t.Errorf("unexpected goal tool %s", c.Key)
 			}
 		}
-		for _, key := range []string{"set_goals", "add_constraint", "prove_goal", "record_fact", "spawn_task", "Read", "WebFetch", "web_search", "domain_knowledge", "Compress", "SearchExtraTools", "ExecuteExtraTool", polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName} {
+		for _, key := range []string{"set_goals", "add_constraint", "prove_goal", "record_fact", "spawn_task", "Read", "WebFetch", "web_search", "domain_knowledge", "Compress", "SearchExtraTools", "ExecuteExtraTool", polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName, kalshi.MarketToolName, kalshi.PortfolioToolName, kalshi.TradeToolName} {
 			if !slices.Contains(keys, key) {
 				t.Errorf("%s catalog missing %s", tc.agent, key)
 			}
@@ -51,6 +52,9 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 		}
 		if validSessionTools(db.SessionTools{polymarket.MarketToolName}, catalog) || validSessionTools(db.SessionTools{polymarket.PortfolioToolName}, catalog) || validSessionTools(db.SessionTools{polymarket.TradeToolName}, catalog) {
 			t.Fatalf("polymarket tools must be rejected when polymarket skill is not linked (%s)", tc.agent)
+		}
+		if validSessionTools(db.SessionTools{kalshi.MarketToolName}, catalog) || validSessionTools(db.SessionTools{kalshi.PortfolioToolName}, catalog) || validSessionTools(db.SessionTools{kalshi.TradeToolName}, catalog) {
+			t.Fatalf("kalshi tools must be rejected when kalshi skill is not linked (%s)", tc.agent)
 		}
 		if !validSessionTools(db.SessionTools{tc.allowed}, catalog) || validSessionTools(db.SessionTools{tc.denied}, catalog) || validSessionTools(db.SessionTools{tc.allowed, tc.allowed}, catalog) {
 			t.Errorf("invalid permissions for %s", tc.agent)
@@ -101,6 +105,53 @@ func TestSessionToolCatalogPolymarketSkillGating(t *testing.T) {
 	goalsCat := execution.SessionToolCatalog("goals", api.roleToolCatalog(), pmEnabled)
 	for _, c := range goalsCat {
 		if c.RequiredSkill == skills.PolymarketName && c.Unavailable != "role" {
+			t.Fatalf("goals role should keep %s unavailable=role, got %q", c.Key, c.Unavailable)
+		}
+	}
+}
+
+func TestSessionToolCatalogKalshiSkillGating(t *testing.T) {
+	api := &aegissAPI{}
+	ksEnabled := map[string]bool{skills.KalshiName: true}
+
+	for _, role := range []string{"assistant", "worker"} {
+		cat := execution.SessionToolCatalog(role, api.roleToolCatalog(), ksEnabled)
+		byKey := map[string]execution.SessionToolChoice{}
+		for _, c := range cat {
+			byKey[c.Key] = c
+		}
+		for _, key := range []string{kalshi.MarketToolName, kalshi.PortfolioToolName, kalshi.TradeToolName} {
+			c, ok := byKey[key]
+			if !ok {
+				t.Fatalf("missing %s for role %s", key, role)
+			}
+			if c.Group != "skill" || c.RequiredSkill != skills.KalshiName {
+				t.Fatalf("unexpected metadata for %s: %+v", key, c)
+			}
+			if c.Unavailable != "" {
+				t.Fatalf("%s should be selectable for %s when kalshi skill is linked, got unavailable=%q", key, role, c.Unavailable)
+			}
+		}
+		if byKey[kalshi.MarketToolName].DefaultOff {
+			t.Fatalf("kalshi_market should be on by default once skill is linked (%s)", role)
+		}
+		if !byKey[kalshi.PortfolioToolName].DefaultOff || !byKey[kalshi.TradeToolName].DefaultOff {
+			t.Fatalf("kalshi_portfolio and kalshi_trade must be default_off (%s)", role)
+		}
+		if !validSessionTools(db.SessionTools{kalshi.MarketToolName, kalshi.PortfolioToolName, kalshi.TradeToolName}, cat) {
+			t.Fatalf("expected all three kalshi tools valid for %s with skill", role)
+		}
+		if !execution.SessionToolAllowed(nil, role, kalshi.MarketToolName) {
+			t.Fatalf("expected kalshi_market allowed by default (%s)", role)
+		}
+		if execution.SessionToolAllowed(nil, role, kalshi.PortfolioToolName) || execution.SessionToolAllowed(nil, role, kalshi.TradeToolName) {
+			t.Fatalf("expected kalshi_portfolio and kalshi_trade disabled by default (%s)", role)
+		}
+	}
+
+	goalsCat := execution.SessionToolCatalog("goals", api.roleToolCatalog(), ksEnabled)
+	for _, c := range goalsCat {
+		if c.RequiredSkill == skills.KalshiName && c.Unavailable != "role" {
 			t.Fatalf("goals role should keep %s unavailable=role, got %q", c.Key, c.Unavailable)
 		}
 	}

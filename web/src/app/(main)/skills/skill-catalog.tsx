@@ -501,6 +501,31 @@ export function SkillCatalog() {
                     </a>
                   </p>
                 )}
+                {sk.builtin && sk.manifest.name === "kalshi" && (
+                  <p className="text-muted-foreground text-xs">
+                    {sk.kalshi_credentials_ready ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {zh
+                          ? `纯 Go 原生运行时（零额外镜像）· 当前领域已配置 ${sk.kalshi_credential_count ?? 1} 个 Kalshi 凭据`
+                          : `Native Go runtime (no extra image) · ${sk.kalshi_credential_count ?? 1} Kalshi credential(s) configured`}
+                      </span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {zh
+                          ? "纯 Go 原生运行时（零额外镜像）· 公开行情可直接使用；如需持仓/交易请在领域凭据添加 kalshi.api_key"
+                          : "Native Go runtime (no extra image) · Public market tool works immediately; add kalshi.api_key in Domain credentials for portfolio/trade"}
+                      </span>
+                    )}
+                    {" · "}
+                    <a className="underline" href="/settings/?tab=credentials">
+                      {zh ? "配置领域凭据" : "Domain credentials"}
+                    </a>
+                    {" · "}
+                    <a className="underline" href="/settings/?tab=roles">
+                      {zh ? "配置角色授权" : "Configure role access"}
+                    </a>
+                  </p>
+                )}
                 {sk.builtin && sk.manifest.name === "bitget-wallet" && (
                   <p className="text-muted-foreground text-xs">
                     {sk.wallet_sandbox_ready ? (

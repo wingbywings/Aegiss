@@ -93,6 +93,9 @@ const labels: Record<string, string> = {
   polymarket_market: "Polymarket 公开行情与市场研究（只读）",
   polymarket_portfolio: "Polymarket 账户持仓与订单预览（只读）",
   polymarket_trade: "Polymarket 下单交易与链上操作（写操作）",
+  kalshi_market: "Kalshi 公开行情与市场研究（只读）",
+  kalshi_portfolio: "Kalshi 账户持仓与订单预览（只读）",
+  kalshi_trade: "Kalshi 下单交易与订单管理（写操作）",
 };
 
 export function useRoleTitles(): Record<string, string> {

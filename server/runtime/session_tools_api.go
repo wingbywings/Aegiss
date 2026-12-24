@@ -50,8 +50,12 @@ type sessionToolPanel struct {
 
 func (a *aegissAPI) loadToolCatalog(ctx context.Context, project int64, panel *sessionToolPanel) {
 	enabledSkills := map[string]bool{}
-	if a.store != nil && a.store.AgentHasEnabledSkill(ctx, project, panel.Agent, 0, skills.PolymarketName) {
-		enabledSkills[skills.PolymarketName] = true
+	if a.store != nil {
+		for _, skillName := range []string{skills.PolymarketName, skills.KalshiName} {
+			if a.store.AgentHasEnabledSkill(ctx, project, panel.Agent, 0, skillName) {
+				enabledSkills[skillName] = true
+			}
+		}
 	}
 	panel.Catalog = execution.SessionToolCatalog(panel.Agent, a.roleToolCatalog(), enabledSkills)
 	// Expand any previously saved category selections into individual checkboxes.
