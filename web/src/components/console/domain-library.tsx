@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { consoleCopy } from "@/lib/console-i18n";
+import { Textarea } from "@/components/ui/textarea";
 import { type DocumentSegment, isMarkdownFile, readDocumentPage } from "@/lib/file-preview";
 import { useLocale } from "@/lib/locale";
 import { type Exploration, RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
@@ -22,6 +22,19 @@ import { ArtifactImport, type ImportSource } from "./artifact-import";
 import { MarkdownFileView } from "./markdown-file-view";
 import { materialError } from "./material-upload";
 import { artifactKindLabel } from "./task-dependencies";
+import { CopyAddressButton } from "./wallet-panel";
+
+function parseWalletSummary(summary: string): { alias?: string; evm?: string; sol?: string; note?: string } | null {
+  if (!summary || !summary.startsWith("Wallet: ")) return null;
+  const out: { alias?: string; evm?: string; sol?: string; note?: string } = {};
+  for (const seg of summary.split(" | ")) {
+    if (seg.startsWith("Wallet: ")) out.alias = seg.slice(8).trim();
+    else if (seg.startsWith("EVM: ")) out.evm = seg.slice(5).trim();
+    else if (seg.startsWith("SOL: ")) out.sol = seg.slice(5).trim();
+    else if (seg.startsWith("Note: ")) out.note = seg.slice(6).trim();
+  }
+  return out.alias ? out : null;
+}
 
 type Props = {
   onImported?: (message: string) => void;
@@ -30,7 +43,6 @@ type Props = {
   current?: Exploration;
   fileChanges?: number;
   onChanged?: () => void;
-  embedded?: boolean;
 };
 type Item = ImportSource & {
   summary: string;
@@ -204,7 +216,7 @@ export function PublishArtifact({ project, task, path, disabled }: Props & { pat
           variant="outline"
           onClick={() => {
             setDialogError("");
-            setKind("");
+            setKind(path.toLowerCase().endsWith(".bgwkey") ? "wallet" : "");
             setName(path.split("/").pop() ?? "");
             toggle(true);
           }}
@@ -276,11 +288,12 @@ export function PublishArtifact({ project, task, path, disabled }: Props & { pat
                 name="artifactKind"
                 className="h-9 rounded-md border bg-background px-2"
                 value={kind}
-                onChange={(e) => setKind(e.target.value)}
+                onChange={(e) => setKind(e.target.value as "file" | "material" | "wallet")}
               >
                 <option value="">{t("自动识别（按文件名）", "Automatic (by filename)")}</option>
                 <option value="material">{t("资料 · 供其他任务引用", "Material · reference from other tasks")}</option>
                 <option value="file">{t("文件 / 程序 · 导入工作区", "File / program · import to workspace")}</option>
+                <option value="wallet">{t("钱包 · .bgwkey（仅暴露公开地址）", "Wallet · .bgwkey (public addresses only)")}</option>
               </select>
             </label>
             <label htmlFor={`artifact-summary-${project}`} className="grid gap-1.5">
@@ -322,14 +335,7 @@ export function PublishArtifact({ project, task, path, disabled }: Props & { pat
 }
 
 export function ArtifactLibrary(props: Props) {
-  const { locale } = useLocale();
-  if (!props.task || props.embedded) return <ArtifactList key={props.task ?? props.project} {...props} />;
-  return (
-    <details className="min-w-0 rounded-xl border bg-card p-4 text-sm">
-      <summary className="cursor-pointer font-medium">{consoleCopy[locale].navArtifacts}</summary>
-      <ArtifactList key={props.task} {...props} />
-    </details>
-  );
+  return <ArtifactList key={props.project} {...props} />;
 }
 
 export function WorkspaceArtifactPicker({
@@ -356,8 +362,8 @@ export function WorkspaceArtifactPicker({
             </DialogTitle>
             <DialogDescription>
               {t(
-                "选择同领域的文件或程序，导入当前任务的工作区根目录。文档请在任务成果库中引用。",
-                "Import files or programs from this domain to the task workspace root. Pin documents in the task library.",
+                "选择同领域的文件或程序，复制到当前任务的工作区根目录。",
+                "Copy files or programs from this domain into the task workspace root.",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -377,6 +383,186 @@ export function WorkspaceArtifactPicker({
   );
 }
 
+function isEditableTextArtifact(path: string, textSize?: number) {
+  if (textSize == null) return false;
+  return /\.(txt|md|markdown|csv|tsv|json|jsonl|yaml|yml|xml|html|htm|py|sh|js|ts|tsx|jsx|go|sql|ini|toml|log)$/i.test(
+    path,
+  );
+}
+
+function EditArtifactDialog({
+  project,
+  item,
+  onClose,
+  onSaved,
+}: {
+  project: string;
+  item: Item;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const t = useText();
+  const zh = useLocale().locale === "zh";
+  const [name, setName] = useState(item.name);
+  const [summary, setSummary] = useState(item.summary);
+  const [kind, setKind] = useState(item.kind);
+  const editableText = isEditableTextArtifact(item.source_path, item.text_size);
+  const [content, setContent] = useState("");
+  const [originalContent, setOriginalContent] = useState("");
+  const [loadingText, setLoadingText] = useState(editableText);
+  const [busy, setBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
+
+  useEffect(() => {
+    if (!editableText) return;
+    const controller = new AbortController();
+    setLoadingText(true);
+    runtimeFetch<DocumentSegment>(`${base(project)}/${item.id}?preview=0`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        if (!res.binary && res.eof) {
+          setContent(res.text);
+          setOriginalContent(res.text);
+        } else {
+          setErrMsg(
+            t("文件过大或为二进制格式，仅支持修改元数据。", "File is large or binary; metadata editing only."),
+          );
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setErrMsg(t("加载正文失败，仅支持修改元数据。", "Failed to load content; metadata editing only."));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingText(false);
+      });
+    return () => controller.abort();
+  }, [project, item.id, editableText, t]);
+
+  async function save() {
+    if (!name.trim()) {
+      setErrMsg(t("名称不能为空", "Name is required"));
+      return;
+    }
+    setBusy(true);
+    setErrMsg("");
+    try {
+      const payload: Record<string, string> = {
+        name: name.trim(),
+        summary,
+        kind,
+      };
+      if (editableText && !loadingText && content !== originalContent) {
+        payload.content = content;
+      }
+      await runtimeMutate(`${base(project)}/${item.id}`, payload, "PATCH");
+      onSaved(
+        payload.content !== undefined
+          ? t(`已保存新版本：${name.trim()}`, `Saved new version: ${name.trim()}`)
+          : t(`已更新：${name.trim()}`, `Updated: ${name.trim()}`),
+      );
+    } catch (e) {
+      setErrMsg(
+        e instanceof RuntimeAPIError && e.code ? e.code : t("保存失败，请重试", "Save failed. Please retry."),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
+      <DialogContent
+        className="max-w-2xl"
+        onInteractOutside={(e) => e.preventDefault()}
+        onEscapeKeyDown={(e) => {
+          if (busy) e.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{t("编辑成果库文件", "Edit library item")}</DialogTitle>
+          <DialogDescription>
+            {item.source_path} · v{item.version} · #{item.id}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label htmlFor={`edit-art-name-${item.id}`} className="font-medium text-xs">
+              {t("名称", "Name")}
+            </label>
+            <Input
+              id={`edit-art-name-${item.id}`}
+              value={name}
+              disabled={busy}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`edit-art-kind-${item.id}`} className="font-medium text-xs">
+              {t("类型", "Type")}
+            </label>
+            <select
+              id={`edit-art-kind-${item.id}`}
+              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+              value={kind}
+              disabled={busy}
+              onChange={(e) => setKind(e.target.value as "file" | "material" | "wallet")}
+            >
+              <option value="material">{artifactKindLabel("material", zh)}</option>
+              <option value="file">{artifactKindLabel("file", zh)}</option>
+              <option value="wallet">{artifactKindLabel("wallet", zh)}</option>
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`edit-art-summary-${item.id}`} className="font-medium text-xs">
+              {t("摘要", "Summary")}
+            </label>
+            <Input
+              id={`edit-art-summary-${item.id}`}
+              value={summary}
+              disabled={busy}
+              onChange={(e) => setSummary(e.target.value)}
+            />
+          </div>
+          {editableText && (
+            <div className="space-y-1">
+              <label htmlFor={`edit-art-content-${item.id}`} className="font-medium text-xs">
+                {t("正文内容（修改后会生成新版本）", "Content (creates a new version on change)")}
+              </label>
+              <Textarea
+                id={`edit-art-content-${item.id}`}
+                rows={10}
+                className="font-mono text-xs"
+                value={content}
+                disabled={busy || loadingText}
+                placeholder={loadingText ? t("正在读取正文…", "Loading content…") : undefined}
+                onChange={(e) => setContent(e.target.value)}
+              />
+            </div>
+          )}
+          {errMsg && (
+            <p role="alert" className="text-destructive text-xs">
+              {errMsg}
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {t("取消", "Cancel")}
+          </Button>
+          <Button disabled={busy || loadingText} onClick={() => void save()}>
+            {busy ? t("正在保存…", "Saving…") : t("保存", "Save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function ArtifactList({
   project,
   task,
@@ -391,11 +577,9 @@ function ArtifactList({
   const [selected, select] = useState<Item[]>([]);
   const [dialog, openDialog] = useState<{ task: Exploration; sources: Item[] }>();
   const [receipt, report] = useState("");
-  const canImport = current && current.id === task && !!current.revision;
-  const editable = canImport && ["open", "paused"].includes(current.status);
-  const dependencies = new Map(current?.dependencies?.map((d) => [d.artifact_id, d]));
+  const canImport = picker && current && current.id === task && !!current.revision;
   function start(sources: Item[]) {
-    if (canImport && (editable || sources.every((a) => a.kind === "file"))) openDialog({ task: current, sources });
+    if (canImport && sources.every((a) => a.kind === "file")) openDialog({ task: current, sources });
   }
 
   const t = useText();
@@ -406,6 +590,7 @@ function ArtifactList({
   const [busy, wait] = useState(false);
   const [pages, page] = useState<number[]>([]);
   const [preview, show] = useState<number>();
+  const [editing, setEditing] = useState<Item>();
   const paged = usePagedItems(items, `${query}|${kind}|${pages.join("-")}|${items.map((item) => item.id).join(",")}`);
   const root = base(project);
   useEffect(() => {
@@ -446,28 +631,12 @@ function ArtifactList({
       controller.abort();
     };
   }, [root, task, query, pages, fileChanges, current?.revision, kind, picker]);
-  async function action(item: Item, op: "reference" | "unpin" | "withdraw") {
-    const removeDependency = !!editable && dependencies.has(item.id);
+  async function removeArtifact(item: Item) {
     if (
-      op === "unpin" &&
-      removeDependency &&
       !confirm(
         t(
-          "移除这项任务依赖和引用？新提交的研究版本将不再继承它，工作区副本和历史版本会保留。",
-          "Remove this dependency and its pin? Future submissions will stop inheriting it. Workspace copies and prior versions remain.",
-        ) +
-          (current?.status === "open"
-            ? t("当前执行将停止并重新规划。", " The current run will stop and replan.")
-            : t("任务将保持暂停。", " The task stays paused.")),
-      )
-    )
-      return;
-    if (
-      op === "withdraw" &&
-      !confirm(
-        t(
-          "撤回后将禁止新引用和 Agent 读取。保留历史记录，已读取的副本不会被删除。",
-          "Stop new references and agent reads? Existing copies and receipts remain.",
+          `确定从领域成果库删除「${item.name}」v${item.version}？删除后所有任务将立即不再可见该版本（历史回执保留）。`,
+          `Delete "${item.name}" v${item.version} from the domain library? It will immediately disappear from all tasks.`,
         ),
       )
     )
@@ -476,22 +645,9 @@ function ArtifactList({
     fail(false);
     try {
       report("");
-      if (op === "unpin") {
-        const result = await runtimeMutate<{ dependency_removed: boolean }>(
-          `${root}/${item.id}/reference`,
-          { task, revision: current?.revision, remove_dependency: removeDependency },
-          "DELETE",
-        );
-        report(
-          item.name +
-            " · " +
-            (result.dependency_removed
-              ? t("已移除任务依赖和引用，工作区文件保留", "Dependency and pin removed. Workspace files kept.")
-              : t("已取消引用", "Unpinned")),
-        );
-        if (result.dependency_removed) onChanged?.();
-      } else await runtimeMutate(`${root}/${item.id}/${op}`, op === "reference" ? { task } : {});
-      page((current) => [...current]);
+      await runtimeMutate(`${root}/${item.id}`, undefined, "DELETE");
+      report(`${item.name} · ${t("已删除", "Deleted")}`);
+      page((old) => [...old]);
     } catch {
       fail(true);
     } finally {
@@ -500,14 +656,6 @@ function ArtifactList({
   }
   return (
     <div className={task ? "space-y-3" : "space-y-4 text-sm"}>
-      {!picker && task && (
-        <p className="text-muted-foreground text-xs">
-          {t(
-            "资料可引用或取消引用。文件和程序可单个或批量导入工作区。已结束任务只复制文件。",
-            "Pin or unpin materials. Import files and programs individually or in batches. Ended tasks only receive copies.",
-          )}
-        </p>
-      )}
       <ModuleBlock title={picker ? undefined : t("筛选与搜索", "Filter and search")}>
         <div className="flex flex-wrap items-center gap-2">
           {!picker && (
@@ -525,6 +673,7 @@ function ArtifactList({
               <option value="">{t("全部类型", "All types")}</option>
               <option value="material">{artifactKindLabel("material", zh)}</option>
               <option value="file">{artifactKindLabel("file", zh)}</option>
+              <option value="wallet">{artifactKindLabel("wallet", zh)}</option>
             </select>
           )}
           <Input
@@ -540,10 +689,10 @@ function ArtifactList({
           />
         </div>
       </ModuleBlock>
-      {canImport && (kind !== "material" || selected.length > 0) && (
+      {picker && canImport && (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={!selected.length || busy} onClick={() => start(selected)}>
-            {picker ? t("下一步", "Next") : t("批量导入", "Batch import")}
+            {t("下一步", "Next")}
           </Button>
           <span className="text-muted-foreground text-xs">
             {t("已选", "Selected")} {selected.length} / 16
@@ -554,6 +703,19 @@ function ArtifactList({
             </Button>
           )}
         </div>
+      )}
+      {editing && (
+        <EditArtifactDialog
+          project={project}
+          item={editing}
+          onClose={() => setEditing(undefined)}
+          onSaved={(message) => {
+            setEditing(undefined);
+            report(message);
+            page((old) => [...old]);
+            onChanged?.();
+          }}
+        />
       )}
       {dialog && (
         <ArtifactImport
@@ -588,14 +750,13 @@ function ArtifactList({
         </p>
       )}
       {paged.items.map((a) => {
-        const dep = dependencies.get(a.id);
         const material = a.kind === "material";
         const checked = selected.some((v) => v.id === a.id);
-        const selector = canImport && !material && !a.withdrawn_at && (
+        const selector = picker && canImport && !material && !a.withdrawn_at && (
           <input
             type="checkbox"
-            id={picker ? `workspace-artifact-${a.id}` : undefined}
-            name={picker ? "pickWorkspaceArtifact" : "selectArtifact"}
+            id={`workspace-artifact-${a.id}`}
+            name="pickWorkspaceArtifact"
             aria-label={`${t("选择", "Select")} ${a.name} v${a.version} #${a.id}`}
             checked={checked}
             disabled={busy || (!checked && selected.length >= 16)}
@@ -630,37 +791,28 @@ function ArtifactList({
             className="min-w-0 space-y-2 rounded-lg border border-background/70 bg-background/75 p-3 [overflow-wrap:anywhere] dark:border-white/10 dark:bg-background/40"
           >
             <div className="flex flex-wrap items-center gap-2">
-              {selector}
               <strong>{a.name}</strong>
               <Badge variant="secondary">{artifactKindLabel(a.kind, zh)}</Badge>
               <Badge variant="outline">
                 v{a.version} · #{a.id}
               </Badge>
-              {task && !a.withdrawn_at && !a.referenced_at && !a.imported_path && !dep && (
-                <Badge variant="outline">{t("仅在成果库", "Library only")}</Badge>
-              )}
-              {a.imported_path && (
-                <span className="min-w-0 rounded bg-muted px-2 py-1 text-xs">
-                  {a.import_missing ? t("副本缺失", "Copy missing") : t("已导入", "Imported")} · {a.imported_path}
-                </span>
-              )}
-              {dep && <Badge variant="secondary">{t("任务依赖", "Task dependency")}</Badge>}
-              {dep?.inherit && (
-                <Badge variant="outline">
-                  {dep.latest
-                    ? t("后续继承 · 跟随最新", "Inherit latest")
-                    : t("后续继承 · 固定版本", "Inherit fixed version")}
-                </Badge>
-              )}
               {a.withdrawn_at && <Badge variant="secondary">{t("已撤回", "Withdrawn")}</Badge>}
-              {a.referenced_at && (
-                <Badge>
-                  {t("已引用", "Pinned")} · {new Date(a.referenced_at).toLocaleString()}
-                </Badge>
-              )}
             </div>
             {a.excerpt && <blockquote className="whitespace-pre-wrap border-l-2 pl-2 text-sm">{a.excerpt}</blockquote>}
-            {a.summary && <p>{a.summary}</p>}
+            {a.kind === "wallet" ? (() => {
+              const wm = parseWalletSummary(a.summary);
+              return wm ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {wm.evm && <CopyAddressButton value={wm.evm} label="EVM" />}
+                  {wm.sol && <CopyAddressButton value={wm.sol} label="SOL" />}
+                  {wm.note && <span className="text-muted-foreground">{wm.note}</span>}
+                </div>
+              ) : (
+                a.summary && <p>{a.summary}</p>
+              );
+            })() : (
+              a.summary && <p>{a.summary}</p>
+            )}
             <div className="text-muted-foreground text-xs">
               {a.source_task ? (
                 <a className="underline" href={`/tasks/?project=${project}&id=${a.source_task}&tab=files`}>
@@ -673,27 +825,6 @@ function ArtifactList({
               <p className="font-mono">SHA-256 {a.sha256}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {task && material && !a.referenced_at && !a.withdrawn_at && (
-                <Button size="sm" disabled={busy} onClick={() => action(a, "reference")}>
-                  {t("引用此版本", "Pin version")}
-                </Button>
-              )}
-              {(editable || (canImport && !material)) && !a.withdrawn_at && (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => start([a])}>
-                  {material
-                    ? dep
-                      ? t("设置依赖", "Edit dependency")
-                      : t("设为任务依赖", "Set as task dependency")
-                    : editable && dep && !a.import_missing
-                      ? t("设置依赖与导入", "Edit dependency and import")
-                      : t("导入工作区", "Import to workspace")}
-                </Button>
-              )}
-              {task && (a.referenced_at || (editable && dep)) && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => action(a, "unpin")}>
-                  {a.referenced_at ? t("取消引用", "Unpin version") : t("移除依赖", "Remove dependency")}
-                </Button>
-              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -705,10 +836,21 @@ function ArtifactList({
               <a className="underline" href={`${root}/${a.id}`}>
                 {t("下载", "Download")}
               </a>
-              {!task && !a.withdrawn_at && (
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => action(a, "withdraw")}>
-                  {t("撤回", "Withdraw")}
-                </Button>
+              {!a.withdrawn_at && (
+                <>
+                  <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(a)}>
+                    {t("编辑", "Edit")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive hover:text-destructive"
+                    disabled={busy}
+                    onClick={() => removeArtifact(a)}
+                  >
+                    {t("删除", "Delete")}
+                  </Button>
+                </>
               )}
             </div>
             {preview === a.id && <DocumentPreview project={project} item={a} />}

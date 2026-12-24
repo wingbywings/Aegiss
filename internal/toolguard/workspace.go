@@ -7,14 +7,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
 
 type workspaceKey struct{}
+type libraryKey struct{}
 
 // WithWorkspace scopes local processes started by a ReAct session. File tools
 // operate on the same root, including a worker's task-wide collaboration area.
 func WithWorkspace(ctx context.Context, root string) context.Context {
 	return context.WithValue(ctx, workspaceKey{}, root)
+}
+
+// WithLibrary grants read-only local access to the domain's library mirror.
+func WithLibrary(ctx context.Context, root string) context.Context {
+	return context.WithValue(ctx, libraryKey{}, root)
 }
 
 func hasWorkspace(ctx context.Context) bool { return ctx.Value(workspaceKey{}) != nil }
@@ -49,7 +57,25 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 		return errors.New("invalid command working directory")
 	}
 	cmd.Dir = dir
-	cmd.Env = MergeEnv([]string{"PATH=" + os.Getenv("PATH"), "LANG=en_US.UTF-8", "HOME=" + real}, extra)
+	libReal := ""
+	if rawLib, ok := ctx.Value(libraryKey{}).(string); ok && rawLib != "" {
+		if absLib, lerr := filepath.Abs(rawLib); lerr == nil {
+			if resolvedLib, rerr := filepath.EvalSymlinks(absLib); rerr == nil {
+				if st, serr := os.Stat(resolvedLib); serr == nil && st.IsDir() {
+					libReal = resolvedLib
+				}
+			}
+		}
+	}
+	baseEnv := []string{"PATH=" + os.Getenv("PATH"), "LANG=en_US.UTF-8", "HOME=" + real}
+	if libReal != "" {
+		if runtime.GOOS == "linux" {
+			baseEnv = append(baseEnv, "AEGISS_LIBRARY="+sandbox.ContainerLibraryDir)
+		} else {
+			baseEnv = append(baseEnv, "AEGISS_LIBRARY="+libReal)
+		}
+	}
+	cmd.Env = MergeEnv(baseEnv, extra)
 	exe, err := filepath.EvalSymlinks(cmd.Path)
 	if err != nil {
 		return err
@@ -63,7 +89,14 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 		case "explorations", "sessions", "conversations":
 			parent = filepath.Dir(parent)
 		}
-		args = []string{"/usr/bin/sandbox-exec", "-D", "ROOT=" + real, "-D", "PARENT=" + parent, "-D", "PROGRAM=" + exe, "-p", `(version 1)
+		libRule := ""
+		args = []string{"/usr/bin/sandbox-exec", "-D", "ROOT=" + real, "-D", "PARENT=" + parent, "-D", "PROGRAM=" + exe}
+		if libReal != "" {
+			args = append(args, "-D", "LIBRARY="+libReal)
+			libRule = `
+ (allow file-read* (subpath (param "LIBRARY")))`
+		}
+		args = append(args, "-p", `(version 1)
  (allow default)
  (deny file-write*)
  (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders") (subpath "/private/tmp") (subpath "/private/var/tmp"))
@@ -71,9 +104,9 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
  (allow file-read* (subpath "/System") (subpath "/private/preboot") (subpath "/private/var/db/dyld") (subpath "/Library") (subpath "/bin") (subpath "/usr") (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/private/etc") (literal (param "PROGRAM")))
  (deny file-read* (subpath (param "PARENT")))
  (allow file-read-metadata)
- (allow file-read* file-write* (subpath (param "ROOT")) (subpath "/dev"))
+ (allow file-read* file-write* (subpath (param "ROOT")) (subpath "/dev"))`+libRule+`
  (deny process-info* (target others))
- (deny signal (target others))`}
+ (deny signal (target others))`)
 	case "linux":
 		bwrap, e := exec.LookPath("bwrap")
 		if e != nil {
@@ -82,6 +115,12 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 		args = []string{bwrap, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
 		for _, p := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts", "/etc/passwd"} {
 			args = append(args, "--ro-bind-try", p, p)
+		}
+		if libReal != "" {
+			args = append(args, "--ro-bind", libReal, sandbox.ContainerLibraryDir)
+			if libReal != sandbox.ContainerLibraryDir {
+				args = append(args, "--ro-bind", libReal, libReal)
+			}
 		}
 		// A configured standalone executable may live outside the system mounts.
 		if rel, err := filepath.Rel(real, exe); err == nil && !filepath.IsLocal(rel) {

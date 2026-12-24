@@ -238,6 +238,15 @@ func (i *dockerContainerInspect) IPOnNetwork(network string) string {
 	return ""
 }
 
+func (c *dockerClient) InspectImage(ctx context.Context, image string) error {
+	image = strings.TrimSpace(image)
+	if image == "" || strings.Contains(image, "..") || strings.ContainsAny(image, " \t\r\n?#") {
+		return fmt.Errorf("invalid image reference %q", image)
+	}
+	_, _, err := c.doJSON(ctx, http.MethodGet, "/images/"+image+"/json", nil, nil)
+	return err
+}
+
 func (c *dockerClient) InspectContainer(ctx context.Context, idOrName string) (*dockerContainerInspect, error) {
 	var out dockerContainerInspect
 	_, _, err := c.doJSON(ctx, http.MethodGet, "/containers/"+url.PathEscape(idOrName)+"/json", nil, &out)

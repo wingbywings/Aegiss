@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
@@ -503,6 +504,18 @@ func (a *aegissAPI) saveWorkspaceFileContent(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	cleanup = false
+	if r.PathValue("project") != "" {
+		if projectID, ok := aegissID(w, r, "project"); ok {
+			_, code := a.publishDocument(r.Context(), projectID, runstore.DomainArtifact{
+				Name:     path.Base(cleanRel),
+				Path:     cleanRel,
+				Material: true,
+			}, []byte(req.Content), false)
+			if code == "" {
+				a.syncDomainLibrary(r.Context(), projectID)
+			}
+		}
+	}
 	info, _ := os.Stat(absPath)
 	var size int64 = int64(len(req.Content))
 	if info != nil {
@@ -597,6 +610,12 @@ func (a *aegissAPI) deleteWorkspaceFile(w http.ResponseWriter, r *http.Request) 
 	if err := os.Remove(absPath); err != nil {
 		aegissError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if r.PathValue("project") != "" {
+		if projectID, ok := aegissID(w, r, "project"); ok {
+			_ = a.store.WithdrawMaterial(r.Context(), projectID, cleanRel)
+			a.syncDomainLibrary(r.Context(), projectID)
+		}
 	}
 	aegissJSON(w, http.StatusOK, map[string]any{"deleted": true, "path": cleanRel})
 }

@@ -176,3 +176,18 @@ func (s *AegissStore) EnabledBuiltinSkill(ctx context.Context, role AgentRole, n
 	return scanSkillCandidate(s.pool.QueryRowContext(ctx, `SELECT `+skillFields+` FROM public.skill_candidates WHERE `+grantedSkill+`
  AND upload_id IS NULL AND archive IS NULL AND manifest->>'name'=$5`, role.SkillAgentKey(), 0, 0, 0, name))
 }
+
+// AgentHasEnabledSkill reports whether the specified agent/conversation is granted
+// an enabled skill matching name (used to auto-select specialized sandbox images).
+func (s *AegissStore) AgentHasEnabledSkill(ctx context.Context, project int64, agent string, conversation int64, name string) bool {
+	if s == nil || agent == "" || name == "" {
+		return false
+	}
+	scope, err := agentBindingScope(project, agent)
+	if err != nil {
+		return false
+	}
+	var exists bool
+	_ = s.pool.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.skill_candidates WHERE `+grantedSkill+` AND manifest->>'name'=$5)`, agent, scope, conversation, project, name).Scan(&exists)
+	return exists
+}

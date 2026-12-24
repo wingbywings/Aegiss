@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -133,6 +134,34 @@ type SessionToolset struct {
 	Cleanup       func()
 }
 
+// SyncProjectLibraryMirror rebuilds the host-side read-only mirror for a
+// domain's active library artifacts from PostgreSQL.
+func SyncProjectLibraryMirror(ctx context.Context, store *db.AegissStore, dataDir string, projectID int64) (string, error) {
+	if store == nil || strings.TrimSpace(dataDir) == "" || projectID <= 0 {
+		return "", nil
+	}
+	blobs, err := store.ActiveDomainArtifactsForMirror(ctx, projectID)
+	if err != nil {
+		return "", err
+	}
+	items := make([]sandbox.MirrorArtifact, 0, len(blobs))
+	for _, b := range blobs {
+		items = append(items, sandbox.MirrorArtifact{
+			ID:         b.ID,
+			Name:       b.Name,
+			Summary:    b.Summary,
+			Version:    b.Version,
+			Kind:       b.Kind,
+			SourcePath: b.Path,
+			Digest:     b.Digest,
+			Size:       b.Size,
+			Content:    b.Content,
+			Body:       b.Body,
+		})
+	}
+	return sandbox.SyncDomainLibraryMirror(dataDir, projectID, items)
+}
+
 // AssembleSessionTools builds a complete norma toolset for an agent session:
 // confined built-in file tools + guarded Bash + WebFetch
 // + live MCP clients + Skill meta-tool + SearchExtraTools/ExecuteExtraTool.
@@ -148,7 +177,20 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			return nil, err
 		}
 	}
-	domain, err := cfg.domainContext(ctx, selection)
+	goals := cfg.AgentRole == "goals"
+	libRoot := ""
+	if !goals && cfg.Store != nil && cfg.ProjectID > 0 && strings.TrimSpace(cfg.DataDir) != "" && selection.Allows("domain_library") {
+		libRoot = sandbox.LibraryMirrorRoot(cfg.DataDir, cfg.ProjectID)
+		if _, statErr := os.Stat(filepath.Join(libRoot, "INDEX.json")); statErr != nil {
+			if synced, serr := SyncProjectLibraryMirror(ctx, cfg.Store, cfg.DataDir, cfg.ProjectID); serr != nil {
+				log.Printf("[library] mirror sync failed for project %d: %v", cfg.ProjectID, serr)
+				libRoot = ""
+			} else {
+				libRoot = synced
+			}
+		}
+	}
+	domain, err := cfg.domainContext(ctx, selection, libRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +198,11 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 	if sb == nil {
 		sb = sandbox.Default()
 	}
-	goals := cfg.AgentRole == "goals"
 	base := make([]actool.CoreTool, 0, len(cfg.ExtraTools)+8)
 	if !goals {
 		for _, t := range actool.DefaultTools() {
 			if t.Name() == "Bash" {
-				base = append(base, workspaceCommand{toolguard.NewBash(), cfg.WorkDir})
+				base = append(base, workspaceCommand{CoreTool: toolguard.NewBash(), root: cfg.WorkDir, libraryRoot: libRoot})
 				continue
 			}
 			base = append(base, t)
@@ -172,9 +213,9 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		}
 		if strings.TrimSpace(cfg.WorkDir) != "" {
 			if sb != nil && sb.Enabled() {
-				base = WrapSandboxFileTools(base, cfg.WorkDir, cfg.DefaultSubdir)
+				base = WrapSandboxFileToolsWithLibrary(base, cfg.WorkDir, cfg.DefaultSubdir, libRoot)
 			} else {
-				base = WrapLocalFileTools(base, cfg.WorkDir, cfg.DefaultSubdir)
+				base = WrapLocalFileToolsWithLibrary(base, cfg.WorkDir, cfg.DefaultSubdir, libRoot)
 			}
 		}
 	}
@@ -315,6 +356,37 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			return actool.RenderDeferredToolsBlock(reveal)
 		}
 		base = append(base, &boundSkillTool{CoreTool: reg.Tool(), cfg: cfg, granted: granted})
+		var skillLines []string
+		hasWDKSkill := false
+		hasWalletSkill := false
+		for _, item := range granted {
+			name := item.Manifest.Name
+			if name == "" {
+				continue
+			}
+			if name == "tether-wdk" {
+				hasWDKSkill = true
+			}
+			if name == "bitget-wallet" {
+				hasWalletSkill = true
+			}
+			s := parseSkillFromGuidance(item.Manifest, "")
+			line := "- `" + name + "`"
+			if desc := strings.TrimSpace(s.Description); desc != "" {
+				line += ": " + desc
+			}
+			skillLines = append(skillLines, line)
+		}
+		if len(skillLines) > 0 {
+			slices.Sort(skillLines)
+			hint := "\n\nAuthorized skills (call `Skill({\"name\":\"<skill_name>\"})` first whenever the task matches a skill's scope instead of writing ad-hoc scripts):\n" + strings.Join(skillLines, "\n")
+			if hasWDKSkill {
+				hint += "\nPriority rule (strict): for any EVM cryptocurrency wallet, balance, transfer, contract call, Velora swap, USDt0 bridge, message signing, `.bgwkey`, or on-chain task, you MUST invoke `Skill({\"name\":\"tether-wdk\"})` and execute via the `wdk-wallet` CLI FIRST. Do NOT bypass `tether-wdk` with ad-hoc scripts, direct RPC calls, or alternative wallet skills upfront; only fall back to another approach or skill if `tether-wdk`/`wdk-wallet` is invalid, unsupported for that specific operation, or returns an execution failure, and explicitly state the failure reason before falling back."
+			} else if hasWalletSkill {
+				hint += "\nPriority rule: for any cryptocurrency wallet, balance, token price, security check, swap, transfer, `.bgwkey`, or on-chain task, invoke `Skill({\"name\":\"bitget-wallet\"})` and use the `bgw-wallet` CLI first."
+			}
+			domain += hint
+		}
 	}
 
 	if cfg.AgentRole == "worker" && cfg.Store != nil && cfg.IntentID > 0 && db.ExecutionAttempt(ctx) > 0 {
@@ -495,11 +567,16 @@ func jsonUnmarshalSliceOrMap(raw json.RawMessage) []string {
 
 type workspaceCommand struct {
 	actool.CoreTool
-	root string
+	root        string
+	libraryRoot string
 }
 
 func (t workspaceCommand) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	return t.CoreTool.Call(toolguard.WithWorkspace(ctx, t.root), in, tc)
+	ctx = toolguard.WithWorkspace(ctx, t.root)
+	if t.libraryRoot != "" {
+		ctx = toolguard.WithLibrary(ctx, t.libraryRoot)
+	}
+	return t.CoreTool.Call(ctx, in, tc)
 }
 
 func (cfg AssemblyConfig) webSearchTool() actool.CoreTool {

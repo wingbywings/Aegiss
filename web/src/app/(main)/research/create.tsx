@@ -433,7 +433,7 @@ export function ResearchCreator({ project }: { project: string }) {
             <span>{t("补充要求（选填）", "Additional instructions (optional)")}</span>
             <Textarea
               id="research-instructions"
-              maxLength={2000}
+              maxLength={6000}
               value={draft.instructions}
               onChange={(e) => update({ instructions: e.target.value })}
               placeholder={t(

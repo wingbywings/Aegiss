@@ -33,6 +33,9 @@ const (
 // ContainerWorkDir is the canonical workspace mount point inside every sandbox container.
 const ContainerWorkDir = "/workspace"
 
+// ContainerLibraryDir is the read-only domain library mount point inside sandbox containers.
+const ContainerLibraryDir = "/library"
+
 // ContainerCACertPath is where the recording MITM proxy CA cert is mounted read-only.
 const ContainerCACertPath = "/etc/aegiss/ca.crt"
 
@@ -43,8 +46,10 @@ const ContainerSystemCABundlePath = "/etc/ssl/certs/ca-certificates.crt"
 
 // Target identifies a logical sandbox instance.
 type Target struct {
-	Scope   Scope
-	OwnerID string
+	Scope         Scope
+	OwnerID       string
+	ProjectID     int64
+	ImageOverride string
 }
 
 func (t Target) Valid() bool {
@@ -62,6 +67,8 @@ type Config struct {
 	DockerHost         string
 	DockerToken        string
 	Image              string
+	WalletImage        string
+	WDKImage           string
 	Network            string
 	Runtime            string
 	DataDir            string
@@ -118,6 +125,14 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 	if image == "" {
 		image = "ghcr.io/wingbywings/aegiss-sandbox:latest"
 	}
+	walletImage := strings.TrimSpace(os.Getenv("AEGISS_WALLET_SANDBOX_IMAGE"))
+	if walletImage == "" {
+		walletImage = "aegiss-sandbox-wallet:local"
+	}
+	wdkImage := strings.TrimSpace(os.Getenv("AEGISS_WDK_SANDBOX_IMAGE"))
+	if wdkImage == "" {
+		wdkImage = "aegiss-sandbox-wdk:local"
+	}
 	network := strings.TrimSpace(os.Getenv("AEGISS_SANDBOX_NETWORK"))
 	if network == "" {
 		network = "aegiss-sandbox"
@@ -143,6 +158,8 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 		DockerHost:         dockerHost,
 		DockerToken:        strings.TrimSpace(os.Getenv("AEGISS_DOCKER_PROXY_TOKEN")),
 		Image:              image,
+		WalletImage:        walletImage,
+		WDKImage:           wdkImage,
 		Network:            network,
 		Runtime:            strings.TrimSpace(os.Getenv("AEGISS_SANDBOX_RUNTIME")),
 		DataDir:            filepath.Clean(dataDir),

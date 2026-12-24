@@ -18,6 +18,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/intercept"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
+	"github.com/wingbywings/Aegiss/skills"
 	"github.com/wingbywings/Aegiss/sidequestion"
 )
 
@@ -66,7 +67,20 @@ func (c *ChatAgent) Chat(ctx context.Context, projectID, convID int64, agentKey,
 	sessionID := fmt.Sprintf("conv-%d", convID)
 	sessionDir := filepath.Join(c.cfg.DataDir, "sessions", sessionID)
 	visibleDir := sessionDir
-	sbTarget := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID}
+	sbProjectID := int64(0)
+	if projectID > 0 && c.cfg.Store != nil {
+		if sel, serr := c.cfg.Store.EffectiveSessionTools(ctx, projectID, agentKey); serr == nil && sel.Allows("domain_library") {
+			sbProjectID = projectID
+		}
+	}
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID, ProjectID: sbProjectID}
+	if c.cfg.Sandbox != nil && c.cfg.Sandbox.Enabled() && c.cfg.Store != nil {
+		if c.cfg.Store.AgentHasEnabledSkill(ctx, projectID, agentKey, convID, skills.TetherWDKName) && c.cfg.Sandbox.WDKImageReady(ctx) {
+			sbTarget.ImageOverride = c.cfg.Sandbox.WDKImage()
+		} else if c.cfg.Store.AgentHasEnabledSkill(ctx, projectID, agentKey, convID, skills.BitgetWalletName) && c.cfg.Sandbox.WalletImageReady(ctx) {
+			sbTarget.ImageOverride = c.cfg.Sandbox.WalletImage()
+		}
+	}
 	if c.cfg.Sandbox != nil && c.cfg.Sandbox.Enabled() {
 		c.cfg.Sandbox.Acquire(sbTarget)
 		defer c.cfg.Sandbox.Release(sbTarget)

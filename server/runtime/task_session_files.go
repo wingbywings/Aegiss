@@ -124,6 +124,9 @@ func (a *aegissAPI) readTaskWorkspaceFile(ctx context.Context, project, taskID i
 	if limit <= 0 {
 		limit = 16384
 	}
+	if limit < 4 {
+		limit = 4
+	}
 	if limit > 32768 {
 		limit = 32768
 	}
@@ -173,7 +176,31 @@ func (a *aegissAPI) readTaskWorkspaceFile(ctx context.Context, project, taskID i
 	buf = buf[:n]
 	nextOffset := offset + int64(n)
 	eof := nextOffset >= size
-	if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
+	hasNul := bytes.IndexByte(buf, 0) >= 0
+	if !hasNul {
+		// Align chunk boundaries to complete UTF-8 runes so multi-byte text
+		// is never misclassified as binary across sequential reads.
+		if offset > 0 {
+			skip := 0
+			for skip < len(buf) && skip < 3 && (buf[skip]&0xC0) == 0x80 {
+				skip++
+			}
+			buf = buf[skip:]
+		}
+		if !eof && len(buf) > 0 {
+			for i := len(buf) - 1; i >= 0 && len(buf)-i <= 3; i-- {
+				if (buf[i] & 0xC0) != 0x80 {
+					if !utf8.FullRune(buf[i:]) {
+						trimmed := len(buf) - i
+						buf = buf[:i]
+						nextOffset -= int64(trimmed)
+					}
+					break
+				}
+			}
+		}
+	}
+	if hasNul || !utf8.Valid(buf) {
 		return map[string]any{
 			"task_id":     taskID,
 			"path":        cleanRel,

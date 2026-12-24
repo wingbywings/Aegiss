@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"reflect"
 
+	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/skills"
 )
 
@@ -33,6 +34,10 @@ func installBuiltin(ctx context.Context, q *sql.Tx, pkg skills.Builtin, fresh bo
 	if err != nil {
 		return err
 	}
+	defaultState := pkg.DefaultState
+	if defaultState == "" {
+		defaultState = "enabled"
+	}
 	_, err = q.ExecContext(ctx, `WITH upgraded AS (
  UPDATE public.skill_candidates c SET archive_sha256=$1,manifest=$2::jsonb,review_revision=review_revision+1
  WHERE c.upload_id IS NULL AND c.archive IS NULL AND c.merged_into IS NULL AND c.manifest->>'name'=$3
@@ -41,15 +46,18 @@ func installBuiltin(ctx context.Context, q *sql.Tx, pkg skills.Builtin, fresh bo
  RETURNING id,review_revision,archive_sha256,review_state
  ), installed AS (
 		INSERT INTO public.skill_candidates(archive_sha256,manifest,review_state)
-		SELECT $1,$2::jsonb,'enabled' WHERE NOT EXISTS (
+		SELECT $1,$2::jsonb,$5 WHERE NOT EXISTS (
 			SELECT 1 FROM public.skill_candidates WHERE merged_into IS NULL AND manifest->>'name'=$3
 			AND ((upload_id IS NULL AND archive IS NULL) OR review_state='enabled'))
-		ON CONFLICT DO NOTHING RETURNING id,review_revision,archive_sha256
+		ON CONFLICT DO NOTHING RETURNING id,review_revision,archive_sha256,review_state
 	)
 	INSERT INTO public.skill_reviews(skill_id,review_revision,archive_sha256,decision)
-	SELECT id,review_revision,archive_sha256,'enabled' FROM installed UNION ALL SELECT * FROM upgraded`, pkg.SHA256, manifest, pkg.Manifest.Name, pkg.UpgradeFrom)
+	SELECT id,review_revision,archive_sha256,review_state FROM installed UNION ALL SELECT * FROM upgraded`, pkg.SHA256, manifest, pkg.Manifest.Name, pkg.UpgradeFrom, defaultState)
 	if err != nil || !fresh {
 		return err
+	}
+	if defaultState != "enabled" {
+		return nil
 	}
 	for _, role := range pkg.DefaultRoles {
 		_, err = q.ExecContext(ctx, `INSERT INTO public.skill_agent_bindings(skill_id,agent_key)
@@ -65,8 +73,22 @@ func installBuiltin(ctx context.Context, q *sql.Tx, pkg skills.Builtin, fresh bo
 // Only a built-in row pinned to this exact archive can resolve embedded content.
 func (c SkillCandidate) BuiltinPackage() (skills.Package, bool) {
 	pkg, ok := skills.Lookup(c.Manifest.Name)
-	if !c.Builtin || !ok || c.SHA256 != pkg.SHA256 || !reflect.DeepEqual(c.Manifest, pkg.Manifest) {
+	if !c.Builtin || !ok || c.SHA256 != pkg.SHA256 || !manifestsEqual(c.Manifest, pkg.Manifest) {
 		return skills.Package{}, false
 	}
 	return pkg, true
+}
+
+// manifestsEqual compares manifests while treating nil and empty slices as equal,
+// avoiding spurious version_mismatch after PostgreSQL JSONB omitempty round-trips.
+func manifestsEqual(a, b resource.SkillManifest) bool {
+	if len(a.Requires) == 0 && len(b.Requires) == 0 {
+		a.Requires = nil
+		b.Requires = nil
+	}
+	if len(a.Permissions) == 0 && len(b.Permissions) == 0 {
+		a.Permissions = nil
+		b.Permissions = nil
+	}
+	return reflect.DeepEqual(a, b)
 }

@@ -17,15 +17,22 @@ import (
 )
 
 const (
-	ResearchTemplateV1    = "competitor_tracking_v1"
-	ResearchSchemaVersion = 1
-	maxResearchJSON       = 256 << 10
-	maxResearchProducts   = 64
-	maxResearchMetrics    = 32
-	maxResearchSources    = 128
-	maxResearchChecks     = 256
-	maxResearchText       = 512
-	researchIDPattern     = `^[A-Za-z][A-Za-z0-9._-]{0,63}$`
+	ResearchTemplateV1      = "competitor_tracking_v1"
+	ResearchSchemaVersion   = 1
+	MaxResearchTitle        = 160
+	MaxResearchInstructions = 6000
+	MaxResearchItemName     = 160
+	MaxResearchProducts     = 64
+	MaxResearchMetrics      = 32
+	MaxResearchSources      = 128
+	MaxResearchSourceURL    = 512
+	maxResearchJSON         = 256 << 10
+	maxResearchProducts     = MaxResearchProducts
+	maxResearchMetrics      = MaxResearchMetrics
+	maxResearchSources      = MaxResearchSources
+	maxResearchChecks       = 256
+	maxResearchText         = MaxResearchSourceURL
+	researchIDPattern       = `^[A-Za-z][A-Za-z0-9._-]{0,63}$`
 )
 
 var (
@@ -223,7 +230,7 @@ func ValidateResearchSnapshot(snap ResearchSnapshot, currentExploration, current
 			add(pp+".id", "duplicate_id", "duplicate product id")
 		}
 		seenProduct[p.ID] = true
-		if !boundedResearchText(p.Name, 96) || strings.TrimSpace(p.Name) == "" {
+		if !boundedResearchText(p.Name, MaxResearchItemName) || strings.TrimSpace(p.Name) == "" {
 			add(pp+".name", "invalid_name", "product name is required")
 		}
 		if p.Status == "removed" && strings.TrimSpace(p.Reason) == "" {
@@ -241,7 +248,7 @@ func ValidateResearchSnapshot(snap ResearchSnapshot, currentExploration, current
 				add(mp+".id", "duplicate_id", "duplicate metric id")
 			}
 			seenMetric[m.ID] = true
-			if !boundedResearchText(m.Name, 96) || strings.TrimSpace(m.Name) == "" {
+			if !boundedResearchText(m.Name, MaxResearchItemName) || strings.TrimSpace(m.Name) == "" {
 				add(mp+".name", "invalid_name", "metric name is required")
 			}
 			if !observationStatuses[m.Status] {

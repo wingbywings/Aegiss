@@ -1,6 +1,7 @@
 package runstore
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -14,12 +15,20 @@ func TestP15ResearchBrief(t *testing.T) {
 	if err != nil || len(scope.Products) != 2 || scope.Products[0].Name != "价格, 基础版" || scope.Sources[0].ID != "s1" || b.Title != "研究" {
 		t.Fatal(scope, err)
 	}
+	// Relaxed boundary values should pass.
+	edge := valid()
+	edge.Subjects = []string{strings.Repeat("字", MaxResearchItemName)}
+	edge.Metrics = []string{strings.Repeat("标", MaxResearchItemName)}
+	edge.Instructions = strings.Repeat("说", MaxResearchInstructions)
+	if _, err := edge.Scope(); err != nil {
+		t.Fatalf("expected relaxed boundary values to pass, got %v", err)
+	}
 	for _, mutate := range []func(*ResearchBrief){
 		func(b *ResearchBrief) { b.Subjects = nil },
-		func(b *ResearchBrief) { b.Subjects = []string{strings.Repeat("字", 97)} },
+		func(b *ResearchBrief) { b.Subjects = []string{strings.Repeat("字", MaxResearchItemName+1)} },
 		func(b *ResearchBrief) { b.Metrics = []string{"a", " A "} },
 		func(b *ResearchBrief) { b.Metrics = []string{" "} },
-		func(b *ResearchBrief) { b.Instructions = strings.Repeat("字", 2001) },
+		func(b *ResearchBrief) { b.Instructions = strings.Repeat("字", MaxResearchInstructions+1) },
 		func(b *ResearchBrief) { b.Weekly = &ResearchWeek{0, "12:33"} },
 		func(b *ResearchBrief) { b.Weekly = &ResearchWeek{1, "24:01"} },
 	} {
@@ -34,6 +43,34 @@ func TestP15ResearchBrief(t *testing.T) {
 		b.Sources = []string{src}
 		if _, err := b.Scope(); err == nil {
 			t.Fatal(src)
+		}
+	}
+
+	// Multiple violations must be reported together while preserving ErrResearch.
+	multi := ResearchBrief{
+		Title:        strings.Repeat("题", MaxResearchTitle+1),
+		Instructions: strings.Repeat("长", MaxResearchInstructions+1),
+		Subjects:     []string{"ok", strings.Repeat("对", MaxResearchItemName+1)},
+		Metrics:      []string{"ok", strings.Repeat("指", MaxResearchItemName+1)},
+		Sources:      []string{"https://example.com/a?x=1"},
+		Weekly:       &ResearchWeek{Weekday: 1, At: "09:00"},
+		Interval:     &ResearchInterval{Unit: "days", Every: 1, At: "09:00"},
+	}
+	_, err = multi.Scope()
+	if !errors.Is(err, ErrResearch) {
+		t.Fatalf("expected errors.Is(err, ErrResearch), got %v", err)
+	}
+	var ve *ResearchBriefValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected *ResearchBriefValidationError, got %T: %v", err, err)
+	}
+	paths := map[string]bool{}
+	for _, issue := range ve.Issues {
+		paths[issue.Path] = true
+	}
+	for _, want := range []string{"title", "instructions", "subjects[1]", "metrics[1]", "sources[0]", "schedule"} {
+		if !paths[want] {
+			t.Fatalf("missing expected issue path %q in %+v", want, ve.Issues)
 		}
 	}
 }

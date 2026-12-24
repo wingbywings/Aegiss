@@ -240,7 +240,7 @@ func (g *EvidenceGraph) checkArtifactReads(ctx context.Context, tx *sql.Tx, task
     JOIN public.domain_artifacts d ON d.project_id=e.project_id AND d.withdrawn_at IS NULL AND d.digest=r.digest
     WHERE e.id=$1 AND f.id=ANY($2) AND ($3::boolean OR r.id=ANY($4)) AND ($5::bigint=0 OR d.source_task=$5)
     AND ($6::bigint=0 OR d.id=$6) AND ($7='' OR d.digest=$7) AND ($9::int=0 OR d.version=$9)
-    AND ((r.tool='domain_library' AND r.target='artifact:'||d.id::text) OR
+    AND ((r.tool IN ('domain_library','Read') AND r.target='artifact:'||d.id::text) OR
          (r.tool='Read' AND r.target=coalesce(NULLIF($8,''),e.artifact_imports->>d.id::text)))
    )`, task, facts, legacy, receipts, a.Source, a.ID, a.Digest, a.Path, a.Version).Scan(&ok)
 		if err != nil {

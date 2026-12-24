@@ -1,0 +1,18 @@
+{
+  "name": "aegiss-sandbox-wdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tether WDK EVM wallet CLI wrapper for Aegiss sandboxes",
+  "bin": {
+    "wdk-wallet": "./wdk-wallet.mjs"
+  },
+  "dependencies": {
+    "@tetherto/wdk": "1.0.0-beta.24",
+    "@tetherto/wdk-protocol-bridge-usdt0-evm": "1.0.0-beta.15",
+    "@tetherto/wdk-protocol-swap-velora-evm": "1.0.0-beta.12",
+    "@tetherto/wdk-wallet-evm": "1.0.0-beta.29",
+    "bip39": "3.1.2",
+    "ethers": "6.18.0"
+  }
+}

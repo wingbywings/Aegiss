@@ -68,7 +68,6 @@ export function MaterialUpload({ project, dir, refresh }: { project: string; dir
   const { locale } = useLocale();
   const t: Translate = (zh, en) => (locale === "zh" ? zh : en);
   const input = useRef<HTMLInputElement>(null);
-  const [share, setShare] = useState(false);
   const [drag, setDrag] = useState(false);
   const [progress, setProgress] = useState("");
   const [hasDocuments, setHasDocuments] = useState(false);
@@ -91,7 +90,7 @@ export function MaterialUpload({ project, dir, refresh }: { project: string; dir
       if (controller.signal.aborted) return;
       setProgress(`${index + 1} / ${files.length} · ${file.name}`);
       const path = dir ? `${dir}/${file.name}` : file.name;
-      const params = new URLSearchParams({ path, reference: String(share) });
+      const params = new URLSearchParams({ path, reference: "true" });
       let outcome: Outcome;
       try {
         if (file.size > 32 * 1024 * 1024) throw new RuntimeAPIError("", 413, "upload_too_large");
@@ -105,10 +104,10 @@ export function MaterialUpload({ project, dir, refresh }: { project: string; dir
           name: file.name,
           warning: !!saved.reference_error,
           message: saved.version
-            ? t("Agent 可参考", "Shared with agents") + " · v" + saved.version.version
+            ? t("已发布到领域成果库", "Published to domain library") + " · v" + saved.version.version
             : saved.reference_error
-              ? t("已保存原稿，未发布。", "Draft saved, not published. ") + materialError(t, saved.reference_error)
-              : t("仅保存原稿", "Draft saved"),
+              ? t("发布失败：", "Publish failed: ") + materialError(t, saved.reference_error)
+              : t("已上传", "Uploaded"),
         };
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -160,23 +159,14 @@ export function MaterialUpload({ project, dir, refresh }: { project: string; dir
         <span className="text-muted-foreground">
           {t("可拖入多个文件，每份最多 32 MiB", "Drop multiple files, up to 32 MiB each")}
         </span>
-        <label className="flex items-center gap-2 sm:ml-auto">
-          <input type="checkbox" checked={share} disabled={!!progress} onChange={(e) => setShare(e.target.checked)} />
-          {t("上传后允许 Agent 参考", "Share with agents after upload")}
-        </label>
       </div>
-      <p className="text-muted-foreground">
-        {share
-          ? t(
-              "将发布到本领域成果库，任务和对话均可检索。请先移除敏感信息。",
-              "Publishes to this domain’s library for tasks and chats. Remove sensitive data first.",
-            )
-          : t(
-              "默认仅保存原稿。支持提取 UTF-8 文本、文字版 PDF、DOCX 和 XLSX 正文。",
-              "Drafts stay private. Extract text from UTF-8 files, text PDFs, DOCX and XLSX.",
-            )}{" "}
+      <p className="text-muted-foreground text-xs">
+        {t(
+          "上传后自动发布到本领域成果库，领域内所有任务与对话默认只读可见（任务内挂载于 /library）。支持提取 UTF-8 文本、文字版 PDF、DOCX 和 XLSX 正文；上传前请移除敏感信息。",
+          "Uploads are published immediately to this domain’s library and readable across all domain tasks (/library). Text is extracted from UTF-8, text PDFs, DOCX and XLSX. Remove sensitive data first.",
+        )}{" "}
         <Link href={`/artifacts/?project=${project}`} className="underline underline-offset-2">
-          {t("搜索已发布正文", "Search published text")}
+          {t("管理与搜索成果库", "Manage library")}
         </Link>
       </p>
       {hasDocuments && (progress || results.length > 0) && <OcrNotice />}

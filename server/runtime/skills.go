@@ -26,10 +26,14 @@ type skillCandidateView struct {
 	ReactCalls      int64                 `json:"react_calls"`
 	LastUsedAt      *time.Time            `json:"last_used_at,omitempty"`
 	LastAgent       string                `json:"last_agent,omitempty"`
-	BrowserCLIMode  string                `json:"browser_cli_mode,omitempty"`
-	BrowserExports  bool                  `json:"browser_exports,omitempty"`
-	BrowserCLIReady bool                  `json:"browser_cli_ready,omitempty"`
-	State           string                `json:"state"`
+	BrowserCLIMode     string                `json:"browser_cli_mode,omitempty"`
+	BrowserExports     bool                  `json:"browser_exports,omitempty"`
+	BrowserCLIReady    bool                  `json:"browser_cli_ready,omitempty"`
+	WalletSandboxReady bool                  `json:"wallet_sandbox_ready,omitempty"`
+	WalletSandboxImage string                `json:"wallet_sandbox_image,omitempty"`
+	WDKSandboxReady    bool                  `json:"wdk_sandbox_ready,omitempty"`
+	WDKSandboxImage    string                `json:"wdk_sandbox_image,omitempty"`
+	State              string                `json:"state"`
 	Issues          []resource.SkillIssue `json:"dependency_issues"`
 }
 
@@ -52,6 +56,22 @@ func (a *aegissAPI) skillView(project int64, candidate db.SkillCandidate) skillC
 		view.BrowserExports = a.engine.BrowserExportsReady(project)
 		view.BrowserCLIMode = a.engine.BrowserCLIMode(project)
 		view.BrowserCLIReady = a.engine.BrowserCLIReady(project)
+	}
+	if candidate.Builtin && candidate.Manifest.Name == skills.BitgetWalletName {
+		if sb := a.activeSandbox(); sb != nil {
+			view.WalletSandboxImage = sb.WalletImage()
+			view.WalletSandboxReady = sb.WalletImageReady(context.Background())
+		} else {
+			view.WalletSandboxImage = "aegiss-sandbox-wallet:local"
+		}
+	}
+	if candidate.Builtin && candidate.Manifest.Name == skills.TetherWDKName {
+		if sb := a.activeSandbox(); sb != nil {
+			view.WDKSandboxImage = sb.WDKImage()
+			view.WDKSandboxReady = sb.WDKImageReady(context.Background())
+		} else {
+			view.WDKSandboxImage = "aegiss-sandbox-wdk:local"
+		}
 	}
 	return view
 }
@@ -251,6 +271,24 @@ func (a *aegissAPI) reviewSkill(w http.ResponseWriter, r *http.Request) {
 		if issues := a.skillView(queryProjectID(r), candidate).Issues; len(issues) != 0 {
 			aegissJSON(w, http.StatusConflict, map[string]any{"code": "skill_dependencies_unavailable", "dependency_issues": issues})
 			return
+		}
+		if candidate.Builtin && candidate.Manifest.Name == skills.BitgetWalletName {
+			if sb := a.activeSandbox(); sb != nil && sb.Enabled() && !sb.WalletImageReady(ctx) {
+				aegissJSON(w, http.StatusConflict, map[string]any{
+					"code":  "wallet_sandbox_image_missing",
+					"image": sb.WalletImage(),
+				})
+				return
+			}
+		}
+		if candidate.Builtin && candidate.Manifest.Name == skills.TetherWDKName {
+			if sb := a.activeSandbox(); sb != nil && sb.Enabled() && !sb.WDKImageReady(ctx) {
+				aegissJSON(w, http.StatusConflict, map[string]any{
+					"code":  "wdk_sandbox_image_missing",
+					"image": sb.WDKImage(),
+				})
+				return
+			}
 		}
 		if _, err := execution.ReadSkillGuidance(ctx, a.store, a.dataDir, candidate); err != nil {
 			aegissError(w, http.StatusConflict, "skill_input_unavailable")

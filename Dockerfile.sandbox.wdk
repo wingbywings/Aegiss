@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+# Dedicated Tether WDK EVM wallet sandbox image for Aegiss Worker execution.
+# Compatible with non-root execution (1000:1000) and read-only rootfs (+ /workspace & /tmp tmpfs).
+FROM node:22-bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    dnsutils \
+    git \
+    gzip \
+    iputils-ping \
+    jq \
+    openssh-client \
+    procps \
+    python3 \
+    ripgrep \
+    tar \
+    unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -l sandbox -d /home/sandbox -m node \
+    && groupmod -n sandbox node \
+    && install -d -o 1000 -g 1000 -m 0755 /workspace \
+    && install -d -o 1000 -g 1000 -m 0755 /opt/tether-wdk
+
+WORKDIR /opt/tether-wdk
+COPY scripts/sandbox-wdk/package.json scripts/sandbox-wdk/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+COPY scripts/sandbox-wdk/wdk-wallet.mjs ./wdk-wallet.mjs
+RUN chmod 0755 /opt/tether-wdk/wdk-wallet.mjs \
+    && ln -sf /opt/tether-wdk/wdk-wallet.mjs /usr/local/bin/wdk-wallet \
+    && chown -R 1000:1000 /opt/tether-wdk
+
+WORKDIR /workspace
+USER 1000:1000
+ENV HOME=/home/sandbox \
+    WDK_HOME=/opt/tether-wdk \
+    PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CMD ["sleep", "infinity"]

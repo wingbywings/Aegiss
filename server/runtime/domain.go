@@ -1,8 +1,10 @@
 package runtimeapi
 
 import (
+	"context"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -12,7 +14,17 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/wallet"
 )
+
+func (a *aegissAPI) syncDomainLibrary(ctx context.Context, project int64) {
+	if a.store == nil || a.dataDir == "" || project <= 0 {
+		return
+	}
+	if _, err := execution.SyncProjectLibraryMirror(ctx, a.store, a.dataDir, project); err != nil {
+		log.Printf("[library] mirror sync failed for project %d: %v", project, err)
+	}
+}
 
 func (a *aegissAPI) registerDomains(mux *http.ServeMux) {
 	const root = "/api/v1/projects/{project}/"
@@ -23,9 +35,11 @@ func (a *aegissAPI) registerDomains(mux *http.ServeMux) {
 		mux.HandleFunc(verb+" "+root+"profile", a.auth(a.domainProfile))
 	}
 	mux.HandleFunc("DELETE "+root+"artifacts/{version}/reference", a.auth(a.withWorkspace(a.unpinArtifact)))
-	for _, route := range []string{"GET " + root + "artifacts", "POST " + root + "artifacts", "GET " + root + "artifacts/{version}", "POST " + root + "artifacts/{version}/reference", "POST " + root + "artifacts/{version}/withdraw"} {
+	for _, route := range []string{"GET " + root + "artifacts", "POST " + root + "artifacts", "GET " + root + "artifacts/{version}", "PATCH " + root + "artifacts/{version}", "DELETE " + root + "artifacts/{version}", "POST " + root + "artifacts/{version}/reference", "POST " + root + "artifacts/{version}/withdraw"} {
 		mux.HandleFunc(route, a.auth(a.domainArtifacts))
 	}
+	mux.HandleFunc("POST "+root+"wallets", a.auth(a.createDomainWallet))
+	mux.HandleFunc("GET "+root+"wallet-audit", a.auth(a.listWalletAudit))
 }
 func (a *aegissAPI) domainProfile(w http.ResponseWriter, r *http.Request) {
 	project, ok := aegissID(w, r, "project")
@@ -73,7 +87,7 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 		task, _ := strconv.ParseInt(query.Get("task"), 10, 64)
 		before, _ := strconv.ParseInt(query.Get("before"), 10, 64)
 		kind := query.Get("kind")
-		if kind != "" && kind != db.ArtifactMaterial && kind != db.ArtifactFile {
+		if kind != "" && kind != db.ArtifactMaterial && kind != db.ArtifactFile && kind != db.ArtifactWallet {
 			aegissError(w, 422, "invalid_artifact_kind")
 			return
 		}
@@ -97,12 +111,91 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if strings.HasSuffix(r.URL.Path, "/withdraw") {
+	if strings.HasSuffix(r.URL.Path, "/withdraw") || r.Method == http.MethodDelete {
 		if err := a.store.WithdrawDomainArtifact(ctx, project, id); err != nil {
 			aegissStoreError(w, err)
 			return
 		}
+		a.syncDomainLibrary(ctx, project)
 		aegissJSON(w, 200, map[string]any{"withdrawn": id})
+		return
+	}
+	if r.Method == http.MethodPatch {
+		var req struct {
+			Name    string  `json:"name"`
+			Summary *string `json:"summary"`
+			Kind    string  `json:"kind"`
+			Content *string `json:"content"`
+		}
+		if !aegissDecodeLimit(w, r, &req, maxWorkspaceSaveBytes+64*1024) {
+			return
+		}
+		if req.Kind != "" && req.Kind != db.ArtifactMaterial && req.Kind != db.ArtifactFile && req.Kind != db.ArtifactWallet {
+			aegissError(w, 422, "invalid_artifact_kind")
+			return
+		}
+		name := strings.TrimSpace(req.Name)
+		if len(name) > 256 || strings.ContainsRune(name, 0) {
+			aegissError(w, 422, "invalid_artifact")
+			return
+		}
+		current, _, err := a.store.ReadDomainArtifact(ctx, project, 0, id, true)
+		if err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+		summary := current.Summary
+		if req.Summary != nil {
+			if len(*req.Summary) > 2048 || strings.ContainsRune(*req.Summary, 0) {
+				aegissError(w, 422, "invalid_artifact")
+				return
+			}
+			summary = *req.Summary
+		}
+		if req.Content != nil {
+			if current.Kind == db.ArtifactWallet {
+				aegissError(w, 422, "wallet_content_readonly")
+				return
+			}
+			if len(*req.Content) > maxWorkspaceSaveBytes {
+				aegissError(w, 413, "content_too_large")
+				return
+			}
+			nextName := current.Name
+			if name != "" {
+				nextName = name
+			}
+			nextKind := current.Kind
+			if req.Kind != "" {
+				nextKind = req.Kind
+			}
+			item, code := a.publishDocument(ctx, project, db.DomainArtifact{
+				Name:     nextName,
+				Summary:  summary,
+				Kind:     nextKind,
+				Task:     current.Task,
+				Path:     current.Path,
+				Material: current.Material,
+			}, []byte(*req.Content), false)
+			if code != "" {
+				status := 422
+				if code == "storage_error" {
+					status = 500
+				}
+				aegissError(w, status, code)
+				return
+			}
+			a.syncDomainLibrary(ctx, project)
+			aegissJSON(w, 200, item)
+			return
+		}
+		updated, err := a.store.UpdateDomainArtifactMeta(ctx, project, id, name, summary, req.Kind)
+		if err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+		a.syncDomainLibrary(ctx, project)
+		aegissJSON(w, 200, updated)
 		return
 	}
 	var req struct {
@@ -126,6 +219,20 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 		item, part, err := a.store.ReadDomainChunk(ctx, project, 0, id, true, offset, 32768)
 		if err != nil {
 			aegissStoreError(w, err)
+			return
+		}
+		if item.Kind == db.ArtifactWallet {
+			if meta, ok := wallet.ParsePublicSummary(item.Summary); ok {
+				aegissJSON(w, 200, map[string]any{"binary": true, "wallet": meta})
+				return
+			}
+			if _, raw, rerr := a.store.ReadDomainArtifact(ctx, project, 0, id, true); rerr == nil {
+				if meta, merr := wallet.InspectPublicMeta(raw); merr == nil {
+					aegissJSON(w, 200, map[string]any{"binary": true, "wallet": meta})
+					return
+				}
+			}
+			aegissJSON(w, 200, map[string]any{"binary": true})
 			return
 		}
 		if item.TextSize == nil {
@@ -200,7 +307,7 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 	if !aegissDecode(w, r, &req) {
 		return
 	}
-	if req.Kind != "" && req.Kind != db.ArtifactMaterial && req.Kind != db.ArtifactFile {
+	if req.Kind != "" && req.Kind != db.ArtifactMaterial && req.Kind != db.ArtifactFile && req.Kind != db.ArtifactWallet {
 		aegissError(w, 422, "invalid_artifact_kind")
 		return
 	}
@@ -249,6 +356,27 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 		aegissError(w, 422, "invalid_artifact_size")
 		return
 	}
+	if wallet.IsWalletEnvelope(data) || req.Kind == db.ArtifactWallet || strings.HasSuffix(strings.ToLower(rel), ".bgwkey") {
+		meta, merr := wallet.InspectPublicMeta(data)
+		if merr != nil {
+			aegissError(w, 422, "invalid_wallet_artifact")
+			return
+		}
+		req.Kind = db.ArtifactWallet
+		req.RequireText = false
+		if note := strings.TrimSpace(req.Summary); note != "" && !strings.HasPrefix(note, "Wallet: ") {
+			meta.Note = note
+		}
+		req.Summary = wallet.FormatPublicSummary(meta)
+		item, err := a.store.PublishDomainDocument(r.Context(), project, db.DomainArtifact{Kind: req.Kind, Name: req.Name, Summary: req.Summary, Task: req.Task, Path: rel, Material: req.Task == nil}, data, nil)
+		if err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+		a.syncDomainLibrary(r.Context(), project)
+		aegissJSON(w, 201, item)
+		return
+	}
 	item, code := a.publishDocument(r.Context(), project, db.DomainArtifact{Kind: req.Kind, Name: req.Name, Summary: req.Summary, Task: req.Task, Path: rel, Material: req.Task == nil}, data, req.RequireText)
 	if code != "" {
 		status := 422
@@ -258,5 +386,6 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 		aegissError(w, status, code)
 		return
 	}
+	a.syncDomainLibrary(r.Context(), project)
 	aegissJSON(w, 201, item)
 }

@@ -213,6 +213,7 @@ func (f *deletionFiles) stage(data, sandboxDir string, scope db.DeletionScope) e
 	paths := map[string][]string{}
 	if scope.WholeProject {
 		paths[data] = append(paths[data], fmt.Sprintf("projects/%d", scope.Project))
+		paths[data] = append(paths[data], fmt.Sprintf("domain-library/%d", scope.Project))
 	}
 	tasks := map[string]bool{}
 	chats := map[string]bool{}

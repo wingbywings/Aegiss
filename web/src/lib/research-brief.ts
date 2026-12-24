@@ -117,8 +117,8 @@ export function briefError(b: Brief, zh: boolean) {
   const t = (cn: string, en: string) => (zh ? cn : en);
   if (!b.title || [...b.title].length > 160)
     return t("研究主题请填写 1 至 160 个字。", "Enter a title of 1–160 characters.");
-  if ([...b.instructions].length > 2000)
-    return t("补充要求请控制在 2000 字内。", "Limit instructions to 2,000 characters.");
+  if ([...b.instructions].length > 6000)
+    return t("补充要求请控制在 6000 字内。", "Limit instructions to 6,000 characters.");
   if (!b.subjects.length) return t("请填写至少一个研究对象。", "Enter at least one subject.");
   if (!b.metrics.length) return t("请填写至少一项关注内容。", "Enter at least one measure.");
   for (const [items, max, name] of [
@@ -127,7 +127,7 @@ export function briefError(b: Brief, zh: boolean) {
     [b.sources, 128, t("信息来源", "Sources")],
   ] as const) {
     if (items.length > max) return t(`${name}最多 ${max} 项。`, `${name} allow at most ${max} entries.`);
-    const limit = items === b.sources ? 512 : 96;
+    const limit = items === b.sources ? 512 : 160;
     if (items.some((v) => [...v].length > limit))
       return t(`${name}每项最多 ${limit} 个字。`, `${name} must be ${limit} characters or fewer per entry.`);
     const values = items === b.sources ? items : items.map((s) => s.toLowerCase());

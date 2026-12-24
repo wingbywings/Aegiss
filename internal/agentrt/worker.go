@@ -19,6 +19,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/intercept"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
+	"github.com/wingbywings/Aegiss/skills"
 	"github.com/wingbywings/Aegiss/sidequestion"
 )
 
@@ -87,7 +88,20 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	toolSet.SetOwnerNode(intent.ID)
 	toolSet.SetNotify(w.cfg.NotifyWake)
 
-	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprintf("%d", exp.ID)}
+	sbProjectID := int64(0)
+	if exp.ProjectID > 0 {
+		if sel, serr := w.cfg.Store.EffectiveSessionTools(ctx, exp.ProjectID, "worker"); serr == nil && sel.Allows("domain_library") {
+			sbProjectID = exp.ProjectID
+		}
+	}
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprintf("%d", exp.ID), ProjectID: sbProjectID}
+	if w.cfg.Sandbox != nil && w.cfg.Sandbox.Enabled() {
+		if w.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "worker", 0, skills.TetherWDKName) && w.cfg.Sandbox.WDKImageReady(ctx) {
+			sbTarget.ImageOverride = w.cfg.Sandbox.WDKImage()
+		} else if w.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "worker", 0, skills.BitgetWalletName) && w.cfg.Sandbox.WalletImageReady(ctx) {
+			sbTarget.ImageOverride = w.cfg.Sandbox.WalletImage()
+		}
+	}
 	taskRoot := filepath.Join(w.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
 	subdir := fmt.Sprintf("i%d", intent.ID)
 	workDir := filepath.Join(taskRoot, subdir)

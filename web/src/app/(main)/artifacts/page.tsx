@@ -1,16 +1,21 @@
 "use client";
 
+import { useState } from "react";
+
 import { Library } from "lucide-react";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
 import { ModuleCard } from "@/components/console/detail-layout";
 import { ArtifactLibrary } from "@/components/console/domain-library";
+import { MaterialUpload } from "@/components/console/material-upload";
+import { WalletActionsBar } from "@/components/console/wallet-panel";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 
 export default function ArtifactsPage() {
   const { projectId } = useConsoleContext();
   const { locale } = useLocale();
+  const [refreshKey, setRefreshKey] = useState(0);
   if (!projectId) return <EmptyDomain />;
   return (
     <div className="space-y-4">
@@ -19,15 +24,29 @@ export default function ArtifactsPage() {
         {consoleCopy[locale].navArtifacts}
       </h1>
       <ModuleCard
+        tone="sky"
+        title={locale === "zh" ? "上传资料或文件" : "Upload materials or files"}
+        description={
+          locale === "zh"
+            ? "人工上传的文件默认为已发布状态，自动对本领域所有任务只读可见（任务内挂载于 /library）。"
+            : "Uploaded files are published immediately and readable across all tasks in this domain (/library)."
+        }
+      >
+        <MaterialUpload project={projectId} dir="" refresh={() => setRefreshKey((n) => n + 1)} />
+      </ModuleCard>
+      <ModuleCard
         tone="violet"
         title={consoleCopy[locale].navArtifacts}
         description={
           locale === "zh"
-            ? "从领域资料或任务文件中选择文件发布。只有已发布的版本可供 Agent 检索。"
-            : "Publish files from domain materials or a task. Agents can search published versions only."
+            ? "统一管理领域资料、钱包与任务发布的成果。这里的所有未撤回文件均对领域内所有任务默认只读可见，钱包类型仅展示公开收款地址，私钥与助记词不回显到界面或模型上下文。"
+            : "Manage domain materials, wallets, and task-published artifacts. Active items are readable across domain tasks by default; wallet items expose public addresses only."
         }
       >
-        <ArtifactLibrary project={projectId} />
+        <div className="mb-3">
+          <WalletActionsBar project={projectId} onCreated={() => setRefreshKey((n) => n + 1)} />
+        </div>
+        <ArtifactLibrary project={projectId} fileChanges={refreshKey} />
       </ModuleCard>
     </div>
   );

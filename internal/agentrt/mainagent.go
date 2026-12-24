@@ -18,6 +18,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/intercept"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/sidequestion"
+	"github.com/wingbywings/Aegiss/skills"
 )
 
 const mainAgentDefaultPrompt = `You are the supervising MainAgent for the current exploration task. You manage the task; the Planner plans and Workers execute.
@@ -87,7 +88,18 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 	workDir := filepath.Join(m.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
 	visibleDir := workDir
 	if sb := m.cfg.Sandbox; sb != nil && sb.Enabled() {
-		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID)}
+		sbProjectID := int64(0)
+		if exp.ProjectID > 0 {
+			if sel, serr := m.cfg.Store.EffectiveSessionTools(ctx, exp.ProjectID, "mainagent"); serr == nil && sel.Allows("domain_library") {
+				sbProjectID = exp.ProjectID
+			}
+		}
+		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID), ProjectID: sbProjectID}
+		if m.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "mainagent", 0, skills.TetherWDKName) && sb.WDKImageReady(ctx) {
+			target.ImageOverride = sb.WDKImage()
+		} else if m.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "mainagent", 0, skills.BitgetWalletName) && sb.WalletImageReady(ctx) {
+			target.ImageOverride = sb.WalletImage()
+		}
 		sb.Acquire(target)
 		defer sb.Release(target)
 		ctx = sandbox.WithTarget(ctx, target)

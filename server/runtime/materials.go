@@ -43,6 +43,7 @@ func (a *aegissAPI) materialFile(w http.ResponseWriter, r *http.Request) {
 			aegissStoreError(w, err)
 			return
 		}
+		a.syncDomainLibrary(r.Context(), project)
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodPost:
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -65,14 +66,17 @@ func (a *aegissAPI) materialFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result := map[string]any{"path": rel, "size": len(data)}
-		// A failure to publish must not lose the uploaded draft or silently share
-		// an unreadable binary. Give the caller a distinct partial-success state.
-		if r.URL.Query().Get("reference") == "true" {
-			item, code := a.publishDocument(r.Context(), project, db.DomainArtifact{Name: path.Base(rel), Path: rel, Material: true}, data, true)
+		// Unified domain library: manual uploads are published by default so all
+		// tasks in the domain can read them immediately. Callers can explicitly pass
+		// reference=false to keep a draft, or require_text=true to reject binaries.
+		if r.URL.Query().Get("reference") != "false" {
+			requireText := r.URL.Query().Get("require_text") == "true"
+			item, code := a.publishDocument(r.Context(), project, db.DomainArtifact{Name: path.Base(rel), Path: rel, Material: true}, data, requireText)
 			if code != "" {
 				result["reference_error"] = code
 			} else {
 				result["version"] = item
+				a.syncDomainLibrary(r.Context(), project)
 			}
 		}
 		aegissJSON(w, 201, result)

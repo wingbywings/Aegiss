@@ -809,6 +809,54 @@ func (m *Manager) evictContainerIP(name string) {
 	m.ipMu.Unlock()
 }
 
+// WalletImage returns the configured dedicated wallet sandbox image name.
+func (m *Manager) WalletImage() string {
+	cfg := m.Config()
+	if strings.TrimSpace(cfg.WalletImage) != "" {
+		return strings.TrimSpace(cfg.WalletImage)
+	}
+	return "aegiss-sandbox-wallet:local"
+}
+
+// WalletImageReady reports whether the wallet sandbox image is present in Docker.
+func (m *Manager) WalletImageReady(ctx context.Context) bool {
+	if m == nil || !m.Enabled() || m.docker == nil {
+		return false
+	}
+	img := m.WalletImage()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := m.docker.InspectImage(cctx, img); err != nil {
+		log.Printf("[sandbox] wallet image check (%s): %v", img, err)
+		return false
+	}
+	return true
+}
+
+// WDKImage returns the configured dedicated Tether WDK sandbox image name.
+func (m *Manager) WDKImage() string {
+	cfg := m.Config()
+	if strings.TrimSpace(cfg.WDKImage) != "" {
+		return strings.TrimSpace(cfg.WDKImage)
+	}
+	return "aegiss-sandbox-wdk:local"
+}
+
+// WDKImageReady reports whether the Tether WDK sandbox image is present in Docker.
+func (m *Manager) WDKImageReady(ctx context.Context) bool {
+	if m == nil || !m.Enabled() || m.docker == nil {
+		return false
+	}
+	img := m.WDKImage()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := m.docker.InspectImage(cctx, img); err != nil {
+		log.Printf("[sandbox] wdk image check (%s): %v", img, err)
+		return false
+	}
+	return true
+}
+
 // Ensure guarantees that target's sandbox container exists and is running.
 func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	if !m.Enabled() {
@@ -822,6 +870,10 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	defer mu.Unlock()
 
 	cfg := m.Config()
+	effectiveImage := cfg.Image
+	if strings.TrimSpace(t.ImageOverride) != "" {
+		effectiveImage = strings.TrimSpace(t.ImageOverride)
+	}
 	name := cfg.ContainerName(t)
 
 	// Ensure host-side workspace directory exists with sandbox-writable perms
@@ -832,24 +884,29 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	}
 
 	if info, err := m.docker.InspectContainer(ctx, name); err == nil {
-		if !info.State.Running {
-			if err := m.docker.StartContainer(ctx, info.ID); err != nil {
-				return "", fmt.Errorf("start sandbox container %s: %w", name, err)
+		if strings.TrimSpace(t.ImageOverride) != "" && info.Config.Image != effectiveImage {
+			// Rebuild the container when the agent switches to/from a specialized image (e.g. wallet sandbox).
+			_ = m.docker.RemoveContainer(ctx, info.ID)
+		} else {
+			if !info.State.Running {
+				if err := m.docker.StartContainer(ctx, info.ID); err != nil {
+					return "", fmt.Errorf("start sandbox container %s: %w", name, err)
+				}
+				if refreshed, ierr := m.docker.InspectContainer(ctx, info.ID); ierr == nil {
+					info = refreshed
+				}
 			}
-			if refreshed, ierr := m.docker.InspectContainer(ctx, info.ID); ierr == nil {
-				info = refreshed
+			if ip := info.IPOnNetwork(cfg.Network); ip != "" {
+				m.registerContainerIP(ip, ContainerIdentity{
+					Scope:         t.Scope,
+					OwnerID:       t.OwnerID,
+					ContainerID:   info.ID,
+					ShortID:       shortID(info.ID),
+					ContainerName: name,
+				})
 			}
+			return info.ID, nil
 		}
-		if ip := info.IPOnNetwork(cfg.Network); ip != "" {
-			m.registerContainerIP(ip, ContainerIdentity{
-				Scope:         t.Scope,
-				OwnerID:       t.OwnerID,
-				ContainerID:   info.ID,
-				ShortID:       shortID(info.ID),
-				ContainerName: name,
-			})
-		}
-		return info.ID, nil
 	} else if !isDockerNotFound(err) {
 		return "", fmt.Errorf("inspect sandbox container %s: %w", name, err)
 	}
@@ -870,6 +927,15 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		"TERM=dumb",
 		"AEGISS_SANDBOX=1",
 		"AEGISS_WORKSPACE=" + ContainerWorkDir,
+	}
+	if t.ProjectID > 0 {
+		localLib := cfg.LibraryRootFor(t.ProjectID)
+		if err := os.MkdirAll(localLib, 0o755); err != nil {
+			return "", fmt.Errorf("prepare domain library mirror: %w", err)
+		}
+		hostLib := cfg.MapDataPathToHost(localLib)
+		binds = append(binds, hostLib+":"+ContainerLibraryDir+":ro")
+		baseEnv = append(baseEnv, "AEGISS_LIBRARY="+ContainerLibraryDir)
 	}
 	if cfg.AllowNetRaw {
 		baseEnv = append(baseEnv, "NMAP_PRIVILEGED=1")
@@ -947,7 +1013,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	}
 
 	spec := map[string]any{
-		"Image":        cfg.Image,
+		"Image":        effectiveImage,
 		"Hostname":     sanitizeToken(string(t.Scope) + "-" + t.OwnerID),
 		"User":         cfg.User,
 		"WorkingDir":   ContainerWorkDir,

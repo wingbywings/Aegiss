@@ -486,6 +486,15 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 		{"NetworkMode host", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["NetworkMode"] = "host" })},
 		{"NetworkMode internal", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["NetworkMode"] = "aegiss-internal" })},
 		{"bind host root", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{"/:/host:rw"} })},
+		{"bind library rw forbidden", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/1:/workspace:rw", hostData + "/domain-library/42:/library:rw"}
+		})},
+		{"bind library non-numeric forbidden", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/1:/workspace:rw", hostData + "/domain-library/abc:/library:ro"}
+		})},
+		{"bind library traversal forbidden", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/1:/workspace:rw", hostData + "/domain-library/../jwt.key:/library:ro"}
+		})},
 		{"bind docker sock", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{"/var/run/docker.sock:/workspace:rw"} })},
 		{"bind data dir root", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{hostData + ":/workspace:rw"} })},
 		{"bind jwt.key via traversal", "aegiss-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{hostData + "/tasks/../jwt.key:/workspace:rw"} })},

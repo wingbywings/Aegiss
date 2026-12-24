@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+# Dedicated wallet-enabled sandbox image for Aegiss Worker execution.
+# Compatible with non-root execution (1000:1000) and read-only rootfs (+ /workspace & /tmp tmpfs).
+FROM debian:bookworm-slim
+
+# Locked upstream commit hash for bitget-wallet-ai-lab/bitget-wallet-skill (branch: main).
+ARG BITGET_WALLET_SKILL_COMMIT=9175a19d9a71db24de97ef7e4b2f060af5e8fe8b
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    dnsutils \
+    git \
+    gzip \
+    iputils-ping \
+    jq \
+    openssh-client \
+    procps \
+    python3 \
+    python3-pip \
+    python3-venv \
+    ripgrep \
+    tar \
+    unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 sandbox \
+    && useradd -u 1000 -g 1000 -m -s /bin/bash sandbox \
+    && install -d -o 1000 -g 1000 -m 0755 /workspace
+
+# Install bitget-wallet-skill locked to exact commit hash.
+RUN git clone https://github.com/bitget-wallet-ai-lab/bitget-wallet-skill.git /opt/bitget-wallet-skill \
+    && cd /opt/bitget-wallet-skill \
+    && git checkout --detach "${BITGET_WALLET_SKILL_COMMIT}" \
+    && rm -rf .git
+
+# Install Python runtime dependencies inside an isolated virtualenv.
+RUN python3 -m venv /opt/bitget-venv \
+    && /opt/bitget-venv/bin/pip install --no-cache-dir \
+        requests \
+        eth-account \
+        mnemonic \
+        pynacl \
+        base58
+
+# Install audited Aegiss wallet wrapper CLI.
+COPY scripts/sandbox-wallet/bgw-wallet.py /usr/local/bin/bgw-wallet
+RUN chmod 0755 /usr/local/bin/bgw-wallet
+
+WORKDIR /workspace
+USER 1000:1000
+ENV HOME=/home/sandbox \
+    BGW_SKILL_DIR=/opt/bitget-wallet-skill \
+    PATH="/opt/bitget-venv/bin:/home/sandbox/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CMD ["sleep", "infinity"]

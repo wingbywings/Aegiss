@@ -47,9 +47,17 @@ test("invalid sources, duplicates, limits and invalid schedule suggestions stop 
     assert.ok(briefError({ ...b, sources: [source] }, false), source);
   }
   assert.equal(briefError({ ...b, sources: ["https://example.org:8000/a,b"] }, false), "");
+  assert.equal(
+    briefError(
+      { ...b, subjects: ["对".repeat(160)], metrics: ["字".repeat(160)], instructions: "说".repeat(6000) },
+      true,
+    ),
+    "",
+  );
   for (const patch of [
     { subjects: ["A", "a"] },
-    { metrics: ["字".repeat(97)] },
+    { metrics: ["字".repeat(161)] },
+    { instructions: "说".repeat(6001) },
     { metrics: Array.from({ length: 33 }, (_, i) => String(i)) },
     { weekly: { weekday: 0, at: "09:00" } },
     { weekly: { weekday: 7, at: "25:00" } },

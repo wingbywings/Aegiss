@@ -480,7 +480,7 @@ func TestDomainLibraryRead(t *testing.T) {
 	if data != original {
 		t.Fatal("partial read")
 	}
-	prompt, err := cfg.domainContext(ctx, nil)
+	prompt, err := cfg.domainContext(ctx, nil, "")
 	if err != nil || !strings.Contains(prompt, "Pinned version IDs: [1]") {
 		t.Fatal(prompt, err)
 	}
@@ -489,6 +489,31 @@ func TestDomainLibraryRead(t *testing.T) {
 	}
 	if !read(map[string]int64{"id": a1.ID}).IsError {
 		t.Fatal("agent may not read a withdrawn version")
+	}
+
+	// Non-task roles (e.g. research_planner) must not advertise source_task in domain_library schema.
+	chatCfg := AssemblyConfig{Store: s, ProjectID: a.ID, TaskID: 0, AgentRole: "research_planner", WorkDir: t.TempDir()}
+	chatTools, err := AssembleSessionTools(ctx, chatCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chatTools.Cleanup()
+	var libTool actool.CoreTool
+	for _, tl := range chatTools.Tools {
+		if tl.Name() == "domain_library" {
+			libTool = tl
+			break
+		}
+	}
+	if libTool == nil {
+		t.Fatal("domain_library tool not found")
+	}
+	rawSchema, _ := json.Marshal(libTool.InputSchema())
+	if strings.Contains(string(rawSchema), "source_task") {
+		t.Fatalf("expected source_task to be omitted from non-task schema: %s", string(rawSchema))
+	}
+	if r := callSession(t, ctx, chatTools, chatCfg.WorkDir, "domain_library", map[string]any{"source_task": 1}); !r.IsError || !strings.Contains(r.Flatten(), "library_unauthorized") {
+		t.Fatalf("expected library_unauthorized, got %s", r.Flatten())
 	}
 	// Parsed text has different lengths and offsets from the original archive.
 	body := strings.Repeat("甲", 12000) + "独有正文 AbC" + strings.Repeat("乙", 7000)

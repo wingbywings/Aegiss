@@ -13,7 +13,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/resource"
 )
 
-//go:embed playwright-cli/SKILL.md playwright-cli/aegiss.json playwright-cli/references/*.md
+//go:embed playwright-cli/SKILL.md playwright-cli/aegiss.json playwright-cli/references/*.md bitget-wallet/SKILL.md bitget-wallet/aegiss.json tether-wdk/SKILL.md tether-wdk/aegiss.json
 var files embed.FS
 
 type Package struct {
@@ -23,7 +23,11 @@ type Package struct {
 	Archive  []byte
 }
 
-const PlaywrightName = "playwright-cli"
+const (
+	PlaywrightName   = "playwright-cli"
+	BitgetWalletName = "bitget-wallet"
+	TetherWDKName    = "tether-wdk"
+)
 
 // Only explicitly reviewed versions can be upgraded in place. An older
 // binary must never replace a newer package or a user-installed namesake.
@@ -31,6 +35,7 @@ type Builtin struct {
 	Package
 	UpgradeFrom  []string
 	DefaultRoles []string
+	DefaultState string // "enabled" when empty; set "revoked" to install disabled by default.
 }
 
 var catalog = sync.OnceValues(func() ([]Builtin, error) {
@@ -39,8 +44,11 @@ var catalog = sync.OnceValues(func() ([]Builtin, error) {
 	for _, spec := range []struct {
 		name            string
 		upgrades, roles []string
+		defaultState    string
 	}{
-		{PlaywrightName, []string{"1", "2", "3"}, []string{"worker"}},
+		{PlaywrightName, []string{"1", "2", "3"}, []string{"worker"}, "enabled"},
+		{BitgetWalletName, []string{"1", "2"}, nil, "revoked"},
+		{TetherWDKName, []string{"1"}, nil, "revoked"},
 	} {
 		if seen[spec.name] {
 			return nil, resource.ErrSkillPackage
@@ -50,7 +58,7 @@ var catalog = sync.OnceValues(func() ([]Builtin, error) {
 		if err != nil {
 			return nil, fmt.Errorf("builtin %s: %w", spec.name, err)
 		}
-		entries = append(entries, Builtin{pkg, spec.upgrades, spec.roles})
+		entries = append(entries, Builtin{pkg, spec.upgrades, spec.roles, spec.defaultState})
 	}
 	return entries, nil
 })

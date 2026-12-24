@@ -172,4 +172,125 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	if cm["enable_when_ready"] != true || cm["schedule_configured"] != true {
 		t.Fatalf("unexpected create result: %#v", cm)
 	}
+
+	// validate_research_series returns structured issues without creating any series.
+	beforeList, err := s.ListResearch(ctx, p.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidCheck, err := api.runResearchPlannerTool(ctx, p.Project, conv.ID, "validate_research_series", researchPlannerArgs{
+		Title:        "Bad Spec",
+		Subjects:     []string{"Tool A"},
+		Metrics:      []string{strings.Repeat("指", db.MaxResearchItemName+1)},
+		Instructions: strings.Repeat("长", db.MaxResearchInstructions+1),
+		Weekly:       &db.ResearchWeek{Weekday: 1, At: "09:00"},
+		Interval:     &db.ResearchInterval{Unit: "days", Every: 1, At: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ivMap := invalidCheck.(map[string]any)
+	if ivMap["valid"] != false {
+		t.Fatalf("expected invalid result, got %#v", ivMap)
+	}
+	issueRaw, _ := json.Marshal(ivMap["issues"])
+	for _, want := range []string{"metrics[0]", "instructions", "schedule"} {
+		if !strings.Contains(string(issueRaw), want) {
+			t.Fatalf("expected issue for %q in %s", want, string(issueRaw))
+		}
+	}
+	afterList, err := s.ListResearch(ctx, p.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterList) != len(beforeList) {
+		t.Fatalf("validate_research_series must not create series: before=%d after=%d", len(beforeList), len(afterList))
+	}
+
+	validCheck, err := api.runResearchPlannerTool(ctx, p.Project, conv.ID, "validate_research_series", researchPlannerArgs{
+		Title:        "Good Spec",
+		Subjects:     []string{strings.Repeat("对", db.MaxResearchItemName)},
+		Metrics:      []string{strings.Repeat("指", db.MaxResearchItemName)},
+		Instructions: strings.Repeat("说", db.MaxResearchInstructions),
+		Weekly:       &db.ResearchWeek{Weekday: 1, At: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validCheck.(map[string]any)["valid"] != true {
+		t.Fatalf("expected valid=true, got %#v", validCheck)
+	}
+
+	// Per-turn creation guard allows only one successful create_research_series per tool set.
+	turnTools := api.researchPlannerTools(p.Project, conv.ID)
+	var createToolIdx = -1
+	for i, tl := range turnTools {
+		if tl.Name() == "create_research_series" {
+			createToolIdx = i
+			break
+		}
+	}
+	if createToolIdx < 0 {
+		t.Fatal("create_research_series tool not registered")
+	}
+	createPayload, _ := json.Marshal(map[string]any{
+		"title":          "Guarded Series",
+		"subjects":       []string{"Alpha"},
+		"metrics":        []string{"Latency"},
+		"auto_start":     false,
+		"user_confirmed": true,
+	})
+	firstRes, err := turnTools[createToolIdx].Call(ctx, createPayload, nil)
+	if err != nil || firstRes.IsError {
+		t.Fatalf("first create should succeed: err=%v res=%s", err, firstRes.Flatten())
+	}
+	secondRes, err := turnTools[createToolIdx].Call(ctx, createPayload, nil)
+	if err != nil || !secondRes.IsError || !strings.Contains(secondRes.Flatten(), "already created in this turn") {
+		t.Fatalf("second create in same turn should be blocked: err=%v res=%s", err, secondRes.Flatten())
+	}
+	afterGuardList, err := s.ListResearch(ctx, p.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterGuardList) != len(beforeList)+1 {
+		t.Fatalf("expected exactly one series created by guarded turn: before=%d after=%d", len(beforeList), len(afterGuardList))
+	}
+
+	// read_task_file must handle multi-byte Chinese UTF-8 chunk boundaries without false binary errors.
+	utf8Content := strings.Repeat("中文报告内容测试ABC123\n", 80)
+	if err := os.WriteFile(filepath.Join(taskRoot, "zh_report.md"), []byte(utf8Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var assembled strings.Builder
+	var off int64
+	for {
+		chunk, err := api.readTaskWorkspaceFile(ctx, p.Project, taskID, "zh_report.md", off, 170)
+		if err != nil {
+			t.Fatalf("read zh_report.md at offset %d: %v", off, err)
+		}
+		if chunk["encoding"] != "utf8" {
+			t.Fatalf("expected utf8 encoding at offset %d, got %#v", off, chunk)
+		}
+		assembled.WriteString(chunk["content"].(string))
+		next := chunk["next_offset"].(int64)
+		if chunk["eof"] == true {
+			break
+		}
+		if next <= off {
+			t.Fatalf("offset did not advance: off=%d next=%d", off, next)
+		}
+		off = next
+	}
+	if assembled.String() != utf8Content {
+		t.Fatalf("reassembled content mismatch: got len=%d want len=%d", len(assembled.String()), len(utf8Content))
+	}
+
+	// Real binary files containing NUL bytes must still be reported as binary.
+	if err := os.WriteFile(filepath.Join(taskRoot, "blob.bin"), []byte{0x61, 0x00, 0x62, 0x63}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binChunk, err := api.readTaskWorkspaceFile(ctx, p.Project, taskID, "blob.bin", 0, 16)
+	if err != nil || binChunk["encoding"] != "binary" {
+		t.Fatalf("expected binary encoding for NUL file, got %#v err=%v", binChunk, err)
+	}
 }

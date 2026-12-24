@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -126,6 +127,69 @@ func (c Config) LocalRootFor(t Target) string {
 	default:
 		return filepath.Join(c.DataDir, "ephemeral", sanitizeToken(t.OwnerID))
 	}
+}
+
+// LibraryRootFor returns the local filesystem directory holding the read-only
+// mirror of a domain's active library artifacts.
+func (c Config) LibraryRootFor(projectID int64) string {
+	return filepath.Join(c.DataDir, "domain-library", strconv.FormatInt(projectID, 10))
+}
+
+// ResolveConfinedLibrary maps candidate (which may be "/library", "/library/...",
+// or an absolute path inside libraryRoot) to an absolute path inside libraryRoot,
+// rejecting lexical traversal and symlink escapes.
+func ResolveConfinedLibrary(libraryRoot, candidate string) (string, bool) {
+	if strings.TrimSpace(libraryRoot) == "" {
+		return "", false
+	}
+	rootClean := filepath.Clean(libraryRoot)
+	if rootClean == "" || rootClean == "." {
+		return "", false
+	}
+	rootReal, err := evalDeepest(rootClean)
+	if err != nil {
+		return "", false
+	}
+	raw := strings.TrimSpace(candidate)
+	var joined string
+	switch {
+	case raw == ContainerLibraryDir || strings.HasPrefix(raw, ContainerLibraryDir+"/"):
+		rel := strings.TrimPrefix(raw, ContainerLibraryDir)
+		rel = strings.TrimPrefix(rel, "/")
+		joined = filepath.Join(rootClean, filepath.FromSlash(rel))
+	case filepath.IsAbs(raw):
+		cleaned := filepath.Clean(raw)
+		if !isWithin(rootClean, cleaned) && !isWithin(rootReal, cleaned) {
+			return "", false
+		}
+		joined = cleaned
+	default:
+		return "", false
+	}
+	joined = filepath.Clean(joined)
+	if !isWithin(rootClean, joined) && !isWithin(rootReal, joined) {
+		return "", false
+	}
+	resolved, err := evalDeepest(joined)
+	if err != nil {
+		return "", false
+	}
+	if !isWithin(rootReal, resolved) {
+		return "", false
+	}
+	return resolved, true
+}
+
+// HostToContainerLibraryPath maps a host path under libraryRoot to its
+// container-visible "/library/..." path.
+func HostToContainerLibraryPath(libraryRoot, hostPath string) string {
+	rootClean := filepath.Clean(libraryRoot)
+	hostClean := filepath.Clean(hostPath)
+	rel, err := filepath.Rel(rootClean, hostClean)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ContainerLibraryDir
+	}
+	return ContainerLibraryDir + "/" + filepath.ToSlash(rel)
 }
 
 // CopyRegularFileSafe copies a regular file (refusing symlinks, sockets, FIFOs,

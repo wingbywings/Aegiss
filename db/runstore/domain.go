@@ -40,6 +40,7 @@ func (s *AegissStore) SaveDomainProfile(ctx context.Context, project int64, d Do
 const (
 	ArtifactMaterial = "material"
 	ArtifactFile     = "file"
+	ArtifactWallet   = "wallet"
 )
 
 type DomainArtifact struct {
@@ -163,6 +164,100 @@ func (s *AegissStore) domainArtifacts(ctx context.Context, project, task int64, 
 	return out, rows.Err()
 }
 
+type DomainArtifactBlob struct {
+	DomainArtifact
+	Content []byte
+	Body    *string
+}
+
+func (s *AegissStore) ActiveDomainArtifactsForMirror(ctx context.Context, project int64) ([]DomainArtifactBlob, error) {
+	rows, err := s.pool.QueryContext(ctx, `SELECT `+domainFields+`,a.content,a.body
+ FROM public.domain_artifacts a
+ WHERE a.project_id=$1 AND a.withdrawn_at IS NULL
+ ORDER BY a.id DESC`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DomainArtifactBlob{}
+	for rows.Next() {
+		var item DomainArtifactBlob
+		var body sql.NullString
+		if err = rows.Scan(append(item.fields(), &item.Content, &body)...); err != nil {
+			return nil, err
+		}
+		if body.Valid {
+			s := body.String
+			item.Body = &s
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *AegissStore) LatestDomainArtifacts(ctx context.Context, project int64, limit int) ([]DomainArtifact, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 30
+	}
+	rows, err := s.pool.QueryContext(ctx, `SELECT `+domainFields+` FROM (
+ SELECT DISTINCT ON (a.name) a.*
+ FROM public.domain_artifacts a
+ WHERE a.project_id=$1 AND a.withdrawn_at IS NULL
+ ORDER BY a.name, a.version DESC, a.id DESC
+) a
+ORDER BY a.id DESC LIMIT $2`, project, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DomainArtifact{}
+	for rows.Next() {
+		var a DomainArtifact
+		if err = rows.Scan(a.fields()...); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *AegissStore) UpdateDomainArtifactMeta(ctx context.Context, project, id int64, name, summary, kind string) (DomainArtifact, error) {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return DomainArtifact{}, err
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.projects WHERE id=$1 FOR UPDATE`, project).Scan(&project); err != nil {
+		return DomainArtifact{}, err
+	}
+	var current DomainArtifact
+	err = tx.QueryRowContext(ctx, `SELECT `+domainFields+` FROM public.domain_artifacts a WHERE a.project_id=$1 AND a.id=$2 AND a.withdrawn_at IS NULL FOR UPDATE`, project, id).Scan(current.fields()...)
+	if err != nil {
+		return DomainArtifact{}, err
+	}
+	nextName := current.Name
+	if name != "" {
+		nextName = name
+	}
+	nextVersion := current.Version
+	if nextName != current.Name {
+		if err = tx.QueryRowContext(ctx, `SELECT coalesce(max(version),0)+1 FROM public.domain_artifacts WHERE project_id=$1 AND name=$2`, project, nextName).Scan(&nextVersion); err != nil {
+			return DomainArtifact{}, err
+		}
+	}
+	nextKind := current.Kind
+	if kind != "" {
+		nextKind = kind
+	}
+	err = tx.QueryRowContext(ctx, `UPDATE public.domain_artifacts AS a SET name=$3, summary=$4, kind=$5, version=$6
+ WHERE a.project_id=$1 AND a.id=$2 AND a.withdrawn_at IS NULL
+ RETURNING `+domainFields, project, id, nextName, summary, nextKind, nextVersion).Scan(current.fields()...)
+	if err != nil {
+		return DomainArtifact{}, err
+	}
+	return current, tx.Commit()
+}
+
 // A material switch covers all published snapshots of the same workspace path.
 // Task outputs and MCP snapshots have independent lifetimes.
 func (s *AegissStore) ActiveMaterial(ctx context.Context, project int64, path string) (*DomainArtifact, error) {
@@ -175,7 +270,7 @@ func (s *AegissStore) ActiveMaterial(ctx context.Context, project int64, path st
 }
 
 func (s *AegissStore) WithdrawMaterial(ctx context.Context, project int64, path string) error {
-	_, err := s.pool.ExecContext(ctx, `UPDATE public.domain_artifacts SET withdrawn_at=now() WHERE project_id=$1 AND source_path=$2 AND is_material AND withdrawn_at IS NULL`, project, path)
+	_, err := s.pool.ExecContext(ctx, `UPDATE public.domain_artifacts SET withdrawn_at=now() WHERE project_id=$1 AND source_path=$2 AND withdrawn_at IS NULL`, project, path)
 	return err
 }
 

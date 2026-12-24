@@ -49,7 +49,18 @@ func (a *aegissAPI) researchError(w http.ResponseWriter, err error) {
 		aegissError(w, http.StatusConflict, "source_withdrawn")
 	case errors.Is(err, db.ErrResearchConflict):
 		aegissError(w, http.StatusConflict, "baseline_conflict")
-	case errors.Is(err, db.ErrResearch), errors.Is(err, db.ErrKnowledge):
+	case errors.Is(err, db.ErrResearch):
+		var ve *db.ResearchBriefValidationError
+		if errors.As(err, &ve) {
+			aegissJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"code":    "invalid_research",
+				"message": ve.Error(),
+				"issues":  ve.Issues,
+			})
+			return
+		}
+		aegissError(w, http.StatusUnprocessableEntity, "invalid_research")
+	case errors.Is(err, db.ErrKnowledge):
 		aegissError(w, http.StatusUnprocessableEntity, "invalid_research")
 	default:
 		aegissStoreError(w, err)

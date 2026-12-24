@@ -44,6 +44,8 @@ var (
 	reDockerIDOrName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	reSafeSegment      = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 	reSafeRuntime      = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+	reImageRef         = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$`)
+	reNumericID        = regexp.MustCompile(`^[0-9]+$`)
 
 	allowedStandardRuntimes = map[string]struct{}{
 		"runc":         {},
@@ -250,6 +252,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 12-13. /exec/{id}/json and /exec/{id}/start
 	case strings.HasPrefix(apiPath, "/exec/"):
 		p.handleExecScoped(w, r, verPrefix, strings.TrimPrefix(apiPath, "/exec/"))
+		return
+
+	// 14. GET /images/{name}/json (read-only image existence check for specialized sandboxes)
+	case r.Method == http.MethodGet && strings.HasPrefix(apiPath, "/images/") && strings.HasSuffix(apiPath, "/json"):
+		img := strings.TrimSuffix(strings.TrimPrefix(apiPath, "/images/"), "/json")
+		if img == "" || strings.Contains(img, "..") || !reImageRef.MatchString(img) {
+			writeDockerErr(w, http.StatusForbidden, "forbidden image inspect path")
+			return
+		}
+		p.forwardSimple(w, r, verPrefix+"/images/"+img+"/json", "")
 		return
 	}
 
@@ -603,6 +615,14 @@ func (p *Proxy) validateBinds(binds []string) error {
 			}
 			if _, ok := allowedWorkspaceRoots[segs[0]]; !ok || !reSafeSegment.MatchString(segs[1]) || segs[1] == "." || segs[1] == ".." {
 				return fmt.Errorf("workspace bind %q is not an allowed sandbox workspace", relSlash)
+			}
+		case "/library":
+			if mode != "ro" {
+				return fmt.Errorf("library bind mode %q must be ro", mode)
+			}
+			segs := strings.Split(relSlash, "/")
+			if len(segs) != 2 || segs[0] != "domain-library" || !reNumericID.MatchString(segs[1]) {
+				return fmt.Errorf("library bind %q must target domain-library/<project_id>", relSlash)
 			}
 		case "/etc/aegiss/ca.crt":
 			if mode != "ro" || relSlash != "ca/aegiss-ca.crt" {

@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
 import { type DependencyChoice, RuntimeAPIError, runtimeFetch, type TaskDependency } from "@/lib/runtime-api";
 
-export type ArtifactKind = "material" | "file";
+export type ArtifactKind = "material" | "file" | "wallet";
 export function artifactKindLabel(kind: ArtifactKind, zh: boolean) {
+  if (kind === "wallet") return zh ? "钱包" : "Wallet";
   return kind === "material" ? (zh ? "资料" : "Material") : zh ? "文件 / 程序" : "File / program";
 }
 

@@ -20,7 +20,6 @@ import {
   Boxes,
   ChevronsUpDown,
   FolderCog,
-  FolderOpen,
   FolderPlus,
   Languages,
   Layers,
@@ -115,7 +114,6 @@ const NAV_GROUPS = [
     items: [
       { href: "/tasks/", key: "navTasks", icon: ActivityIcon },
       { href: "/chat/", key: "navChat", icon: MessageSquare },
-      { href: "/materials/", key: "navMaterials", icon: FolderOpen },
       { href: "/artifacts/", key: "navArtifacts", icon: Library },
       { href: "/research/", key: "navResearch", icon: Library },
       { href: "/knowledge/", key: "navKnowledge", icon: Network },

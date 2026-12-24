@@ -254,7 +254,21 @@ export function SkillCatalog() {
       await reviewSkill(sk.id, sk.review_revision, sk.sha256, decision);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof RuntimeAPIError && err.code === "wallet_sandbox_image_missing") {
+        setError(
+          zh
+            ? `尚未检测到钱包沙箱镜像（${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"}），请先执行：docker build -f Dockerfile.sandbox.wallet -t ${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"} .`
+            : `Wallet sandbox image not found (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"}). Build it first: docker build -f Dockerfile.sandbox.wallet -t ${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"} .`,
+        );
+      } else if (err instanceof RuntimeAPIError && err.code === "wdk_sandbox_image_missing") {
+        setError(
+          zh
+            ? `尚未检测到 WDK 钱包沙箱镜像（${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"}），请先执行：docker build -f Dockerfile.sandbox.wdk -t ${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"} .`
+            : `WDK wallet sandbox image not found (${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"}). Build it first: docker build -f Dockerfile.sandbox.wdk -t ${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"} .`,
+        );
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -445,6 +459,48 @@ export function SkillCatalog() {
                     {issue.kind} · {issue.name} · {issue.reason}
                   </p>
                 ))}
+                {sk.builtin && sk.manifest.name === "tether-wdk" && (
+                  <p className="text-muted-foreground text-xs">
+                    {sk.wdk_sandbox_ready ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {zh
+                          ? `WDK 钱包沙箱镜像就绪 (${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"})`
+                          : `WDK sandbox ready (${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"})`}
+                      </span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {zh
+                          ? `未检测到 WDK 钱包沙箱镜像 (${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"})，开启前请先构建镜像`
+                          : `WDK sandbox image missing (${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"}) — build before enabling`}
+                      </span>
+                    )}
+                    {" · "}
+                    <a className="underline" href="/settings/?tab=roles">
+                      {zh ? "配置角色授权" : "Configure role access"}
+                    </a>
+                  </p>
+                )}
+                {sk.builtin && sk.manifest.name === "bitget-wallet" && (
+                  <p className="text-muted-foreground text-xs">
+                    {sk.wallet_sandbox_ready ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {zh
+                          ? `钱包沙箱镜像就绪 (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"})`
+                          : `Wallet sandbox ready (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"})`}
+                      </span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {zh
+                          ? `未检测到钱包沙箱镜像 (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"})，开启前请先构建镜像`
+                          : `Wallet sandbox image missing (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"}) — build before enabling`}
+                      </span>
+                    )}
+                    {" · "}
+                    <a className="underline" href="/settings/?tab=roles">
+                      {zh ? "配置角色授权" : "Configure role access"}
+                    </a>
+                  </p>
+                )}
                 {sk.builtin && sk.browser_cli_mode && (
                   <p className="text-muted-foreground text-xs">
                     {(

@@ -74,6 +74,9 @@ func (g *EvidenceGraph) checkAcceptance(goal int64, ids []int64) error {
 				if r.Target == a.File && r.Digest != "" && r.Size > 0 {
 					a.File = ""
 				}
+				if r.Tool == "Read" && r.Target == fmt.Sprintf("artifact:%d", a.ArtifactID) {
+					a.ArtifactID = 0
+				}
 			case "Bash":
 				if r.ExitCode != nil && *r.ExitCode == 0 && r.Target == toolreceipt.Hash([]byte(a.Command)) {
 					a.Command = ""

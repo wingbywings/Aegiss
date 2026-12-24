@@ -24,7 +24,6 @@ import { ApprovalFocus, ApprovalHistory, PendingApprovals } from "@/components/c
 import { DeleteResource } from "@/components/console/delete-resource";
 import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
-import { ArtifactLibrary } from "@/components/console/domain-library";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
 import Markdown from "@/components/console/markdown";
 import { ResearchTaskPanel } from "@/components/console/research-continue";
@@ -189,7 +188,6 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   const pending = Object.values(graph?.approval_states ?? {}).filter((s) => s === "pending").length;
 
   const [imports, setImports] = useState(0);
-  const [fileChanges, setFileChanges] = useState(0);
   const [session, setSession] = useState("mainagent");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
@@ -659,27 +657,21 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           />
         </TabsContent>
         <TabsContent value="files" className="space-y-4">
-          <ModuleCard tone="violet" title={t("任务成果库", "Task library")}>
-            <ArtifactLibrary
-              embedded
-              project={project}
-              task={id}
-              current={task}
-              onChanged={reload}
-              onImported={() => setImports((n) => n + 1)}
-              fileChanges={fileChanges}
-            />
-          </ModuleCard>
-          <ModuleCard tone="sky" title={t("任务工作区", "Task workspace")}>
+          <ModuleCard
+            tone="sky"
+            title={t("任务工作区", "Task workspace")}
+            description={t(
+              "仅当前任务可见的私有工作区。领域成果库中的文件已默认对本任务只读可见（/library），无需手动引用；可在此编辑产物并手工「发布到成果库」使其对领域内所有任务共享可读。",
+              "Private workspace visible only to this task. Domain library files are already readable by default (/library); edit outputs here and publish selected files to the domain library when ready to share.",
+            )}
+          >
             <WorkspaceFileExplorer
               imports={imports}
               task={task}
               onImported={() => {
                 setImports((n) => n + 1);
-                setFileChanges((n) => n + 1);
                 void reload();
               }}
-              onFilesChanged={() => setFileChanges((n) => n + 1)}
               project={project}
               mode="exploration"
               targetId={id}

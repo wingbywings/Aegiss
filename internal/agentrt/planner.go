@@ -21,6 +21,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/intercept"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
+	"github.com/wingbywings/Aegiss/skills"
 	"github.com/wingbywings/Aegiss/sidequestion"
 )
 
@@ -161,7 +162,18 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 
 	workDir := filepath.Join(p.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
 	if sb := p.cfg.Sandbox; sb != nil && sb.Enabled() {
-		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID)}
+		sbProjectID := int64(0)
+		if exp.ProjectID > 0 {
+			if sel, serr := p.cfg.Store.EffectiveSessionTools(ctx, exp.ProjectID, "planner"); serr == nil && sel.Allows("domain_library") {
+				sbProjectID = exp.ProjectID
+			}
+		}
+		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID), ProjectID: sbProjectID}
+		if p.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "planner", 0, skills.TetherWDKName) && sb.WDKImageReady(ctx) {
+			target.ImageOverride = sb.WDKImage()
+		} else if p.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "planner", 0, skills.BitgetWalletName) && sb.WalletImageReady(ctx) {
+			target.ImageOverride = sb.WalletImage()
+		}
 		sb.Acquire(target)
 		defer sb.Release(target)
 		ctx = sandbox.WithTarget(ctx, target)
