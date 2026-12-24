@@ -477,19 +477,19 @@ function EditArtifactDialog({
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
       <DialogContent
-        className="max-w-2xl"
+        className="sm:max-w-2xl"
         onInteractOutside={(e) => e.preventDefault()}
         onEscapeKeyDown={(e) => {
           if (busy) e.preventDefault();
         }}
       >
-        <DialogHeader>
+        <DialogHeader className="min-w-0 pr-8">
           <DialogTitle>{t("编辑成果库文件", "Edit library item")}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="break-all">
             {item.source_path} · v{item.version} · #{item.id}
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3">
+        <div className="min-w-0 space-y-3">
           <div className="space-y-1">
             <label htmlFor={`edit-art-name-${item.id}`} className="font-medium text-xs">
               {t("名称", "Name")}
