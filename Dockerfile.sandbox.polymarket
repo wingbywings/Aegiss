@@ -2,7 +2,7 @@
 # Dedicated Polymarket EOA portfolio & trading runner image for Aegiss sandboxes.
 # Uses official @polymarket/client (requires Node.js >= 24).
 # Compatible with non-root execution (1000:1000) and read-only rootfs (+ /workspace & /tmp tmpfs).
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
