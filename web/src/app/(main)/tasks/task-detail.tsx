@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Circle,
   Download,
+  Eye,
   Files,
   GitBranch,
   LayoutDashboard,
@@ -22,6 +23,7 @@ import {
 
 import { ApprovalFocus, ApprovalHistory, PendingApprovals } from "@/components/console/approval-records";
 import { DeleteResource } from "@/components/console/delete-resource";
+import { DeliveryPreviewDialog, deliveryDownloadUrl } from "@/components/console/delivery-preview-dialog";
 import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
@@ -193,6 +195,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   const [busy, setBusy] = useState(false);
   const [workerError, setWorkerError] = useState("");
   const [goalError, setGoalError] = useState("");
+  const [previewFile, setPreviewFile] = useState<DeduplicatedDelivery | null>(null);
   const overviewGoals = graph?.nodes.filter((n) => n.kind === "goal") ?? [];
   const pagedGoals = usePagedItems(overviewGoals, `${id}-${overviewGoals.length}`);
   const pagedConstraints = usePagedItems(graph?.constraints ?? [], `${id}-${graph?.constraints.length ?? 0}`);
@@ -218,6 +221,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
     const goalIds = file.goals.map((g) => `#${g.id}`).join("、");
     const goalTitle = file.goals.map((g) => (g.summary ? `#${g.id} ${g.summary}` : `#${g.id}`)).join("\n");
     const singleGoal = file.goals.length === 1 ? file.goals[0] : undefined;
+    const downloadHref = deliveryDownloadUrl(id, file);
     return (
       <div
         className={`flex flex-wrap items-center justify-between gap-2 ${nested ? "px-2.5 py-2" : "px-3 py-2.5"} text-xs`}
@@ -227,7 +231,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
             <a
               className="wrap-anywhere inline-flex items-center gap-1.5 font-medium text-foreground text-sm hover:underline"
               download
-              href={`/api/v1/explorations/${id}/deliveries/${file.goal_id}/${file.fact_id}`}
+              href={downloadHref}
               title={file.sha256}
             >
               <Download className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -246,7 +250,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               : `${t("关联", "Linked to")} ${file.goals.length} ${t("个目标", "goals")}：${goalIds}`}
           </p>
         </div>
-        <div className="shrink-0 text-right text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-muted-foreground">
           {deliveredAt ? (
             <time dateTime={file.created_at} title={file.created_at}>
               {t("交付于", "Delivered")} {deliveredAt}
@@ -254,6 +258,25 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           ) : (
             <span>{t("交付时间未记录", "Time unavailable")}</span>
           )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={() => setPreviewFile(file)}
+          >
+            <Eye className="size-3.5" />
+            <span>{t("预览", "Preview")}</span>
+          </Button>
+          <a
+            download
+            href={downloadHref}
+            className="inline-flex h-7 items-center gap-1 rounded-md border bg-background px-2 text-foreground text-xs hover:bg-muted"
+            title={t("下载交付快照", "Download delivery snapshot")}
+          >
+            <Download className="size-3.5" />
+            <span>{t("下载", "Download")}</span>
+          </a>
         </div>
       </div>
     );
@@ -693,6 +716,14 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </ModuleCard>
         </TabsContent>
       </Tabs>
+      <DeliveryPreviewDialog
+        open={previewFile !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewFile(null);
+        }}
+        taskId={id}
+        file={previewFile}
+      />
     </div>
   );
 }
