@@ -168,7 +168,7 @@ Use distinct domain_library calls. {"source_task":2} reads one explicitly linked
 	}
 	if c.TaskID > 0 && (c.AgentRole == "planner" || c.AgentRole == "worker" || c.AgentRole == "mainagent") {
 		if period, err := c.Store.ResearchPeriodByTask(ctx, c.ProjectID, c.TaskID); err == nil {
-			s += "\nThis task is a continuous research period. Call research_context for the frozen previous input. Collect current-period evidence, then research_submit competitor_tracking_v1 JSON. Use research_status for validation errors. Do not reuse previous-period receipts. The operator confirms the official baseline. " + researchInstructions
+			s += "\nThis task is a continuous research period. Call research_context for the frozen objective, deliverable_spec, methodology, sources, and any previous period carryover. Collect current-period evidence, then research_submit a general_v1 object. Use research_status for validation errors. Do not reuse previous-period receipts. " + researchInstructions
 			_ = period
 		}
 	}

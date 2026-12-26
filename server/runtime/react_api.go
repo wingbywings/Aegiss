@@ -547,7 +547,7 @@ func (a *aegissAPI) resumeExploration(w http.ResponseWriter, r *http.Request) {
 		aegissStoreError(w, err)
 		return
 	}
-	a.live.Start(a.appCtx, exp)
+	a.live.StartResumed(a.appCtx, exp)
 	aegissJSON(w, http.StatusOK, map[string]string{"status": "open"})
 }
 

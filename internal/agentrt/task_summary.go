@@ -93,7 +93,9 @@ func buildTaskSummaryPrompt(ctx context.Context, exp *db.Exploration, ts graphSt
 		b.WriteString("Language: Match the language of the task goal and description unless the task explicitly requires another language.\n")
 	}
 	b.WriteString(`Rules:
-- Focus on the real purpose of the user's task: summarize core conclusions, key findings or outcomes, and actionable recommendations if relevant.
+- Focus on the real purpose of the user's task: present only core conclusions, final decision-useful data/findings, and actionable recommendations if relevant.
+- Omit all process and intermediate data (e.g., collection or crawling steps, pagination/scan/filter counts, API or tool calls, filtering funnels, rejected candidates, retries/errors, intermediate calculations, scripts, or verification/acceptance steps). If process or technical details are needed, they belong in a separate companion report, never in this summary.
+- Retain only final data that directly supports judgment or decision-making, and express it in plain, natural, human-friendly language that a non-technical reader can immediately understand (avoid engineering jargon, raw API/JSON field names, parameter syntax, code snippets, or unexplained technical acronyms; translate necessary concepts into everyday wording).
 - Structure it cleanly for quick reading: one concise overview paragraph, optionally followed by 2-5 bullet points.
 - Strictly avoid internal IDs (e.g., goal #, fact #, intent #, receipt #, attempt #).
 - Do NOT list evidence filenames, file paths, SHA-256 hashes, command exit codes, or verification/acceptance steps.

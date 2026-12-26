@@ -16,6 +16,7 @@ func (a *aegissAPI) roleToolCatalog() []execution.RoleTools {
 	planner := agentrt.NewToolSet(nil, "planner")
 	planner.SetKillWork(func(int64) error { return nil })
 	planner.SetSteerWork(func(int64, string) error { return nil })
+	planner.SetPauseTask(func(string) error { return nil })
 	return []execution.RoleTools{
 		{Agent: "goals", Tools: agentrt.GoalTools(nil, nil)},
 		{Agent: "mainagent", Tools: append(agentrt.NewToolSet(nil, "mainagent").MainAgentTools(), a.mainControlTools(0)...)},

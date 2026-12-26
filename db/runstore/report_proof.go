@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -67,6 +68,96 @@ func (g *EvidenceGraph) reportReads(ctx context.Context, tx *sql.Tx, task int64)
 		}
 	}
 	return reads, rows.Err()
+}
+
+func mergeReportReads(base, extra []reportRead) []reportRead {
+	type key struct {
+		fact, task, version int64
+		digest              string
+	}
+	seen := make(map[key]bool, len(base)+len(extra))
+	out := make([]reportRead, 0, len(base)+len(extra))
+	for _, r := range base {
+		k := key{fact: r.fact, task: r.Task, version: r.Version, digest: r.Digest}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, r)
+		}
+	}
+	for _, r := range extra {
+		k := key{fact: r.fact, task: r.Task, version: r.Version, digest: r.Digest}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (g *EvidenceGraph) publishedReportReads(ctx context.Context, tx *sql.Tx, task int64, sources []int64) ([]reportRead, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	var project int64
+	if err := tx.QueryRowContext(ctx, `SELECT project_id FROM public.explorations WHERE id=$1`, task).Scan(&project); err != nil {
+		return nil, err
+	}
+	var out []reportRead
+	for _, source := range sources {
+		var goal, summary string
+		var sourceRev int64
+		err := tx.QueryRowContext(ctx, `SELECT goal,summary,revision FROM public.explorations WHERE project_id=$1 AND id=$2 AND id<$3 AND status='achieved'`, project, source, task).Scan(&goal, &summary, &sourceRev)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		index, hasIndex, err := loadReportIndex(ctx, tx, source, sourceRev)
+		if errors.Is(err, errReport) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		pub, err := resolvePublishedTaskReport(ctx, tx, project, source, summary, hasIndex, index, false)
+		if errors.Is(err, errReport) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		pub.Items = extractReportItems(goal, pub.Content, pub.Items)
+		pub.Revision = sourceRev
+		pub.Content = ""
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT f.id
+ FROM public.explorations cur
+ JOIN public.exploration_nodes f ON f.exploration_id=cur.id AND f.revision=cur.revision AND f.kind='fact' AND f.attempt_id>0
+ JOIN public.execution_receipts r ON r.exploration_id=cur.id AND r.revision=cur.revision AND r.attempt_id=f.attempt_id AND r.state='ok' AND r.finished_at<=f.created_at
+ WHERE cur.id=$1 AND r.digest=$3
+   AND ((r.tool IN ('domain_library','Read') AND r.target='artifact:'||$2::text)
+        OR (r.tool='Read' AND r.target<>'' AND r.target=coalesce(cur.artifact_imports->>$2::text,'')))
+ ORDER BY f.id`, task, strconv.FormatInt(pub.Version, 10), pub.Digest)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var factID int64
+			if err = rows.Scan(&factID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if g.observed(factID) && g.fields[g.source[factID]].ReviewOf == 0 {
+				out = append(out, reportRead{TaskReport: pub, fact: factID})
+			}
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 // For structured comparisons a list of names in a preface or footnote
@@ -155,6 +246,11 @@ func (g *EvidenceGraph) checkReports(ctx context.Context, tx *sql.Tx, task, prop
 		if err != nil {
 			return nil, err
 		}
+		extra, err := g.publishedReportReads(ctx, tx, task, policies.allSources())
+		if err != nil {
+			return nil, err
+		}
+		reads = mergeReportReads(reads, extra)
 	}
 	final, cited, selected, err := g.checkReportGoals(ctx, tx, task, proposed, ids, policies, reads)
 	if err != nil || !final {

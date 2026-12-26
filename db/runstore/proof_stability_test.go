@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -210,5 +211,161 @@ func TestSeparateReportUpdatesAndNoImplicitPrimary(t *testing.T) {
 	requireP0(t, err)
 	if primary.Name != "1.md" {
 		t.Fatal(primary)
+	}
+}
+
+func TestMultiDeliveryPublishedReportFallbackAndArtifactProof(t *testing.T) {
+	t.Setenv("AEGISS_REPORT_POLICY", "")
+	ctx, s, src := p0Task(t)
+	root := t.TempDir()
+	ctx = WithReportDirectory(ctx, root)
+	srcDir := filepath.Join(root, fmt.Sprint(src.ID))
+	requireP0(t, os.Mkdir(srcDir, 0700))
+
+	srcGraph := s.ExplorationGraph(src.ID)
+	srcGoal, srcIntent := p0Claim(t, ctx, srcGraph)
+	sc := WithExecution(ctx, srcIntent.Revision, srcIntent.AttemptID)
+	writeDelivery := func(name, body string) int64 {
+		requireP0(t, os.WriteFile(filepath.Join(srcDir, name), []byte(body), 0600))
+		f, err := srcGraph.RecordWorkerFact(sc, srcIntent.ID, srcIntent.Owner, map[string]any{"evidence": body, "delivery": name})
+		requireP0(t, err)
+		return f
+	}
+	f1 := writeDelivery("scan.md", "scan details")
+	f2 := writeDelivery("final_report.md", "final v1")
+	requireP0(t, srcGraph.SetIntentState(sc, srcIntent.ID, []string{"running"}, "done", ""))
+	requireP0(t, srcGraph.ProveGoal(ctx, srcGoal, []int64{f1, f2}, "multi delivery"))
+	requireP0(t, s.SetExplorationStatus(ctx, src.ID, "achieved", "done"))
+
+	consumer, err := s.CreateExploration(ctx, src.ProjectID, nil, "", fmt.Sprintf("参考任务#%d的报告，输出本期对比清单", src.ID), 1, 0)
+	requireP0(t, err)
+	if _, err = s.RelatedReport(ctx, src.ProjectID, consumer.ID, 0, src.ID); err == nil {
+		t.Fatal("expected unavailable error before any report is published")
+	}
+	guide, err := s.ExplorationGraph(consumer.ID).ReportGuidance(ctx, consumer.Revision)
+	requireP0(t, err)
+	if !strings.Contains(guide, "unavailable") {
+		t.Fatalf("expected unavailable warning in guidance, got %q", guide)
+	}
+
+	// README-only publication must not satisfy multi-delivery fallback.
+	readme, err := s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &src.ID, Name: "readme", Path: "README.md"}, []byte("readme"))
+	requireP0(t, err)
+	if _, err = s.RelatedReport(ctx, src.ProjectID, consumer.ID, 0, src.ID); err == nil {
+		t.Fatal("README-only publication must not satisfy RelatedReport")
+	}
+
+	// Publishing v1 and v2 of one report resolves unambiguously to v2.
+	v1, err := s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &src.ID, Name: "final_report.md", Path: "final_report.md"}, []byte("v1 report"))
+	requireP0(t, err)
+	v2, err := s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &src.ID, Name: "final_report.md", Path: "final_report.md"}, []byte("v2 report"))
+	requireP0(t, err)
+	got, err := s.RelatedReport(ctx, src.ProjectID, consumer.ID, 0, src.ID)
+	requireP0(t, err)
+	if got.Version != v2.ID || got.Content != "v2 report" {
+		t.Fatalf("expected v2 (%d), got %+v", v2.ID, got)
+	}
+	var refExists bool
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.domain_references WHERE project_id=$1 AND exploration_id=$2 AND artifact_id=$3)`, src.ProjectID, consumer.ID, v2.ID).Scan(&refExists))
+	if !refExists {
+		t.Fatal("expected domain_references entry for resolved publication")
+	}
+	guide, err = s.ExplorationGraph(consumer.ID).ReportGuidance(ctx, consumer.Revision)
+	requireP0(t, err)
+	if strings.Contains(guide, "unavailable") {
+		t.Fatalf("unexpected unavailable warning after publishing report: %q", guide)
+	}
+
+	// Artifact read receipts alone satisfy prove_goal, ReportsCurrent (read-only), and settlement.
+	artConsumer, err := s.CreateExploration(ctx, src.ProjectID, nil, "", fmt.Sprintf("参考任务#%d的报告，输出本期对比清单", src.ID), 1, 0)
+	requireP0(t, err)
+	ag := s.ExplorationGraph(artConsumer.ID)
+	aGoal, aIntent := p0Claim(t, ctx, ag)
+	ac := WithExecution(ctx, aIntent.Revision, aIntent.AttemptID)
+	beforeFact, err := ag.RecordWorkerFact(ac, aIntent.ID, aIntent.Owner, map[string]any{"evidence": "before read"})
+	requireP0(t, err)
+	readmeRid, err := ag.BeginReceipt(ac, aIntent.ID, "domain_library")
+	requireP0(t, err)
+	requireP0(t, ag.FinishReceipt(ac, readmeRid, "ok", toolreceipt.Result{Target: fmt.Sprintf("artifact:%d", readme.ID), Digest: readme.Digest, Size: int64(readme.Size)}))
+	readmeFact, err := ag.RecordWorkerFact(ac, aIntent.ID, aIntent.Owner, map[string]any{"evidence": "read readme", "receipt_ids": []int64{readmeRid}})
+	requireP0(t, err)
+	v2Rid, err := ag.BeginReceipt(ac, aIntent.ID, "domain_library")
+	requireP0(t, err)
+	requireP0(t, ag.FinishReceipt(ac, v2Rid, "ok", toolreceipt.Result{Target: fmt.Sprintf("artifact:%d", v2.ID), Digest: v2.Digest, Size: int64(v2.Size)}))
+	afterFact, err := ag.RecordWorkerFact(ac, aIntent.ID, aIntent.Owner, map[string]any{"evidence": "read v2 report", "receipt_ids": []int64{v2Rid}})
+	requireP0(t, err)
+	requireP0(t, ag.SetIntentState(ac, aIntent.ID, []string{"running"}, "done", ""))
+	if err = ag.ProveGoal(ctx, aGoal, []int64{beforeFact}, "too early"); AsProofGap(err) == nil {
+		t.Fatalf("expected fact before read to fail, got %v", err)
+	}
+	if err = ag.ProveGoal(ctx, aGoal, []int64{readmeFact}, "readme only"); AsProofGap(err) == nil {
+		t.Fatalf("expected README read to fail, got %v", err)
+	}
+	requireP0(t, ag.ProveGoal(ctx, aGoal, []int64{afterFact}, "verified via published artifact"))
+	cur, err := ag.ReportsCurrent(ctx)
+	requireP0(t, err)
+	if !cur {
+		t.Fatal("expected ReportsCurrent to succeed in read-only tx")
+	}
+	requireP0(t, s.SetExplorationStatus(ctx, artConsumer.ID, "achieved", "done"))
+
+	// Withdrawing the published report invalidates both RelatedReport and ReportsCurrent.
+	requireP0(t, s.WithdrawDomainArtifact(ctx, src.ProjectID, v2.ID))
+	requireP0(t, s.WithdrawDomainArtifact(ctx, src.ProjectID, v1.ID))
+	if _, err = s.RelatedReport(ctx, src.ProjectID, consumer.ID, 0, src.ID); err == nil {
+		t.Fatal("expected error after withdrawing published report")
+	}
+	if cur, err = ag.ReportsCurrent(ctx); err == nil || cur {
+		t.Fatalf("expected ReportsCurrent failure after withdrawal, got cur=%v err=%v", cur, err)
+	}
+
+	// Two distinct published reports stay ambiguous until summary names exactly one.
+	_, err = s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &src.ID, Name: "scan_report.md", Path: "scan_report.md"}, []byte("scan"))
+	requireP0(t, err)
+	alt, err := s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &src.ID, Name: "final_report_2.md", Path: "final_report_2.md"}, []byte("final 2"))
+	requireP0(t, err)
+	if _, err = s.RelatedReport(ctx, src.ProjectID, consumer.ID, 0, src.ID); err == nil {
+		t.Fatal("expected ambiguity error for two distinct published reports")
+	}
+	_, err = s.pool.ExecContext(ctx, `UPDATE public.explorations SET summary='see final_report_2.md' WHERE id=$1`, src.ID)
+	requireP0(t, err)
+	got, err = s.RelatedReport(ctx, src.ProjectID, consumer.ID, 0, src.ID)
+	requireP0(t, err)
+	if got.Version != alt.ID || got.Content != "final 2" {
+		t.Fatalf("expected summary-disambiguated report %d, got %+v", alt.ID, got)
+	}
+
+	// Single-delivery report_index recovers from publication only when sha256 matches.
+	single, err := s.CreateExploration(ctx, src.ProjectID, nil, "", "single report", 1, 0)
+	requireP0(t, err)
+	singleDir := filepath.Join(root, fmt.Sprint(single.ID))
+	requireP0(t, os.Mkdir(singleDir, 0700))
+	sg := s.ExplorationGraph(single.ID)
+	sGoal, sIntent := p0Claim(t, ctx, sg)
+	ssc := WithExecution(ctx, sIntent.Revision, sIntent.AttemptID)
+	requireP0(t, os.WriteFile(filepath.Join(singleDir, "single.md"), []byte("single v1"), 0600))
+	sf, err := sg.RecordWorkerFact(ssc, sIntent.ID, sIntent.Owner, map[string]any{"evidence": "single", "delivery": "single.md"})
+	requireP0(t, err)
+	requireP0(t, sg.SetIntentState(ssc, sIntent.ID, []string{"running"}, "done", ""))
+	requireP0(t, sg.ProveGoal(ctx, sGoal, []int64{sf}, "single"))
+	requireP0(t, s.SetExplorationStatus(ctx, single.ID, "achieved", "single.md"))
+	requireP0(t, os.Remove(filepath.Join(singleDir, "single.md")))
+
+	singleConsumer, err := s.CreateExploration(ctx, src.ProjectID, nil, "", fmt.Sprintf("参考任务#%d的报告", single.ID), 1, 0)
+	requireP0(t, err)
+	if _, err = s.RelatedReport(ctx, src.ProjectID, singleConsumer.ID, 0, single.ID); err == nil {
+		t.Fatal("expected error when local file missing and no publication exists")
+	}
+	_, err = s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &single.ID, Name: "single.md", Path: "single.md"}, []byte("wrong bytes"))
+	requireP0(t, err)
+	if _, err = s.RelatedReport(ctx, src.ProjectID, singleConsumer.ID, 0, single.ID); err == nil {
+		t.Fatal("expected digest mismatch rejection for single-report publication")
+	}
+	matchPub, err := s.PublishDomainArtifact(ctx, src.ProjectID, DomainArtifact{Task: &single.ID, Name: "single.md", Path: "single.md"}, []byte("single v1"))
+	requireP0(t, err)
+	got, err = s.RelatedReport(ctx, src.ProjectID, singleConsumer.ID, 0, single.ID)
+	requireP0(t, err)
+	if got.Version != matchPub.ID || got.Content != "single v1" {
+		t.Fatalf("expected matching publication recovery %d, got %+v", matchPub.ID, got)
 	}
 }

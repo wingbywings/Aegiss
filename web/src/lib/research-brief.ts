@@ -12,104 +12,144 @@ export function cadenceLabel(value: Cadence, zh: boolean) {
   if (value.unit === "hours") return zh ? `每隔 ${n} 小时` : n === 1 ? "Every hour" : `Every ${n} hours`;
   return zh ? `每隔 ${n} 天 ${value.at}` : n === 1 ? `Daily at ${value.at}` : `Every ${n} days at ${value.at}`;
 }
+export type ResearchSeriesView = "overview" | "config" | "schedule" | "history" | "results";
+
+export function resolveResearchSeriesView(view: string | null, hasVersionParams: boolean): ResearchSeriesView {
+  if (view === "config" || view === "schedule" || view === "history" || view === "results") return view;
+  if (!view && hasVersionParams) return "results";
+  return "overview";
+}
+
+export type SourceKind = "webpage" | "tool" | "reference";
+export type ContinuityMode = "carryover" | "independent";
+export type AdvancementMode = "auto" | "manual";
+
+export type SourceItem = {
+  id?: string;
+  url?: string;
+  kind?: SourceKind;
+  tool?: string;
+  label?: string;
+  required?: boolean;
+  waived?: boolean;
+  waived_reason?: string;
+  waived_by?: string;
+  waived_at?: string;
+};
+export type SourceProbeResult = {
+  source_id?: string;
+  url: string;
+  kind?: string;
+  ok: boolean;
+  http_status?: number;
+  blocked?: boolean;
+  warning?: string;
+};
+export const KNOWN_RESEARCH_TOOLS = ["kalshi_market", "polymarket_market"] as const;
+
+export function effectiveSourceKind(item: SourceItem): SourceKind {
+  if (item.kind === "webpage" || item.kind === "tool" || item.kind === "reference") return item.kind;
+  if (item.tool?.trim()) return "tool";
+  if (item.url?.trim()) return "webpage";
+  return "reference";
+}
+
+export function sourceKindLabel(kind: SourceKind, zh: boolean): string {
+  switch (kind) {
+    case "tool":
+      return zh ? "领域工具" : "Domain tool";
+    case "reference":
+      return zh ? "仅参考" : "Reference";
+    default:
+      return zh ? "网页核验" : "Webpage";
+  }
+}
+
+export function continuityModeLabel(mode: string | undefined, zh: boolean): string {
+  if (mode === "independent") return zh ? "每期独立执行" : "Independent periods";
+  return zh ? "延续上期上下文" : "Carryover context";
+}
+
+export function advancementModeLabel(mode: string | undefined, zh: boolean): string {
+  if (mode === "manual") return zh ? "人工确认基线" : "Manual baseline gate";
+  return zh ? "自动推进" : "Auto-advance";
+}
+
+export function isValidResearchSourceURL(s: string): boolean {
+  try {
+    const u = new URL(s);
+    return (
+      /^https?:\/\/[^/]/i.test(s) &&
+      !!u.hostname &&
+      !u.username &&
+      !u.password &&
+      !s.split("/")[2].includes("@") &&
+      !/[?#\\\s]/.test(s) &&
+      !/%(?![a-f\d]{2})/i.test(s)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type Brief = {
   title: string;
-  subjects: string[];
-  metrics: string[];
+  objective: string;
+  deliverable_spec: string;
+  methodology: string;
+  record_key?: string;
+  continuity_mode?: ContinuityMode;
+  advancement_mode?: AdvancementMode;
   sources: string[];
-  instructions: string;
+  source_items?: SourceItem[];
   weekly?: Week | null;
   interval?: Interval | null;
 };
 
 export function emptyBrief(): Brief {
-  return { title: "", subjects: [""], metrics: [""], sources: [], instructions: "" };
-}
-
-export function researchTemplates(zh: boolean) {
-  const t = (cn: string, en: string) => (zh ? cn : en);
-  return [
-    {
-      key: "product",
-      title: t("竞品跟踪", "Competitor tracking"),
-      example: t("例如，Cursor Pro", "e.g. Cursor Pro"),
-      metrics: zh
-        ? ["月付价格及币种", "使用额度", "核心功能"]
-        : ["Monthly price and currency", "Usage allowance", "Core features"],
-      instructions: t(
-        "优先查阅官方定价页和更新日志。区分套餐、地区与计费周期。",
-        "Prefer official pricing and release notes. Distinguish tiers, regions and billing cycles.",
-      ),
-    },
-    {
-      key: "industry",
-      title: t("行业动态", "Industry trends"),
-      example: t("例如，中国新能源汽车市场", "e.g. EV market in China"),
-      metrics: zh
-        ? ["近 7 天主要事件", "近 7 天政策变化", "最新公开市场数据及统计期"]
-        : [
-            "Major events in the last 7 days",
-            "Policy changes in the last 7 days",
-            "Latest market figures and reporting period",
-          ],
-      instructions: t(
-        "注明事件日期与发布机构，区分已发布政策和征求意见稿。",
-        "Include event dates and publishers. Separate adopted policies from proposals.",
-      ),
-    },
-    {
-      key: "open",
-      title: t("开源项目", "Open-source projects"),
-      example: t("例如，golang/go", "e.g. golang/go"),
-      metrics: zh
-        ? ["最新稳定版本", "稳定版发布日期", "近 7 天合并的 PR 数", "重大变更"]
-        : ["Latest stable version", "Release date", "PRs merged in the last 7 days", "Breaking changes"],
-      instructions: t(
-        "查阅项目仓库和发布记录，区分正式版与预览版。",
-        "Use the project repository and releases. Distinguish stable versions from previews.",
-      ),
-    },
-    {
-      key: "models",
-      title: t("AI 模型", "AI models"),
-      example: t("填写模型名及版本", "Model name and version"),
-      metrics: zh
-        ? ["输入价格（美元/百万 Token）", "输出价格（美元/百万 Token）", "上下文长度（Token）", "支持的输入类型"]
-        : [
-            "Input price (USD per million tokens)",
-            "Output price (USD per million tokens)",
-            "Context length (tokens)",
-            "Input modalities",
-          ],
-      instructions: t(
-        "以官方 API 文档为准，单独标明缓存和分层定价。",
-        "Use official API documentation. Note caching and tiered pricing separately.",
-      ),
-    },
-    {
-      key: "tech",
-      title: t("技术研究", "Technology research"),
-      example: t("例如，向量检索", "e.g. Vector search"),
-      metrics: zh
-        ? ["近 7 天代表性论文", "可复现实验结果", "技术局限"]
-        : ["Notable papers in the last 7 days", "Reproducible results", "Limitations"],
-      instructions: t(
-        "优先使用原论文和公开代码，注明实验条件和未验证的结论。",
-        "Use original papers and public code. Note experimental conditions and unverified claims.",
-      ),
-    },
-  ];
+  return {
+    title: "",
+    objective: "",
+    deliverable_spec: "",
+    methodology: "",
+    record_key: "",
+    continuity_mode: "carryover",
+    advancement_mode: "auto",
+    sources: [],
+    source_items: [],
+  };
 }
 
 export function normalizeBrief(b: Brief): Brief {
   const list = (v: string[]) => v.map((s) => s.trim()).filter(Boolean);
+  const rawItems = (b.source_items ?? [])
+    .map((item) => {
+      const url = item.url?.trim() || "";
+      const tool = item.tool?.trim() || "";
+      const label = item.label?.trim() || "";
+      const kind = effectiveSourceKind({ ...item, url, tool, label });
+      const required = kind === "reference" ? false : (item.required ?? true);
+      return {
+        ...(item.id ? { id: item.id } : {}),
+        kind,
+        ...(url ? { url } : {}),
+        ...(tool ? { tool } : {}),
+        ...(label ? { label } : {}),
+        required,
+      };
+    })
+    .filter((item) => Boolean(item.url || item.tool || item.label));
   return {
     ...b,
     title: b.title.trim(),
-    subjects: list(b.subjects),
-    metrics: list(b.metrics),
+    objective: b.objective.trim(),
+    deliverable_spec: b.deliverable_spec.trim(),
+    methodology: b.methodology.trim(),
+    record_key: b.record_key?.trim() || "",
+    continuity_mode: b.continuity_mode === "independent" ? "independent" : "carryover",
+    advancement_mode: b.advancement_mode === "manual" ? "manual" : "auto",
     sources: list(b.sources),
-    instructions: b.instructions.trim(),
+    ...(rawItems.length ? { source_items: rawItems } : { source_items: undefined }),
   };
 }
 
@@ -117,64 +157,63 @@ export function briefError(b: Brief, zh: boolean) {
   const t = (cn: string, en: string) => (zh ? cn : en);
   if (!b.title || [...b.title].length > 160)
     return t("研究主题请填写 1 至 160 个字。", "Enter a title of 1–160 characters.");
-  if ([...b.instructions].length > 6000)
-    return t("补充要求请控制在 6000 字内。", "Limit instructions to 6,000 characters.");
-  if (!b.subjects.length) return t("请填写至少一个研究对象。", "Enter at least one subject.");
-  if (!b.metrics.length) return t("请填写至少一项关注内容。", "Enter at least one measure.");
-  for (const [items, max, name] of [
-    [b.subjects, 64, t("研究对象", "Subjects")],
-    [b.metrics, 32, t("关注内容", "Measures")],
-    [b.sources, 128, t("信息来源", "Sources")],
-  ] as const) {
-    if (items.length > max) return t(`${name}最多 ${max} 项。`, `${name} allow at most ${max} entries.`);
-    const limit = items === b.sources ? 512 : 160;
-    if (items.some((v) => [...v].length > limit))
-      return t(`${name}每项最多 ${limit} 个字。`, `${name} must be ${limit} characters or fewer per entry.`);
-    const values = items === b.sources ? items : items.map((s) => s.toLowerCase());
-    if (new Set(values).size !== values.length)
-      return t(`${name}有重复项，请合并或区分。`, `${name} contain duplicates.`);
-  }
-  const invalid = b.sources.findIndex((s) => {
-    try {
-      const u = new URL(s);
-      return (
-        !/^https?:\/\/[^/]/i.test(s) ||
-        !u.hostname ||
-        !!u.username ||
-        !!u.password ||
-        s.split("/")[2].includes("@") ||
-        /[?#\\\s]/.test(s) ||
-        /%(?![a-f\d]{2})/i.test(s)
-      );
-    } catch {
-      return true;
-    }
-  });
+  if (!b.objective || [...b.objective].length > 2000)
+    return t("研究目标请填写 1 至 2000 个字。", "Enter an objective of 1–2,000 characters.");
+  if ([...b.deliverable_spec].length > 4000)
+    return t("交付要求请控制在 4000 字内。", "Limit deliverable requirements to 4,000 characters.");
+  if ([...b.methodology].length > 8000)
+    return t("方法与约束请控制在 8000 字内。", "Limit methodology to 8,000 characters.");
+  if (b.record_key && !/^[A-Za-z_][A-Za-z0-9._-]{0,63}$/.test(b.record_key))
+    return t(
+      "去重键名须以字母或下划线开头，仅含字母、数字、._-，长度不超过 64。",
+      "Record key must start with a letter or underscore and contain only letters, digits, ._- (max 64).",
+    );
+  if (b.sources.length > 128) return t("信息来源最多 128 项。", "Sources allow at most 128 entries.");
+  if (new Set(b.sources).size !== b.sources.length)
+    return t("信息来源有重复项，请合并或区分。", "Sources contain duplicates.");
+  const invalid = b.sources.findIndex((s) => [...s].length > 512 || !isValidResearchSourceURL(s));
   if (invalid >= 0)
     return t(
       `请检查第 ${invalid + 1} 个网址。请用完整的 http 或 https 地址，去掉登录信息、参数和页内定位。`,
       `Check URL ${invalid + 1}. Use HTTP(S) without credentials, query or fragment.`,
     );
-  if (b.interval) {
-    const { unit, every, at } = b.interval;
-    if (
-      b.weekly ||
-      !["hours", "days"].includes(unit) ||
-      !Number.isInteger(every) ||
-      every < 1 ||
-      every > (unit === "days" ? 3650 : 87600)
-    )
-      return t("请输入正整数，最多 3650 天或 87600 小时。", "Use a whole number from 1 to 3,650 days or 87,600 hours.");
-    if (unit === "days" ? !/^([01]\d|2[0-3]):[0-5]\d$/.test(at ?? "") : !!at)
-      return t("请检查执行时间。", "Check the run time.");
+  const items = b.source_items ?? [];
+  if (b.sources.length > 0 && items.length > 0)
+    return t("请勿同时混用旧版网址列表和结构化信息来源。", "Use either sources or source_items, not both.");
+  if (items.length > 128) return t("信息来源最多 128 项。", "Sources allow at most 128 entries.");
+  const seenItems = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const kind = effectiveSourceKind(item);
+    const url = item.url?.trim() ?? "";
+    const tool = item.tool?.trim() ?? "";
+    const label = item.label?.trim() ?? "";
+    if (url && ([...url].length > 512 || !isValidResearchSourceURL(url))) {
+      return t(
+        `请检查第 ${i + 1} 个来源网址。请用完整的 http 或 https 地址，去掉登录信息、参数和页内定位。`,
+        `Check source ${i + 1} URL. Use HTTP(S) without credentials, query or fragment.`,
+      );
+    }
+    if (tool && !/^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(tool)) {
+      return t(`请检查第 ${i + 1} 个来源的工具名称。`, `Check source ${i + 1} tool identifier.`);
+    }
+    if (label && [...label].length > 160) {
+      return t(`第 ${i + 1} 个来源的备注最多 160 个字。`, `Source ${i + 1} label must be 160 characters or fewer.`);
+    }
+    if (kind === "webpage" && !url) {
+      return t(`第 ${i + 1} 个网页来源必须填写网址。`, `Webpage source ${i + 1} requires a URL.`);
+    }
+    if (kind === "tool" && !tool) {
+      return t(`第 ${i + 1} 个工具来源必须填写工具名称。`, `Tool source ${i + 1} requires a tool name.`);
+    }
+    if (kind === "reference" && !url && !label) {
+      return t(`第 ${i + 1} 个参考来源请填写网址或说明。`, `Reference source ${i + 1} requires a URL or label.`);
+    }
+    const key = `${kind}|${url}|${tool}|${label.toLowerCase()}`;
+    if (seenItems.has(key)) {
+      return t("信息来源有重复项，请合并或区分。", "Sources contain duplicates.");
+    }
+    seenItems.add(key);
   }
-  if (
-    b.weekly &&
-    (!Number.isInteger(b.weekly.weekday) ||
-      b.weekly.weekday < 1 ||
-      b.weekly.weekday > 7 ||
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(b.weekly.at))
-  )
-    return t("请选择每周的日期和时间。", "Choose a weekly day and time.");
   return "";
 }

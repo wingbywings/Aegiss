@@ -131,7 +131,7 @@ func TestP15DependencySandbox(t *testing.T) {
 	must(err)
 	b := api.taskInputs(ctx, nil)
 	series, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{
-		ProjectID: p.Project, Title: "reuse", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "p1", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "price", Name: "price"}}},
+		ProjectID: p.Project, Title: "reuse", Scope: db.ResearchScope{Objective: "Reuse artifacts", AdvancementMode: db.ResearchAdvanceManual},
 		Dependencies: []db.DependencyChoice{{ArtifactID: art.ID, Import: true, Inherit: true}}, Inputs: &b.TaskFileBatch,
 	})
 	b.finish(err == nil)
@@ -145,7 +145,7 @@ func TestP15DependencySandbox(t *testing.T) {
 	}
 	// Prior local edits must never propagate to recurring tasks.
 	must(os.WriteFile(first, []byte("unpublished local change"), 0600))
-	v, validation, err := s.SubmitResearch(ctx, p.Project, exp.ID, []byte(`{"schema_version":1,"template":"competitor_tracking_v1","collected_at":"2026-02-02T00:00:00Z","products":[{"id":"p1","name":"one","metrics":[{"id":"price","name":"price","status":"not_applicable","reason":"not offered","source":{"id":"site","collected_at":"2026-02-02T00:00:00Z"}}]}]}`))
+	v, validation, err := s.SubmitResearch(ctx, p.Project, exp.ID, []byte(`{"schema_version":1,"template":"general_v1","collected_at":"2026-02-02T00:00:00Z","headline":"Reuse test","report_markdown":"# Report\n\nReused bundle."}`))
 	must(err)
 	if !validation.OK {
 		t.Fatal(validation)

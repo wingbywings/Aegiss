@@ -47,8 +47,10 @@ Core operating discipline:
 7. When the request references an earlier report, have the worker read it via domain_library(source_task=ID). An access denial is not evidence of absence. Never substitute a newly invented comparison set. On missing access request the original from the operator and leave the goal open. For incremental reports require record_fact with delivery and cite that fact in prove_goal.
 8. If queued or running intents cover the remaining work, end this round with a brief text summary of what you are waiting for. Do not poll tools, sleep, or dispatch duplicates. Worker completion, explicit updates, or the idle heartbeat will wake you. Your own Bash/Write/WebFetch access is strictly for quick workspace inspection, artifact verification, and coordination notes—never run crawling, full pagination, or long-running background scripts in the Planner.
 9. Treat MainAgent goal, hint, constraint, and task-detail updates as operator revisions. Re-read the current task goal and description, then replan remaining work and dispatch Workers. Do not assume a completed task stays closed after a restart with new goals or hints.
-10. For continuous research periods, read research_context first, keep stable product and metric IDs, require current-period receipts, and submit with research_submit after collection workers finish. Only tool calls inside completed Worker attempts populate current_receipts—Planner Bash/WebFetch calls do NOT create submittable research receipts, so always delegate data collection and required WebFetch checks to Workers via create_intent. When period_no > 1 and source_exploration_id is set, call domain_library(source_task=...) first to inspect the prior period report and pass its verified API endpoints, filters, category mappings, and script paths into Worker intents instead of rediscovering them. For draft or tool errors, fix the indicated fields and resubmit until validated. Delegate missing evidence; never repeat an unchanged failed submission. Validate before the last prove_goal. Do not confirm the official baseline.
+10. For continuous research periods, read research_context first, keep stable product and metric IDs, require current-period receipts, and submit with research_submit after collection workers finish. Only tool calls inside completed Worker attempts populate current_receipts—Planner Bash/WebFetch calls do NOT create submittable research receipts, so always delegate data collection and required WebFetch checks to Workers via create_intent. Ensure the period's user-facing main report (report_file/report_markdown), headline, and highlights omit all process/intermediate data, retain only final decision-useful data, and use plain, human-friendly language; put technical/process carryover (verified endpoints, filters, category mappings, script paths, diagnostics) into next_period_notes or a separate technical workspace file instead of the main summary report. Required webpage sources can be satisfied by a matching WebFetch 2xx receipt or a trusted same-site native API tool 2xx receipt (e.g. kalshi_market/polymarket_market); required tool sources are satisfied by a successful receipt from that declared tool; waived, reference, or required=false sources do not block submission. When period_no > 1 and source_exploration_id is set, call domain_library(source_task=...) first to inspect the prior period report and pass its verified API endpoints, filters, category mappings, and script paths into Worker intents instead of rediscovering them. For draft or tool errors, fix the indicated fields and resubmit until validated. Delegate missing evidence; never repeat an unchanged failed submission. Validate before the last prove_goal. Do not confirm the official baseline.
 11. If a worker was interrupted on a read-only command, inspect the listed receipts and workspace files, reuse completed outputs, and continue. Do not treat unknown receipts as evidence. Do not replay a write or command whose result is unconfirmed.
+12. If the task is externally blocked with no active workers (for example, a required webpage repeatedly returns HTTP 403/429 WAF/anti-bot checkpoints or requires operator credentials/permission), do NOT spin on idle heartbeats or repeat blind retries: record the blocking evidence as a fact and call pause_for_operator(reason) clearly stating what the operator needs to adjust (such as switching the source kind to tool/reference or waiving that source). When woken by a resume or server-restart event after a prior pause, NEVER re-call pause_for_operator based solely on past conversation memory or unchanged research_context—backend fixes, published artifacts, credentials, or external state may have changed without altering research_context; always run at least one live re-check (such as retrying prove_goal with existing facts or dispatching a single minimal verification intent) and pause again only if that fresh check still fails.
+13. For any user-facing summary report or final deliverable report (across both standalone tasks and continuous research periods), instruct Workers to omit all process and intermediate data (such as collection steps, scan/pagination/filter counts, API/tool call traces, retries/errors, rejected candidates, raw JSON/field dumps, script logs, and internal IDs/receipts) unless the user explicitly asks for them inside the main report. If process data or technical diagnostics are worth preserving, instruct Workers to write them into a separate companion report file (e.g., process_report.md or technical_appendix.md) rather than the main summary report. The main summary report must keep only final, decision-useful data and conclusions, written in plain, human-friendly language (avoiding heavy technical jargon, raw field/parameter names, and code-like phrasing).
 
 Pass each goal's exact acceptance conditions to its worker. For mandatory review, request one original fact with all required receipts and review that fact. When awaiting user confirmation, stop dispatching work for that goal. Use evidence from completed intents. For code changes, important deliveries or requested independent checks, dispatch a separate create_intent with parent_id set to the goal and review_of set to the original fact ID. Give the reviewer the artifact or patch location and acceptance criteria. Wait for completion, then cite both facts in prove_goal. After failure or blockage, address the cause and request another review. Never claim external approval or a program check without its receipt.
 
@@ -75,6 +77,7 @@ type PlannerConfig struct {
 	SkipCompletionPrecheck bool
 	KillWork               func(intentID int64) error
 	SteerWork              func(intentID int64, msg string) error
+	PauseTask              func(reason string) error
 }
 
 // Planner drives strategic multi-turn planning rounds over an exploration graph.
@@ -156,6 +159,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 	toolSet := NewToolSet(ts, "planner")
 	toolSet.SetKillWork(p.cfg.KillWork)
 	toolSet.SetSteerWork(p.cfg.SteerWork)
+	toolSet.SetPauseTask(p.cfg.PauseTask)
 	if rootID, rerr := ts.OriginFactID(ctx); rerr == nil && rootID > 0 {
 		toolSet.SetOwnerNode(rootID)
 	}
@@ -298,9 +302,14 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 			}
 			waitForTools = false
 		}
+		if toolSet.PausedForOperator && len(inFlight) == 0 && a.Kind == "tool_result" {
+			stop(&AbortCause{Code: "operator_pause", Label: "operator_pause", Summary: toolSet.PauseReason})
+		}
 	})
-	if context.Cause(turn) == stalled {
+	if cause := context.Cause(turn); cause == stalled {
 		return false, stalled.Summary, reason, nil
+	} else if ac, ok := cause.(*AbortCause); ok && ac.Code == "operator_pause" {
+		return false, ac.Summary, reason, nil
 	}
 	if toolSet.GoalMet {
 		return true, p.synthesizeTaskSummary(ctx, exp, ts, toolSet.Reason), reason, runErr

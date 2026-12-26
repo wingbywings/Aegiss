@@ -28,9 +28,9 @@ func m3RuntimeFixture(t *testing.T) (context.Context, *db.AegissStore, db.Resear
 	must(s.SetInitialPassword(ctx, []byte("test")))
 	project, err := s.CreateProject(ctx, "plans", "plans")
 	must(err)
-	series, _, e, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: project.ID, Title: "weekly", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "p1", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "price", Name: "price"}}}})
+	series, _, e, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: project.ID, Title: "weekly", Scope: db.ResearchScope{Objective: "Check weekly status", AdvancementMode: db.ResearchAdvanceManual}})
 	must(err)
-	raw := []byte(`{"schema_version":1,"template":"competitor_tracking_v1","collected_at":"2026-02-02T00:00:00Z","products":[{"id":"p1","name":"one","metrics":[{"id":"price","name":"price","status":"not_applicable","reason":"not offered","source":{"id":"site","collected_at":"2026-02-02T00:00:00Z"}}]}]}`)
+	raw := []byte(`{"schema_version":1,"template":"general_v1","collected_at":"2026-02-02T00:00:00Z","headline":"Initial weekly check","report_markdown":"# Weekly Report\n\nAll good.","evidence":{"receipt_ids":[]}}`)
 	v, val, err := s.SubmitResearch(ctx, project.ID, e.ID, raw)
 	must(err)
 	if !val.OK {
@@ -41,7 +41,7 @@ func m3RuntimeFixture(t *testing.T) (context.Context, *db.AegissStore, db.Resear
 	must(err)
 	_, err = s.ConfirmResearchBaseline(ctx, project.ID, series.ID, v.ID, nil, "operator", "")
 	must(err)
-	draft := db.ResearchPlan{Project: project.ID, Series: series.ID, Config: db.ResearchPlanConfig{Template: db.ResearchTemplateV1, Baseline: "fixed", Version: v.ID, Approval: "manual",
+	draft := db.ResearchPlan{Project: project.ID, Series: series.ID, Config: db.ResearchPlanConfig{Template: db.ResearchTemplateGeneral, Baseline: "fixed", Version: v.ID, Approval: "manual",
 		Schedule: objective.Schedule{Timezone: "Asia/Shanghai", At: "09:00", Weekdays: []int{1}, WindowMinutes: 30, Misfire: "latest"},
 		Limits:   db.ResearchLimits{Calls: 20, Tokens: 200000, Concurrent: 2, Workers: 1, Minutes: 60}}}
 	return ctx, s, draft

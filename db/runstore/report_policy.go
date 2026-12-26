@@ -163,6 +163,23 @@ type reportPolicies struct {
 	Legacy bool
 }
 
+func (p reportPolicies) allSources() []int64 {
+	var ids []int64
+	add := func(list []int64) {
+		for _, id := range list {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	add(p.Root.sources())
+	for _, plan := range p.Goals {
+		add(plan.sources())
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 func loadRequirements(ctx context.Context, tx *sql.Tx, task int64, request string) (reportPolicies, error) {
 	var p reportPolicies
 	p.Goals = map[int64]reportRequirements{}
@@ -274,8 +291,9 @@ func (es *ExplorationStore) ReportGuidance(ctx context.Context, revision int64) 
 		return "", err
 	}
 	defer tx.Rollback()
+	var project int64
 	var request string
-	if err = tx.QueryRowContext(ctx, `SELECT goal||E'\n'||description FROM public.explorations WHERE id=$1 AND revision=$2`, es.expID, revision).Scan(&request); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT project_id,goal||E'\n'||description FROM public.explorations WHERE id=$1 AND revision=$2`, es.expID, revision).Scan(&project, &request); err != nil {
 		return "", err
 	}
 	policies, err := loadRequirements(ctx, tx, es.expID, request)
@@ -313,6 +331,31 @@ func (es *ExplorationStore) ReportGuidance(ctx context.Context, revision int64) 
 	slices.Sort(ids)
 	for _, id := range ids {
 		add(fmt.Sprintf("goal #%d", id), policies.Goals[id])
+	}
+	for _, source := range policies.allSources() {
+		var summary string
+		var sourceRev int64
+		err = tx.QueryRowContext(ctx, `SELECT summary,revision FROM public.explorations WHERE project_id=$1 AND id=$2 AND id<$3 AND status='achieved'`, project, source, es.expID).Scan(&summary, &sourceRev)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		index, hasIndex, err := loadReportIndex(ctx, tx, source, sourceRev)
+		if errors.Is(err, errReport) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if hasIndex && index.ResearchVersion == 0 && index.Name == "" {
+			if _, err = resolvePublishedTaskReport(ctx, tx, project, source, summary, true, index, false); errors.Is(err, errReport) {
+				lines = append(lines, fmt.Sprintf("source_task=%d unavailable: task #%d has multiple deliveries and no single published report in the domain library; ask the operator to publish its intended report before proving report-dependent goals", source, source))
+			} else if err != nil {
+				return "", err
+			}
+		}
 	}
 	if len(lines) == 0 {
 		return "", nil

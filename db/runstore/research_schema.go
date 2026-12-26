@@ -7,32 +7,42 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	ResearchTemplateV1      = "competitor_tracking_v1"
-	ResearchSchemaVersion   = 1
-	MaxResearchTitle        = 160
-	MaxResearchInstructions = 6000
-	MaxResearchItemName     = 160
-	MaxResearchProducts     = 64
-	MaxResearchMetrics      = 32
-	MaxResearchSources      = 128
-	MaxResearchSourceURL    = 512
-	maxResearchJSON         = 256 << 10
-	maxResearchProducts     = MaxResearchProducts
-	maxResearchMetrics      = MaxResearchMetrics
-	maxResearchSources      = MaxResearchSources
-	maxResearchChecks       = 256
-	maxResearchText         = MaxResearchSourceURL
-	researchIDPattern       = `^[A-Za-z][A-Za-z0-9._-]{0,63}$`
+	ResearchTemplateGeneral       = "general_v1"
+	ResearchSchemaVersion         = 1
+	ResearchSourceKindWebpage     = "webpage"
+	ResearchSourceKindTool        = "tool"
+	ResearchSourceKindReference   = "reference"
+	ResearchContinuityCarryover   = "carryover"
+	ResearchContinuityIndependent = "independent"
+	ResearchAdvanceAuto           = "auto"
+	ResearchAdvanceManual         = "manual"
+	MaxResearchTitle              = 160
+	MaxResearchObjective          = 2000
+	MaxResearchDeliverable        = 4000
+	MaxResearchInstructions       = 8000
+	MaxResearchHeadline           = 500
+	MaxResearchHighlights         = 20
+	MaxResearchHighlightLen       = 500
+	MaxResearchRecords            = 500
+	MaxResearchNextNotes          = 4000
+	MaxResearchItemName           = 160
+	MaxResearchSources            = 128
+	MaxResearchSourceURL          = 512
+	maxResearchJSON               = 1 << 20
+	maxResearchReport             = 1 << 20
+	maxResearchSources            = MaxResearchSources
+	maxResearchChecks             = 256
+	maxResearchText               = MaxResearchSourceURL
+	researchIDPattern             = `^[A-Za-z][A-Za-z0-9._-]{0,63}$`
+	researchRecordKeyPattern      = `^[A-Za-z_][A-Za-z0-9._-]{0,63}$`
 )
 
 var (
@@ -40,79 +50,82 @@ var (
 	ErrResearchConflict  = errors.New("research baseline conflict")
 	ErrResearchWithdrawn = errors.New("research source withdrawn")
 	researchID           = regexp.MustCompile(researchIDPattern)
-	observationStatuses  = map[string]bool{
-		"verified": true, "zero": true, "missing": true, "unverified": true,
-		"inaccessible": true, "not_applicable": true, "removed": true,
-	}
-	valueTypes = map[string]bool{"number": true, "text": true, "boolean": true}
+	researchRecordKeyRe  = regexp.MustCompile(researchRecordKeyPattern)
 )
 
+// ResearchScope defines the reusable contract for a universal continuous research series.
+// It imposes no domain-specific product/metric grid; optional RecordKey enables keyed JSON diffing.
 type ResearchScope struct {
-	Products []ResearchProductRef `json:"products"`
-	Metrics  []ResearchMetricRef  `json:"metrics"`
-	Sources  []ResearchSourceRef  `json:"sources,omitempty"`
+	Objective       string              `json:"objective"`
+	DeliverableSpec string              `json:"deliverable_spec,omitempty"`
+	Methodology     string              `json:"methodology,omitempty"`
+	RecordKey       string              `json:"record_key,omitempty"`
+	ContinuityMode  string              `json:"continuity_mode,omitempty"`
+	AdvancementMode string              `json:"advancement_mode,omitempty"`
+	Sources         []ResearchSourceRef `json:"sources,omitempty"`
 }
 
-type ResearchProductRef struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status,omitempty"`
-	Reason string `json:"reason,omitempty"`
+func (s ResearchScope) EffectiveContinuity() string {
+	if strings.TrimSpace(s.ContinuityMode) == ResearchContinuityIndependent {
+		return ResearchContinuityIndependent
+	}
+	return ResearchContinuityCarryover
 }
 
-type ResearchMetricRef struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+func (s ResearchScope) EffectiveAdvancement() string {
+	if strings.TrimSpace(s.AdvancementMode) == ResearchAdvanceManual {
+		return ResearchAdvanceManual
+	}
+	return ResearchAdvanceAuto
 }
 
 type ResearchSourceRef struct {
-	ID       string `json:"id"`
-	URL      string `json:"url,omitempty"`
-	Required bool   `json:"required"`
-}
-
-type ResearchSnapshot struct {
-	SchemaVersion int                   `json:"schema_version"`
-	Template      string                `json:"template"`
-	SeriesID      int64                 `json:"series_id,omitempty"`
-	PeriodNo      int                   `json:"period_no,omitempty"`
-	CollectedAt   string                `json:"collected_at"`
-	Products      []ResearchProduct     `json:"products"`
-	ScopeChanges  []ResearchScopeChange `json:"scope_changes,omitempty"`
-	Checks        []ResearchCheck       `json:"checks,omitempty"`
-}
-
-type ResearchProduct struct {
-	ID      string           `json:"id"`
-	Name    string           `json:"name"`
-	Status  string           `json:"status,omitempty"`
-	Reason  string           `json:"reason,omitempty"`
-	Metrics []ResearchMetric `json:"metrics"`
-}
-
-type ResearchMetric struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	Value         json.RawMessage  `json:"value"`
-	ValueType     string           `json:"value_type"`
-	Unit          string           `json:"unit,omitempty"`
-	Currency      string           `json:"currency,omitempty"`
-	BillingPeriod string           `json:"billing_period,omitempty"`
-	Conditions    string           `json:"conditions,omitempty"`
-	CompareBasis  string           `json:"compare_basis,omitempty"`
-	Status        string           `json:"status"`
-	Reason        string           `json:"reason,omitempty"`
-	Required      bool             `json:"required"`
-	Source        ResearchSource   `json:"source"`
-	Evidence      ResearchEvidence `json:"evidence"`
-}
-
-type ResearchSource struct {
 	ID           string `json:"id"`
 	URL          string `json:"url,omitempty"`
-	CollectedAt  string `json:"collected_at"`
-	Verification string `json:"verification"`
-	Error        string `json:"error,omitempty"`
+	Kind         string `json:"kind,omitempty"`
+	Tool         string `json:"tool,omitempty"`
+	Label        string `json:"label,omitempty"`
+	Required     bool   `json:"required"`
+	Waived       bool   `json:"waived,omitempty"`
+	WaivedReason string `json:"waived_reason,omitempty"`
+	WaivedBy     string `json:"waived_by,omitempty"`
+	WaivedAt     string `json:"waived_at,omitempty"`
+}
+
+func (s ResearchSourceRef) EffectiveKind() string {
+	switch strings.TrimSpace(s.Kind) {
+	case ResearchSourceKindWebpage, ResearchSourceKindTool, ResearchSourceKindReference:
+		return strings.TrimSpace(s.Kind)
+	}
+	if strings.TrimSpace(s.Tool) != "" {
+		return ResearchSourceKindTool
+	}
+	if strings.TrimSpace(s.URL) != "" {
+		return ResearchSourceKindWebpage
+	}
+	return ResearchSourceKindReference
+}
+
+func (s ResearchSourceRef) NeedsCheck() bool {
+	return s.Required && !s.Waived && s.EffectiveKind() != ResearchSourceKindReference
+}
+
+// ResearchSnapshot stores the universal submission for one continuous research period.
+type ResearchSnapshot struct {
+	SchemaVersion   int              `json:"schema_version"`
+	Template        string           `json:"template"`
+	SeriesID        int64            `json:"series_id,omitempty"`
+	PeriodNo        int              `json:"period_no,omitempty"`
+	CollectedAt     string           `json:"collected_at"`
+	Headline        string           `json:"headline"`
+	Highlights      []string         `json:"highlights,omitempty"`
+	ReportMarkdown  string           `json:"report_markdown,omitempty"`
+	ReportFile      string           `json:"report_file,omitempty"`
+	Records         []map[string]any `json:"records,omitempty"`
+	RecordsFile     string           `json:"records_file,omitempty"`
+	Checks          []ResearchCheck  `json:"checks,omitempty"`
+	Evidence        ResearchEvidence `json:"evidence"`
+	NextPeriodNotes string           `json:"next_period_notes,omitempty"`
 }
 
 type ResearchEvidence struct {
@@ -122,14 +135,6 @@ type ResearchEvidence struct {
 	Revision      int64   `json:"revision,omitempty"`
 	AttemptID     int64   `json:"attempt_id,omitempty"`
 	ArtifactID    int64   `json:"artifact_id,omitempty"`
-}
-
-type ResearchScopeChange struct {
-	Kind      string `json:"kind"`
-	ProductID string `json:"product_id,omitempty"`
-	MetricID  string `json:"metric_id,omitempty"`
-	Reason    string `json:"reason"`
-	PeriodNo  int    `json:"period_no,omitempty"`
 }
 
 type ResearchCheck struct {
@@ -185,13 +190,12 @@ func boundedResearchText(s string, limit int) bool {
 	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && utf8.RuneCountInString(s) <= limit
 }
 
-func validResearchID(id string) bool { return researchID.MatchString(id) }
-
-func metricKey(product, metric string) string { return product + "/" + metric }
+func validResearchID(id string) bool        { return researchID.MatchString(id) }
+func validResearchRecordKey(k string) bool { return researchRecordKeyRe.MatchString(k) }
 
 func decodeResearchSnapshot(raw []byte) (ResearchSnapshot, error) {
 	if len(raw) == 0 || len(raw) > maxResearchJSON || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || !json.Valid(raw) {
-		return ResearchSnapshot{}, fmt.Errorf("%w: expected a single snapshot object up to 256 KiB", ErrResearch)
+		return ResearchSnapshot{}, fmt.Errorf("%w: expected a single snapshot object up to 1 MiB", ErrResearch)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -202,7 +206,8 @@ func decodeResearchSnapshot(raw []byte) (ResearchSnapshot, error) {
 	return snap, nil
 }
 
-func ValidateResearchSnapshot(snap ResearchSnapshot, currentExploration, currentRevision int64) ResearchValidation {
+// ValidateResearchSnapshot checks structural and evidence rules for a general_v1 snapshot.
+func ValidateResearchSnapshot(snap ResearchSnapshot, scope ResearchScope, resolvedReport string, currentExploration, currentRevision int64) ResearchValidation {
 	out := ResearchValidation{OK: true}
 	add := func(path, code, message string) {
 		out.OK = false
@@ -211,95 +216,68 @@ func ValidateResearchSnapshot(snap ResearchSnapshot, currentExploration, current
 	if snap.SchemaVersion != ResearchSchemaVersion {
 		add("schema_version", "incompatible_schema", "schema_version must be 1")
 	}
-	if snap.Template != ResearchTemplateV1 {
-		add("template", "unknown_template", "only competitor_tracking_v1 is supported")
+	if snap.Template != ResearchTemplateGeneral {
+		add("template", "unknown_template", "only general_v1 is supported")
 	}
 	if _, err := parseResearchTime(snap.CollectedAt); err != nil {
 		add("collected_at", "invalid_time", "collected_at must be RFC 3339")
 	}
-	if len(snap.Products) == 0 || len(snap.Products) > maxResearchProducts {
-		add("products", "invalid_count", "products must contain 1 to 64 items")
+	headline := strings.TrimSpace(snap.Headline)
+	if headline == "" {
+		add("headline", "missing_headline", "headline is required")
+	} else if !boundedResearchText(headline, MaxResearchHeadline) {
+		add("headline", "invalid_headline", fmt.Sprintf("headline must be valid UTF-8 up to %d characters", MaxResearchHeadline))
 	}
-	seenProduct := map[string]bool{}
-	seenSource := map[string]ResearchSource{}
-	for i, p := range snap.Products {
-		pp := fmt.Sprintf("products[%d]", i)
-		if !validResearchID(p.ID) {
-			add(pp+".id", "invalid_id", "product id must be a stable identifier")
-		} else if seenProduct[p.ID] {
-			add(pp+".id", "duplicate_id", "duplicate product id")
-		}
-		seenProduct[p.ID] = true
-		if !boundedResearchText(p.Name, MaxResearchItemName) || strings.TrimSpace(p.Name) == "" {
-			add(pp+".name", "invalid_name", "product name is required")
-		}
-		if p.Status == "removed" && strings.TrimSpace(p.Reason) == "" {
-			add(pp+".reason", "remove_reason_required", "explicit removal requires a reason")
-		}
-		if len(p.Metrics) == 0 || len(p.Metrics) > maxResearchMetrics {
-			add(pp+".metrics", "invalid_count", "each product needs 1 to 32 metrics")
-		}
-		seenMetric := map[string]bool{}
-		for j, m := range p.Metrics {
-			mp := fmt.Sprintf("%s.metrics[%d]", pp, j)
-			if !validResearchID(m.ID) {
-				add(mp+".id", "invalid_id", "metric id must be a stable identifier")
-			} else if seenMetric[m.ID] {
-				add(mp+".id", "duplicate_id", "duplicate metric id")
-			}
-			seenMetric[m.ID] = true
-			if !boundedResearchText(m.Name, MaxResearchItemName) || strings.TrimSpace(m.Name) == "" {
-				add(mp+".name", "invalid_name", "metric name is required")
-			}
-			if !observationStatuses[m.Status] {
-				add(mp+".status", "invalid_status", "unknown observation status")
-			}
-			if m.ValueType != "" && !valueTypes[m.ValueType] {
-				add(mp+".value_type", "invalid_type", "value_type must be number, text or boolean")
-			}
-			validateMetricValue(m, mp, add)
-			if m.Source.ID == "" || !validResearchID(m.Source.ID) {
-				add(mp+".source.id", "invalid_id", "source id is required")
-			}
-			if _, err := parseResearchTime(m.Source.CollectedAt); err != nil {
-				add(mp+".source.collected_at", "invalid_time", "source collected_at must be RFC 3339")
-			}
-			if m.Source.URL != "" {
-				u, err := url.Parse(m.Source.URL)
-				if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
-					add(mp+".source.url", "invalid_url", "source URL must be public HTTP(S) without credentials, query or fragment")
-				}
-			}
-			if prev, ok := seenSource[m.Source.ID]; ok && (prev.URL != m.Source.URL) {
-				add(mp+".source", "source_conflict", "the same source id cannot change URL within a period")
-			}
-			seenSource[m.Source.ID] = m.Source
-			if currentExploration > 0 && m.Evidence.ExplorationID != 0 && m.Evidence.ExplorationID != currentExploration {
-				add(mp+".evidence.exploration_id", "foreign_evidence", "evidence must belong to the current task")
-			}
-			if currentRevision > 0 && m.Evidence.Revision != 0 && m.Evidence.Revision != currentRevision {
-				add(mp+".evidence.revision", "stale_revision", "evidence must belong to the current revision")
-			}
-			if needsCurrentEvidence(m) && len(m.Evidence.ReceiptIDs) == 0 {
-				issue := ResearchIssue{Path: mp + ".evidence", Code: "missing_receipt", Message: "current-period verification requires a receipt"}
-				if m.Required {
-					out.Gaps = append(out.Gaps, issue)
-					out.OK = false
-				} else {
-					out.Optional = append(out.Optional, issue)
-				}
-			}
-			if m.Required && (m.Status == "missing" || m.Status == "unverified" || m.Status == "inaccessible") {
-				out.Gaps = append(out.Gaps, ResearchIssue{Path: mp, Code: m.Status, Message: firstNonEmpty(m.Reason, m.Source.Error, "required observation is incomplete")})
-				out.OK = false
-			}
-			if !m.Required && (m.Status == "inaccessible" || m.Status == "unverified" || m.Source.Verification == "failed") {
-				out.Optional = append(out.Optional, ResearchIssue{Path: mp, Code: m.Status, Message: firstNonEmpty(m.Reason, m.Source.Error, "optional source anomaly")})
-			}
+	if strings.TrimSpace(resolvedReport) == "" {
+		add("report_markdown", "missing_report", "provide report_file or report_markdown")
+	} else if !utf8.ValidString(resolvedReport) || strings.ContainsRune(resolvedReport, 0) || len(resolvedReport) > maxResearchReport {
+		add("report_markdown", "invalid_report", "report must be valid UTF-8 up to 1 MiB")
+	}
+	if len(snap.Highlights) > MaxResearchHighlights {
+		add("highlights", "invalid_count", fmt.Sprintf("highlights must contain at most %d items", MaxResearchHighlights))
+	}
+	for i, h := range snap.Highlights {
+		if strings.TrimSpace(h) == "" || !boundedResearchText(h, MaxResearchHighlightLen) {
+			add(fmt.Sprintf("highlights[%d]", i), "invalid_highlight", fmt.Sprintf("highlight must be non-empty UTF-8 up to %d characters", MaxResearchHighlightLen))
 		}
 	}
-	if len(seenSource) > maxResearchSources {
-		add("sources", "invalid_count", "too many sources")
+	if len(snap.Records) > MaxResearchRecords {
+		add("records", "invalid_count", fmt.Sprintf("records must contain at most %d items", MaxResearchRecords))
+	}
+	recordKey := strings.TrimSpace(scope.RecordKey)
+	if recordKey != "" && len(snap.Records) > 0 {
+		seenKeys := make(map[string]bool, len(snap.Records))
+		for i, rec := range snap.Records {
+			if rec == nil {
+				add(fmt.Sprintf("records[%d]", i), "invalid_record", "record must be a JSON object")
+				continue
+			}
+			keyVal, ok := recordScalarKey(rec[recordKey])
+			if !ok {
+				add(fmt.Sprintf("records[%d].%s", i, recordKey), "missing_record_key", fmt.Sprintf("record is missing a non-empty scalar key field %q", recordKey))
+				continue
+			}
+			if seenKeys[keyVal] {
+				add(fmt.Sprintf("records[%d].%s", i, recordKey), "duplicate_record_key", fmt.Sprintf("duplicate record key %q", keyVal))
+				continue
+			}
+			seenKeys[keyVal] = true
+		}
+	}
+	if snap.NextPeriodNotes != "" && !boundedResearchText(snap.NextPeriodNotes, MaxResearchNextNotes) {
+		add("next_period_notes", "invalid_notes", fmt.Sprintf("next_period_notes must be valid UTF-8 up to %d characters", MaxResearchNextNotes))
+	}
+	if currentExploration > 0 && snap.Evidence.ExplorationID != 0 && snap.Evidence.ExplorationID != currentExploration {
+		add("evidence.exploration_id", "foreign_evidence", "evidence must belong to the current task")
+	}
+	if currentRevision > 0 && snap.Evidence.Revision != 0 && snap.Evidence.Revision != currentRevision {
+		add("evidence.revision", "stale_revision", "evidence must belong to the current revision")
+	}
+	if len(snap.Evidence.ReceiptIDs) > 64 {
+		add("evidence.receipt_ids", "invalid_count", "cite at most 64 top-level receipts")
+	}
+	if len(snap.Evidence.FactIDs) > 64 {
+		add("evidence.fact_ids", "invalid_count", "cite at most 64 top-level facts")
 	}
 	if len(snap.Checks) > maxResearchChecks {
 		add("checks", "invalid_count", "too many check records")
@@ -316,81 +294,30 @@ func ValidateResearchSnapshot(snap ResearchSnapshot, currentExploration, current
 			add(cp+".status", "invalid_status", "check status must be ok, failed or skipped")
 		}
 	}
-	for i, ch := range snap.ScopeChanges {
-		cp := fmt.Sprintf("scope_changes[%d]", i)
-		if ch.Kind != "added" && ch.Kind != "removed" {
-			add(cp+".kind", "invalid_kind", "scope change must be added or removed")
-		}
-		if strings.TrimSpace(ch.Reason) == "" {
-			add(cp+".reason", "reason_required", "scope changes require a reason")
+	for _, src := range scope.Sources {
+		if src.URL != "" {
+			u, err := url.Parse(src.URL)
+			if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
+				add("sources", "invalid_url", "source URL must be public HTTP(S) without credentials, query or fragment")
+			}
 		}
 	}
 	return out
 }
 
-func needsCurrentEvidence(m ResearchMetric) bool {
-	return m.Status == "verified" || m.Status == "zero"
-}
-
-func validateMetricValue(m ResearchMetric, path string, add func(string, string, string)) {
-	empty := len(bytes.TrimSpace(m.Value)) == 0 || string(m.Value) == "null"
-	switch m.Status {
-	case "verified", "zero":
-		if empty {
-			add(path+".value", "missing_value", "verified observations require a value")
-			return
-		}
-		switch m.ValueType {
-		case "number", "":
-			n, err := parseDecimal(m.Value)
-			if err != nil {
-				add(path+".value", "invalid_type", "numeric value is invalid")
-				return
-			}
-			if m.Status == "zero" && n.Sign() != 0 {
-				add(path+".value", "invalid_zero", "zero status requires a real zero value")
-			}
-			if m.Unit == "" && m.Currency == "" {
-				add(path+".unit", "missing_unit", "numeric observations need a unit or currency")
-			}
-		case "text":
-			var s string
-			if json.Unmarshal(m.Value, &s) != nil || s == "" {
-				add(path+".value", "invalid_type", "text value is required")
-			}
-		case "boolean":
-			var b bool
-			if json.Unmarshal(m.Value, &b) != nil {
-				add(path+".value", "invalid_type", "boolean value is required")
-			}
-		}
-	case "missing", "unverified", "inaccessible", "not_applicable", "removed":
-		if !empty {
-			add(path+".value", "unexpected_value", "uncertain or removed observations must not carry a filled value")
-		}
-		if strings.TrimSpace(m.Reason) == "" && strings.TrimSpace(m.Source.Error) == "" {
-			add(path+".reason", "reason_required", "non-verified observations require a reason")
-		}
+func recordScalarKey(v any) (string, bool) {
+	switch t := v.(type) {
+	case string:
+		s := strings.TrimSpace(t)
+		return s, s != ""
+	case json.Number:
+		s := strings.TrimSpace(t.String())
+		return s, s != ""
+	case float64, float32, int, int64, int32, uint, uint64, uint32:
+		return fmt.Sprint(t), true
+	default:
+		return "", false
 	}
-}
-
-func parseDecimal(raw json.RawMessage) (*big.Rat, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 {
-		return nil, errors.New("empty")
-	}
-	if raw[0] == '"' {
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, err
-		}
-		raw = []byte(s)
-	}
-	r := new(big.Rat)
-	if _, ok := r.SetString(string(raw)); !ok {
-		return nil, errors.New("invalid number")
-	}
-	return r, nil
 }
 
 func firstNonEmpty(values ...string) string {
@@ -400,13 +327,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func sortedProductIDs(products []ResearchProduct) []string {
-	ids := make([]string, 0, len(products))
-	for _, p := range products {
-		ids = append(ids, p.ID)
-	}
-	sort.Strings(ids)
-	return ids
 }

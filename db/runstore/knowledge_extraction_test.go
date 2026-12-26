@@ -245,7 +245,7 @@ func TestExtractionResearchProvenance(t *testing.T) {
 	requireP0(t, err)
 	receipts := m2Receipts(t, ctx, s, task, []string{"https://example.org/p1"})
 	v := m2SubmitAccept(t, ctx, s, p, task, m2Snapshot(1, 1, receipts, func(snap *ResearchSnapshot) {
-		snap.Products[0].Metrics[0].Conditions = "Exclude vendor fees"
+		snap.ReportMarkdown = "# Report\n\nExclude vendor fees"
 	}))
 	requireP0(t, s.QueueExtraction(ctx, p, task.ID))
 	j, err := s.ClaimExtraction(ctx, time.Minute)
@@ -288,27 +288,21 @@ func TestExtractionResearchObservationStatuses(t *testing.T) {
 	requireP0(t, err)
 	receipts := m2Receipts(t, ctx, s, task, []string{"https://example.org/p1"})
 	m2SubmitAccept(t, ctx, s, p, task, m2Snapshot(1, 1, receipts, func(snap *ResearchSnapshot) {
-		price := &snap.Products[0].Metrics[0]
-		price.Status, price.Value = "zero", json.RawMessage("0")
-		feature := &snap.Products[0].Metrics[1]
-		feature.Required, feature.Status, feature.Value = false, "missing", nil
-		feature.Reason = "Documentation source omitted"
-		feature.Evidence = ResearchEvidence{}
+		snap.Headline = "Key findings with notes"
+		snap.NextPeriodNotes = "Documentation source omitted"
 	}))
 	requireP0(t, s.QueueExtraction(ctx, p, task.ID))
 	j, err := s.ClaimExtraction(ctx, time.Minute)
 	requireP0(t, err)
 	in, err := s.ExtractionInput(ctx, j, nil)
 	requireP0(t, err)
-	var zero, missing bool
+	var foundNotes bool
 	for _, m := range in.Materials {
-		if m.Kind != "research" {
-			continue
+		if m.Kind == "research" && strings.Contains(m.Text, "Documentation source omitted") {
+			foundNotes = true
 		}
-		zero = zero || m.ObservationStatus == "zero"
-		missing = missing || m.ObservationStatus == "missing" && strings.Contains(m.Text, "Documentation source omitted")
 	}
-	if !zero || !missing {
-		t.Fatal("research material lost the distinction between zero and missing", in.Materials)
+	if !foundNotes {
+		t.Fatalf("missing next_period_notes in extraction materials: %+v", in.Materials)
 	}
 }

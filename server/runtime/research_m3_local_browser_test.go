@@ -223,8 +223,7 @@ func TestP15ResearchBrowser(t *testing.T) {
 					t.Fatal("interval", cfg, frozen.Interval)
 				}
 			}
-			want := map[string]int{"ai": 2, "template": 4, "manual": 1}
-			if len(frozen.Scope.Metrics) != want[mode] || mode != "ai" && frozen.Scope.Products[0].Name != "中文, A:B" || mode == "ai" && frozen.Weekly == nil {
+			if frozen.Scope.Objective == "" || (mode == "ai" && frozen.Weekly == nil) {
 				t.Fatal(frozen)
 			}
 		})
@@ -236,7 +235,7 @@ func TestP15ResearchBrowser(t *testing.T) {
 
 func TestP15DraftScheduleBrowser(t *testing.T) {
 	ctx, s, p := m3RuntimeFixture(t)
-	_, _, _, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "in progress", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "a", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "price", Name: "price"}}}, DraftTimezone: "UTC", Interval: &db.ResearchInterval{Unit: "hours", Every: 6}, Paused: true})
+	_, _, _, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "in progress", Scope: db.ResearchScope{Objective: "Track progress", AdvancementMode: db.ResearchAdvanceManual}, DraftTimezone: "UTC", Interval: &db.ResearchInterval{Unit: "hours", Every: 6}, Paused: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +328,7 @@ func TestP15ReviewBrowser(t *testing.T) {
 
 func TestP15ExistingImportsBrowser(t *testing.T) {
 	ctx, s, p := m3RuntimeFixture(t)
-	_, _, e, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "batch", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "a", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "price", Name: "price"}}}, Paused: true})
+	_, _, e, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "batch", Scope: db.ResearchScope{Objective: "Batch import check", AdvancementMode: db.ResearchAdvanceManual}, Paused: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,11 +483,11 @@ func TestP15WorkspacePickerBrowser(t *testing.T) {
 
 func TestP15WaitingBaselineBrowser(t *testing.T) {
 	ctx, s, p := m3RuntimeFixture(t)
-	_, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "waiting", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "p1", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "price", Name: "price"}}}, DraftTimezone: "UTC", Interval: &db.ResearchInterval{Unit: "hours", Every: 6}, EnableWhenReady: true})
+	_, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.Project, Title: "waiting", Scope: db.ResearchScope{Objective: "Wait for baseline", AdvancementMode: db.ResearchAdvanceManual}, DraftTimezone: "UTC", Interval: &db.ResearchInterval{Unit: "hours", Every: 6}, EnableWhenReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, val, err := s.SubmitAgentResearch(ctx, p.Project, exp.ID, []byte(`{"products":[{"id":"p1","metrics":[{"id":"price"}]}]}`), 0)
+	_, val, err := s.SubmitAgentResearch(ctx, p.Project, exp.ID, []byte(`{"headline":"Draft only"}`), 0)
 	if err != nil || val.OK {
 		t.Fatal(err, val)
 	}

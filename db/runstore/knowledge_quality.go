@@ -28,11 +28,16 @@ func (s *AegissStore) KnowledgeQualityAtRevision(ctx context.Context, project, t
  WHERE v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL ORDER BY v.id DESC LIMIT 1
  ), metric_facts AS (
  SELECT DISTINCT n.id AS fact_id FROM latest l CROSS JOIN current_task t
- CROSS JOIN LATERAL jsonb_array_elements(l.data->'products') p
- CROSS JOIN LATERAL jsonb_array_elements(p->'metrics') m
- CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(m->'evidence'->'fact_ids','[]'::jsonb)) f
+ CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(l.data->'evidence'->'fact_ids','[]'::jsonb)) f
  JOIN public.exploration_nodes n ON n.id=f.value::bigint AND n.exploration_id=t.id AND n.revision=t.revision AND n.kind='fact' AND n.state='confirmed'
- WHERE m->>'status' IN ('verified','zero') AND EXISTS(SELECT FROM jsonb_array_elements(coalesce(m->'evidence'->'receipt_ids','[]'::jsonb)) r
+ WHERE EXISTS(SELECT FROM jsonb_array_elements(coalesce(l.data->'evidence'->'receipt_ids','[]'::jsonb)) r
+ WHERE coalesce(n.payload->'receipt_ids','[]'::jsonb) @> jsonb_build_array(r))
+ UNION
+ SELECT DISTINCT n.id AS fact_id FROM latest l CROSS JOIN current_task t
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(l.data->'records','[]'::jsonb)) rec
+ CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(rec->'evidence'->'fact_ids','[]'::jsonb)) f
+ JOIN public.exploration_nodes n ON n.id=f.value::bigint AND n.exploration_id=t.id AND n.revision=t.revision AND n.kind='fact' AND n.state='confirmed'
+ WHERE EXISTS(SELECT FROM jsonb_array_elements(coalesce(rec->'evidence'->'receipt_ids','[]'::jsonb)) r
  WHERE coalesce(n.payload->'receipt_ids','[]'::jsonb) @> jsonb_build_array(r))
  UNION
  SELECT DISTINCT n.id FROM latest l CROSS JOIN current_task t

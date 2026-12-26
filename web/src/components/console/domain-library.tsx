@@ -293,7 +293,9 @@ export function PublishArtifact({ project, task, path, disabled }: Props & { pat
                 <option value="">{t("自动识别（按文件名）", "Automatic (by filename)")}</option>
                 <option value="material">{t("资料 · 供其他任务引用", "Material · reference from other tasks")}</option>
                 <option value="file">{t("文件 / 程序 · 导入工作区", "File / program · import to workspace")}</option>
-                <option value="wallet">{t("钱包 · .bgwkey（仅暴露公开地址）", "Wallet · .bgwkey (public addresses only)")}</option>
+                <option value="wallet">
+                  {t("钱包 · .bgwkey（仅暴露公开地址）", "Wallet · .bgwkey (public addresses only)")}
+                </option>
               </select>
             </label>
             <label htmlFor={`artifact-summary-${project}`} className="grid gap-1.5">
@@ -427,9 +429,7 @@ function EditArtifactDialog({
           setContent(res.text);
           setOriginalContent(res.text);
         } else {
-          setErrMsg(
-            t("文件过大或为二进制格式，仅支持修改元数据。", "File is large or binary; metadata editing only."),
-          );
+          setErrMsg(t("文件过大或为二进制格式，仅支持修改元数据。", "File is large or binary; metadata editing only."));
         }
       })
       .catch(() => {
@@ -466,9 +466,7 @@ function EditArtifactDialog({
           : t(`已更新：${name.trim()}`, `Updated: ${name.trim()}`),
       );
     } catch (e) {
-      setErrMsg(
-        e instanceof RuntimeAPIError && e.code ? e.code : t("保存失败，请重试", "Save failed. Please retry."),
-      );
+      setErrMsg(e instanceof RuntimeAPIError && e.code ? e.code : t("保存失败，请重试", "Save failed. Please retry."));
     } finally {
       setBusy(false);
     }
@@ -799,20 +797,20 @@ function ArtifactList({
               {a.withdrawn_at && <Badge variant="secondary">{t("已撤回", "Withdrawn")}</Badge>}
             </div>
             {a.excerpt && <blockquote className="whitespace-pre-wrap border-l-2 pl-2 text-sm">{a.excerpt}</blockquote>}
-            {a.kind === "wallet" ? (() => {
-              const wm = parseWalletSummary(a.summary);
-              return wm ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  {wm.evm && <CopyAddressButton value={wm.evm} label="EVM" />}
-                  {wm.sol && <CopyAddressButton value={wm.sol} label="SOL" />}
-                  {wm.note && <span className="text-muted-foreground">{wm.note}</span>}
-                </div>
-              ) : (
-                a.summary && <p>{a.summary}</p>
-              );
-            })() : (
-              a.summary && <p>{a.summary}</p>
-            )}
+            {a.kind === "wallet"
+              ? (() => {
+                  const wm = parseWalletSummary(a.summary);
+                  return wm ? (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {wm.evm && <CopyAddressButton value={wm.evm} label="EVM" />}
+                      {wm.sol && <CopyAddressButton value={wm.sol} label="SOL" />}
+                      {wm.note && <span className="text-muted-foreground">{wm.note}</span>}
+                    </div>
+                  ) : (
+                    a.summary && <p>{a.summary}</p>
+                  );
+                })()
+              : a.summary && <p>{a.summary}</p>}
             <div className="text-muted-foreground text-xs">
               {a.source_task ? (
                 <a className="underline" href={`/tasks/?project=${project}&id=${a.source_task}&tab=files`}>

@@ -61,7 +61,12 @@ func (t receiptTool) Call(ctx context.Context, in json.RawMessage, tc *actool.To
 			state = "failed"
 		}
 	default:
-		observation.Data([]byte(result.Flatten()))
+		if observation.HTTPStatus != nil && (*observation.HTTPStatus < 200 || *observation.HTTPStatus >= 300) {
+			state = "failed"
+		}
+		if observation.Digest == "" {
+			observation.Data([]byte(result.Flatten()))
+		}
 	}
 	if ctx.Err() != nil {
 		state = "unknown"

@@ -5,33 +5,83 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
-// Use the same decision in planner preflight and in the final task transaction.
-// Scheduled periods never advance the series baseline or publish automatically.
-func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) error {
-	var fire, source, version int64
-	var previous, raw []byte
-	var available, pending bool
-	err := tx.QueryRowContext(ctx, `SELECT f.id,f.source_version_id,p.data,coalesce(p.status='confirmed' AND p.withdrawn_at IS NULL,false),coalesce(v.id,0),v.data,
- EXISTS(SELECT FROM public.approval_requests a WHERE a.exploration_id=e.id AND a.status='pending')
- FROM public.research_fires f JOIN public.explorations e ON e.id=f.exploration_id
- LEFT JOIN public.research_versions p ON p.id=f.source_version_id
- LEFT JOIN LATERAL(SELECT id,data,status,withdrawn_at FROM public.research_versions WHERE period_id=f.period_id AND revision=e.revision ORDER BY id DESC LIMIT 1)v
- ON v.status='validated' AND v.withdrawn_at IS NULL WHERE e.id=$1`, task).Scan(&fire, &source, &previous, &available, &version, &raw, &pending)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Manual research also needs its current result before the final proof.
-		var blocked bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-   SELECT FROM public.research_periods p JOIN public.explorations e ON e.id=p.exploration_id
-   WHERE e.id=$1 AND NOT coalesce((SELECT v.status='validated' AND v.withdrawn_at IS NULL
-    FROM public.research_versions v WHERE v.period_id=p.id AND v.revision=e.revision ORDER BY v.id DESC LIMIT 1),false))`, task).Scan(&blocked); err != nil {
+// promoteResearchVersionAuto advances a validated result into confirmed baseline
+// when the period's scope uses advancement_mode = "auto".
+func promoteResearchVersionAuto(ctx context.Context, tx *sql.Tx, project, seriesID, versionID int64) error {
+	var prevBaseline sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT baseline_version_id FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).Scan(&prevBaseline); err != nil {
+		return err
+	}
+	if prevBaseline.Valid && prevBaseline.Int64 == versionID {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE public.research_versions SET status='confirmed', accepted_at=coalesce(accepted_at, clock_timestamp())
+ WHERE project_id=$1 AND series_id=$2 AND id=$3 AND status IN ('validated','accepted') AND withdrawn_at IS NULL`, project, seriesID, versionID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE public.research_series SET baseline_version_id=$3 WHERE project_id=$1 AND id=$2`, project, seriesID, versionID); err != nil {
+		return err
+	}
+	var prevArg any
+	if prevBaseline.Valid {
+		prevArg = prevBaseline.Int64
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO public.research_baseline_events(project_id,series_id,version_id,previous_version_id,action,operator,reason)
+ VALUES($1,$2,$3,$4,'confirm','auto','auto_advance') ON CONFLICT (series_id, version_id) WHERE action='confirm' DO NOTHING`, project, seriesID, versionID, prevArg); err != nil {
+		return err
+	}
+	if !prevBaseline.Valid {
+		if err := anchorWaitingPlans(ctx, tx, project, seriesID, time.Now()); err != nil {
 			return err
 		}
-		if blocked {
+	}
+	return nil
+}
+
+// scheduledOutcome checks research completion evidence inside the settlement transaction.
+// When save is true and advancement_mode is "auto", it also promotes the validated version.
+func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) error {
+	var fire, source, version int64
+	var project, seriesID int64
+	var previous, raw, frozenRaw []byte
+	var available, pending bool
+	err := tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,p2.series_id,coalesce(f.source_version_id,0),p.data,
+ (f.source_version_id IS NULL OR coalesce(p.status IN ('validated','accepted','confirmed') AND p.withdrawn_at IS NULL,false)),
+ coalesce(v.id,0),v.data,p2.frozen_input,
+ EXISTS(SELECT FROM public.approval_requests a WHERE a.exploration_id=e.id AND a.status='pending')
+ FROM public.research_fires f
+ JOIN public.explorations e ON e.id=f.exploration_id
+ JOIN public.research_periods p2 ON p2.id=f.period_id
+ LEFT JOIN public.research_versions p ON p.id=f.source_version_id
+ LEFT JOIN LATERAL(SELECT id,data,status,withdrawn_at FROM public.research_versions WHERE period_id=f.period_id AND revision=e.revision ORDER BY id DESC LIMIT 1)v
+ ON v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL WHERE e.id=$1`, task).Scan(&fire, &project, &seriesID, &source, &previous, &available, &version, &raw, &frozenRaw, &pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		var mProject, mSeries, mVersion int64
+		var mFrozen []byte
+		mErr := tx.QueryRowContext(ctx, `SELECT p.project_id,p.series_id,coalesce(v.id,0),p.frozen_input
+ FROM public.research_periods p
+ JOIN public.explorations e ON e.id=p.exploration_id
+ LEFT JOIN LATERAL(SELECT id,status,withdrawn_at FROM public.research_versions WHERE period_id=p.id AND revision=e.revision ORDER BY id DESC LIMIT 1)v
+ ON v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL
+ WHERE e.id=$1`, task).Scan(&mProject, &mSeries, &mVersion, &mFrozen)
+		if errors.Is(mErr, sql.ErrNoRows) {
+			return nil
+		}
+		if mErr != nil {
+			return mErr
+		}
+		if mVersion == 0 {
 			return proofError("research_unvalidated", "research requires a validated result for this revision; inspect research_status and correct research_submit")
+		}
+		if save {
+			var frozen FrozenResearchInput
+			_ = json.Unmarshal(mFrozen, &frozen)
+			if frozen.Scope.EffectiveAdvancement() == ResearchAdvanceAuto {
+				return promoteResearchVersionAuto(ctx, tx, mProject, mSeries, mVersion)
+			}
 		}
 		return nil
 	}
@@ -44,41 +94,46 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 	if pending || version == 0 {
 		return proofError("research_pending", "scheduled research needs a validated current result and resolved approvals")
 	}
-	var old, next ResearchSnapshot
-	if json.Unmarshal(previous, &old) != nil || json.Unmarshal(raw, &next) != nil {
+	var next ResearchSnapshot
+	if json.Unmarshal(raw, &next) != nil {
 		return ErrResearch
 	}
-	diff := DiffResearch(old, next, source, version)
+	var frozen FrozenResearchInput
+	_ = json.Unmarshal(frozenRaw, &frozen)
+
 	changed, missing := false, false
-	for _, item := range diff.Items {
-		switch item.Kind {
-		case "unchanged":
-		case "not_returned", "unverified", "inaccessible", "missing", "not_applicable":
-			missing = true
-		default:
-			changed = true
+	if source > 0 && len(previous) > 0 {
+		var old ResearchSnapshot
+		if json.Unmarshal(previous, &old) == nil {
+			diff := DiffResearch(old, next, source, version, frozen.Scope.RecordKey)
+			if diff.Summary.Added+diff.Summary.Removed+diff.Summary.Changed > 0 || old.Headline != next.Headline {
+				changed = true
+			}
 		}
+	} else {
+		changed = true
 	}
-	// Validate all receipts in one snapshot. A claimed "ok" without a current
-	// successful attempt cannot produce a quiet no-change summary.
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.tool,r.target,r.request_target
+
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.tool,r.target,r.request_target,r.http_status
  FROM public.execution_receipts r
  JOIN public.explorations e ON e.id=r.exploration_id AND e.revision=r.revision
  JOIN public.exploration_attempts a ON a.id=r.attempt_id AND a.state='done'
  JOIN public.exploration_nodes n ON n.id=a.intent_id AND n.attempt_id=a.id AND n.state='done'
- WHERE e.id=$1 AND r.state='ok' AND (r.tool<>'WebFetch' OR r.http_status BETWEEN 200 AND 299)`, task)
+ WHERE e.id=$1 AND r.state='ok' AND (r.tool<>'WebFetch' OR r.http_status BETWEEN 200 AND 299)
+ AND (r.http_status IS NULL OR r.http_status BETWEEN 200 AND 299)`, task)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type receiptRef struct {
 		tool, target, request string
+		httpStatus            *int
 	}
 	receipts := map[int64]receiptRef{}
 	for rows.Next() {
 		var id int64
 		var rec receiptRef
-		if err = rows.Scan(&id, &rec.tool, &rec.target, &rec.request); err != nil {
+		if err = rows.Scan(&id, &rec.tool, &rec.target, &rec.request, &rec.httpStatus); err != nil {
 			return err
 		}
 		receipts[id] = rec
@@ -86,15 +141,18 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	var frozen FrozenResearchInput
-	var frozenRaw []byte
-	if err = tx.QueryRowContext(ctx, `SELECT frozen_input FROM public.research_periods WHERE exploration_id=$1`, task).Scan(&frozenRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	_ = json.Unmarshal(frozenRaw, &frozen)
+
 	sources := map[string]ResearchSourceRef{}
+	hasRequiredSource := false
+	hasWaivedSource := false
 	for _, src := range frozen.Scope.Sources {
 		sources[src.ID] = src
+		if src.NeedsCheck() {
+			hasRequiredSource = true
+		}
+		if src.Required && src.Waived {
+			hasWaivedSource = true
+		}
 	}
 	checked := map[string]bool{}
 	for _, check := range next.Checks {
@@ -103,60 +161,26 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 			missing = true
 			continue
 		}
-		if url := sources[check.SourceID].URL; url != "" && (rec.tool != "WebFetch" || !researchReceiptMatchesURL(url, rec.target, rec.request)) {
+		if src, hasSrc := sources[check.SourceID]; hasSrc && src.NeedsCheck() {
+			if !researchReceiptMatchesSource(src, rec.tool, rec.target, rec.request, rec.httpStatus) {
+				missing = true
+				continue
+			}
+		} else if src, hasSrc := sources[check.SourceID]; hasSrc && src.URL != "" && rec.tool == "WebFetch" && !researchReceiptMatchesURL(src.URL, rec.target, rec.request) {
 			missing = true
 			continue
 		}
 		checked[check.SourceID] = true
 	}
-	if len(checked) == 0 {
+	if hasRequiredSource && len(checked) == 0 {
+		missing = true
+	}
+	if hasWaivedSource {
 		missing = true
 	}
 	for _, src := range frozen.Scope.Sources {
-		if src.Required && !checked[src.ID] {
+		if src.NeedsCheck() && !checked[src.ID] {
 			missing = true
-		}
-	}
-	type key struct{ product, metric string }
-	seen := map[key]ResearchMetric{}
-	for _, p := range next.Products {
-		for _, m := range p.Metrics {
-			if !needsCurrentEvidence(m) {
-				continue
-			}
-			valid := false
-			for _, rid := range m.Evidence.ReceiptIDs {
-				rec, ok := receipts[rid]
-				if !ok {
-					continue
-				}
-				if m.Source.URL != "" && rec.tool == "WebFetch" && !researchReceiptMatchesURL(m.Source.URL, rec.target, rec.request) {
-					continue
-				}
-				valid = true
-			}
-			if !valid {
-				if m.Required {
-					return fmt.Errorf("%w: invalid evidence for %s/%s", ErrResearch, p.ID, m.ID)
-				}
-				missing = true
-				continue
-			}
-			if m.Source.ID != "" && sources[m.Source.ID].Required && !checked[m.Source.ID] {
-				missing = true
-			}
-			seen[key{p.ID, m.ID}] = m
-		}
-	}
-	for _, p := range old.Products {
-		for _, m := range p.Metrics {
-			if !m.Required || p.Status == "removed" {
-				continue
-			}
-			current, ok := seen[key{p.ID, m.ID}]
-			if !ok || !current.Required || m.Source.URL != "" && current.Source.URL == "" {
-				return fmt.Errorf("%w: required metric %s/%s needs current evidence", ErrResearch, p.ID, m.ID)
-			}
 		}
 	}
 	if !save {
@@ -164,6 +188,11 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, save bool) er
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE public.research_fires SET result_version_id=$2 WHERE id=$1`, fire, version); err != nil {
 		return err
+	}
+	if frozen.Scope.EffectiveAdvancement() == ResearchAdvanceAuto {
+		if err = promoteResearchVersionAuto(ctx, tx, project, seriesID, version); err != nil {
+			return err
+		}
 	}
 	if missing {
 		if err = addNotice(ctx, tx, fire, "missing", "gaps", "evidence_incomplete"); err != nil {

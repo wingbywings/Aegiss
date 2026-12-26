@@ -290,16 +290,8 @@ func TestP15ArtifactResearch(t *testing.T) {
 				t.Fatal(a, preview)
 			}
 		case ordinary:
-			requireP0(t, err)
-			if !a.ResearchReport || preview.SourceVersionID != 0 || preview.LegacyNote == "" || len(preview.Dependencies) != 1 {
-				t.Fatal(a, preview)
-			}
-			in.AddProducts = m2Scope(1).Products
-			in.MetricChanges = m2Scope(1).Metrics
-			series, period, e, err := s.ContinueResearch(ctx, in)
-			requireP0(t, err)
-			if series.ID == v.SeriesID || period.PeriodNo != 1 || len(e.Dependencies) != 1 || e.Dependencies[0].Import {
-				t.Fatal(e)
+			if !errors.Is(err, ErrResearch) {
+				t.Fatal(a, err)
 			}
 		case zip, readme, script:
 			if !errors.Is(err, ErrResearch) || a.ResearchReport || a.ResearchVersionID != 0 {

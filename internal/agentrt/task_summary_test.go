@@ -87,6 +87,10 @@ func TestSynthesizeTaskSummary(t *testing.T) {
 	prompt := prov.lastReq.Messages[0].Text()
 	for _, want := range []string{
 		"Simplified Chinese",
+		"Omit all process and intermediate data",
+		"separate companion report",
+		"plain, natural, human-friendly language",
+		"decision-making",
 		"Do NOT list evidence filenames",
 		"Strictly avoid internal IDs",
 		"分析 Q4 竞品价格变化",
@@ -129,5 +133,63 @@ func TestSynthesizeTaskSummaryFallbackAndEnglishLocale(t *testing.T) {
 	emptyProv := &stubSummaryProvider{text: "   "}
 	if got := NewPlanner(PlannerConfig{Provider: emptyProv}).synthesizeTaskSummary(context.Background(), exp, store, "fallback"); got != "fallback" {
 		t.Fatalf("empty fallback got %q", got)
+	}
+}
+
+func TestSummaryReportPromptRequirements(t *testing.T) {
+	for _, want := range []string{
+		"omit all process and intermediate data",
+		"separate companion report file",
+		"final, decision-useful data",
+		"plain, human-friendly language",
+		"next_period_notes",
+	} {
+		if !strings.Contains(plannerDefaultPrompt, want) {
+			t.Fatalf("plannerDefaultPrompt missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"omit all process and intermediate data",
+		"separate companion report file",
+		"final data that directly supports conclusions or decisions",
+		"plain, clear, human-friendly language",
+	} {
+		if !strings.Contains(workerDefaultPrompt, want) {
+			t.Fatalf("workerDefaultPrompt missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"final decision-useful conclusions",
+		"plain, human-friendly language",
+		"omit raw process/intermediate data",
+	} {
+		if !strings.Contains(mainAgentDefaultPrompt, want) {
+			t.Fatalf("mainAgentDefaultPrompt missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"plain-language main summary report",
+		"omits all process/intermediate data",
+		"final decision-useful data",
+		"separate companion report or next_period_notes",
+	} {
+		if !strings.Contains(researchPlanningPrompt, want) {
+			t.Fatalf("researchPlanningPrompt missing %q", want)
+		}
+	}
+	schemaRaw, err := json.Marshal(NewToolSet(nil, "planner").proveGoalTool().InputSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := string(schemaRaw)
+	for _, want := range []string{
+		"plain-language summary",
+		"decision-useful data",
+		"omit process logs",
+		"technical jargon",
+	} {
+		if !strings.Contains(schema, want) {
+			t.Fatalf("prove_goal schema missing %q: %s", want, schema)
+		}
 	}
 }

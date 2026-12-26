@@ -75,7 +75,9 @@ func TestGroundedKnowledgeFeedback(t *testing.T) {
 	if q := quality(); q["cited_versions"] != float64(1) || q["corrections"] != float64(1) || q["pending_corrections"] != float64(1) || q["linked_versions"] != float64(0) {
 		t.Fatal(q)
 	}
-	v := m2Snapshot(1, 1, []int64{rid}, func(snap *ResearchSnapshot) { snap.Products[0].Metrics[0].Evidence.FactIDs = []int64{fact} })
+	v := m2Snapshot(1, 1, []int64{rid}, func(snap *ResearchSnapshot) {
+		snap.Evidence.FactIDs = []int64{fact}
+	})
 	raw, _ = json.Marshal(v)
 	version, val, err := s.SubmitResearch(ctx, p, task.ID, raw)
 	requireP0(t, err)

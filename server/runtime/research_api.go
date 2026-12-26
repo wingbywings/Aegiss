@@ -3,15 +3,19 @@ package runtimeapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/agentrt"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/llmrec"
 )
 
@@ -23,6 +27,9 @@ func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+root+"research", a.auth(a.createResearch))
 	mux.HandleFunc("GET "+root+"research/{series}", a.auth(a.getResearch))
 	mux.HandleFunc("DELETE "+root+"research/{series}", a.auth(a.deleteResearch))
+	mux.HandleFunc("PATCH "+root+"research/{series}/periods/{period}", a.auth(a.updateResearchPeriodScope))
+	mux.HandleFunc("POST "+root+"research/{series}/periods/{period}/revalidate", a.auth(a.revalidateResearchPeriod))
+	mux.HandleFunc("POST "+root+"research/probe-sources", a.auth(a.probeResearchSourcesAPI))
 	mux.HandleFunc("POST "+root+"research/continue-preview", a.auth(a.previewContinueResearch))
 	mux.HandleFunc("POST "+root+"research/continue", a.auth(a.continueResearch))
 	mux.HandleFunc("GET "+root+"research/versions/{version}", a.auth(a.getResearchVersion))
@@ -211,7 +218,7 @@ func (a *aegissAPI) createResearch(w http.ResponseWriter, r *http.Request) {
 	var interval *db.ResearchInterval
 	var weekly *db.ResearchWeek
 	if b := req.Brief; b != nil {
-		if req.Title != "" || req.Goal != "" || req.Description != "" || req.ExtraRequirements != "" || len(req.Scope.Products)+len(req.Scope.Metrics)+len(req.Scope.Sources) != 0 {
+		if req.Title != "" || req.Goal != "" || req.Description != "" || req.ExtraRequirements != "" || strings.TrimSpace(req.Scope.Objective) != "" || len(req.Scope.Sources) != 0 {
 			a.researchError(w, db.ErrResearch)
 			return
 		}
@@ -221,12 +228,11 @@ func (a *aegissAPI) createResearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		weekly, interval = b.Weekly, b.Interval
-		req.Title, req.Scope, req.ExtraRequirements = b.Title, scope, b.Instructions
-		req.Description = "先读取 research_context，沿用研究对象和指标编号。采集本期证据回执，用 research_submit 提交结果。" + b.Instructions
-		req.Goal = "完成第一期研究「" + b.Title + "」，逐项核实研究对象的指标，标明来源与证据缺口，提交结构化结果和对比报告。"
+		req.Title, req.Scope, req.ExtraRequirements = b.Title, scope, b.Methodology
+		req.Goal = "完成「" + b.Title + "」第 1 期研究：" + b.Objective
+		req.Description = composeResearchDescription(b, requestLocale(r))
 		if requestLocale(r) == "en" {
-			req.Goal = "Research " + b.Title + " for the first period. Verify each subject and metric, cite sources, flag gaps and submit a structured comparison."
-			req.Description = "Read research_context first. Use the frozen object and metric IDs, collect current receipts and submit with research_submit. Treat products as the research subjects. " + b.Instructions
+			req.Goal = "Complete period 1 of \"" + b.Title + "\": " + b.Objective
 		}
 	}
 	if req.DraftTimezone != "" && weekly == nil && interval == nil {
@@ -326,38 +332,31 @@ func (a *aegissAPI) continueResearch(w http.ResponseWriter, r *http.Request) {
 	if !in.Paused && a.live != nil && exp != nil {
 		if exp.Status == "paused" {
 			_ = a.live.Resume(exp.ID)
+			a.live.StartResumed(a.appCtx, exp)
+		} else {
+			a.live.Start(a.appCtx, exp)
 		}
-		a.live.Start(a.appCtx, exp)
 	}
 	aegissJSON(w, http.StatusCreated, map[string]any{"series": series, "period": period, "task": exp})
 }
 
 func decodeContinue(w http.ResponseWriter, r *http.Request, project int64) (db.ResearchContinue, bool) {
 	var req struct {
-		SeriesID          int64                   `json:"series_id"`
-		VersionID         int64                   `json:"version_id"`
-		ArtifactID        int64                   `json:"artifact_id"`
-		ExplorationID     int64                   `json:"exploration_id"`
-		ExtraRequirements string                  `json:"extra_requirements"`
-		AddProducts       []db.ResearchProductRef `json:"add_products"`
-		RemoveProducts    []db.ResearchProductRef `json:"remove_products"`
-		MetricChanges     []db.ResearchMetricRef  `json:"metric_changes"`
-		MaxWorkers        int                     `json:"max_workers"`
-		AutoStart         *bool                   `json:"auto_start"`
+		SeriesID          int64  `json:"series_id"`
+		VersionID         int64  `json:"version_id"`
+		ArtifactID        int64  `json:"artifact_id"`
+		ExplorationID     int64  `json:"exploration_id"`
+		ExtraRequirements string `json:"extra_requirements"`
+		MaxWorkers        int    `json:"max_workers"`
+		AutoStart         *bool  `json:"auto_start"`
 	}
 	if !aegissDecode(w, r, &req) {
 		return db.ResearchContinue{}, false
 	}
-	for _, p := range req.RemoveProducts {
-		if strings.TrimSpace(p.Reason) == "" {
-			aegissError(w, 422, "remove_reason_required")
-			return db.ResearchContinue{}, false
-		}
-	}
 	return db.ResearchContinue{
 		ProjectID: project, SeriesID: req.SeriesID, VersionID: req.VersionID, ArtifactID: req.ArtifactID, ExplorationID: req.ExplorationID,
-		ExtraRequirements: req.ExtraRequirements, AddProducts: req.AddProducts, RemoveProducts: req.RemoveProducts, MetricChanges: req.MetricChanges,
-		MaxWorkers: req.MaxWorkers, Paused: req.AutoStart != nil && !*req.AutoStart, Operator: "operator",
+		ExtraRequirements: req.ExtraRequirements,
+		MaxWorkers:        req.MaxWorkers, Paused: req.AutoStart != nil && !*req.AutoStart, Operator: "operator",
 	}, true
 }
 
@@ -510,6 +509,36 @@ func (a *aegissAPI) getTaskResearch(w http.ResponseWriter, r *http.Request) {
 	aegissJSON(w, 200, map[string]any{"series": series, "period": period, "version": latest})
 }
 
+func composeResearchDescription(b *db.ResearchBrief, locale string) string {
+	var parts []string
+	if locale == "en" {
+		parts = append(parts, "Read research_context first. Follow the frozen objective, deliverable_spec, methodology and sources. Collect current-period worker receipts and submit a general_v1 result using research_submit (prefer report_file for worker-written Markdown reports, plus optional records/records_file). The main summary report (report_file/report_markdown), headline, and highlights must omit all process/intermediate data (save process or technical details in a separate workspace file or next_period_notes if needed), retain only final decision-useful data, and be written in plain, human-friendly language.")
+		if b.DeliverableSpec != "" {
+			parts = append(parts, "Deliverable requirements:\n"+b.DeliverableSpec)
+		}
+		if b.Methodology != "" {
+			parts = append(parts, "Methodology & constraints:\n"+b.Methodology)
+		}
+	} else {
+		parts = append(parts, "先读取 research_context，按冻结的 objective、deliverable_spec、methodology 和 sources 执行本期研究。采集本期完成 Worker 的证据回执，最后通过 research_submit 提交 general_v1 成果（推荐通过 report_file 引用 Worker 撰写的完整 Markdown 报告，并可附带 records / records_file 结构化数组）。主总结报告（report_file / report_markdown）、headline 和 highlights 须省略所有过程数据（过程与技术明细如需留存可另建独立附件报告，技术衔接信息写入 next_period_notes），只保留最终判定有用的数据与结论，并用通俗易懂的自然语言表达，避免过度技术化。")
+		if b.DeliverableSpec != "" {
+			parts = append(parts, "交付要求：\n"+b.DeliverableSpec)
+		}
+		if b.Methodology != "" {
+			parts = append(parts, "方法与约束：\n"+b.Methodology)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (a *aegissAPI) withTaskReportDir(ctx context.Context, taskID int64) context.Context {
+	sb := a.engine.Sandbox
+	if sb == nil {
+		sb = sandbox.Default()
+	}
+	return db.WithReportDirectory(ctx, filepath.Dir(taskWorkspaceRoot(a.dataDir, sb, taskID)))
+}
+
 func (a *aegissAPI) submitTaskResearch(w http.ResponseWriter, r *http.Request) {
 	id, ok := aegissID(w, r, "id")
 	if !ok {
@@ -520,12 +549,13 @@ func (a *aegissAPI) submitTaskResearch(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, 404, "not_found")
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 256<<10+1))
-	if err != nil || len(raw) > 256<<10 {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if err != nil || len(raw) > (1<<20) {
 		aegissError(w, 413, "payload_too_large")
 		return
 	}
-	version, validation, err := a.store.SubmitResearch(r.Context(), exp.ProjectID, id, raw)
+	ctx := a.withTaskReportDir(r.Context(), id)
+	version, validation, err := a.store.SubmitResearch(ctx, exp.ProjectID, id, raw)
 	if err != nil && version == nil {
 		a.researchError(w, err)
 		return
@@ -555,8 +585,10 @@ func (a *aegissAPI) startTaskResearch(w http.ResponseWriter, r *http.Request) {
 	if a.live != nil {
 		if exp.Status == "paused" {
 			_ = a.live.Resume(id)
+			a.live.StartResumed(a.appCtx, exp)
+		} else {
+			a.live.Start(a.appCtx, exp)
 		}
-		a.live.Start(a.appCtx, exp)
 	}
 	aegissJSON(w, 200, map[string]any{"started": id})
 }
@@ -663,4 +695,113 @@ func projectVersion(w http.ResponseWriter, r *http.Request) (int64, int64, bool)
 	}
 	version, ok := aegissID(w, r, "version")
 	return project, version, ok
+}
+
+func (a *aegissAPI) updateResearchPeriodScope(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	seriesID, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	periodID, ok := aegissID(w, r, "period")
+	if !ok {
+		return
+	}
+	var raw map[string]json.RawMessage
+	if !aegissDecodeLimit(w, r, &raw, 256<<10) || raw == nil {
+		return
+	}
+	var patch db.ResearchPeriodScopePatch
+	body, _ := json.Marshal(raw)
+	if err := json.Unmarshal(body, &patch); err != nil {
+		a.researchError(w, db.ErrResearch)
+		return
+	}
+	if _, hasSources := raw["sources"]; hasSources {
+		patch.HasSources = true
+	}
+	period, err := a.store.UpdateResearchPeriodScope(r.Context(), project, seriesID, periodID, patch, "operator")
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	if period.ExplorationID != nil && a.live != nil {
+		if exp, eerr := a.store.GetExploration(r.Context(), *period.ExplorationID); eerr == nil && exp != nil && exp.Status == "open" {
+			a.live.Wake(*period.ExplorationID, agentrt.TriggerEvent{
+				Kind:   "hint",
+				Detail: "Operator updated period research scope/sources; re-read research_context and resubmit.",
+			})
+		}
+	}
+	aegissJSON(w, 200, map[string]any{"period": period})
+}
+
+func (a *aegissAPI) revalidateResearchPeriod(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	seriesID, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	periodID, ok := aegissID(w, r, "period")
+	if !ok {
+		return
+	}
+	var ctx = r.Context()
+	if periods, pErr := a.store.ResearchPeriods(ctx, project, seriesID); pErr == nil {
+		for _, p := range periods {
+			if p.ID == periodID && p.ExplorationID != nil {
+				ctx = a.withTaskReportDir(ctx, *p.ExplorationID)
+				break
+			}
+		}
+	}
+	version, validation, err := a.store.RevalidateLatestResearchDraft(ctx, project, seriesID, periodID)
+	if err != nil {
+		if version != nil {
+			aegissJSON(w, http.StatusUnprocessableEntity, map[string]any{"version": version, "validation": validation, "code": "invalid_research"})
+			return
+		}
+		a.researchError(w, err)
+		return
+	}
+	aegissJSON(w, 200, map[string]any{"version": version, "validation": validation})
+}
+
+func (a *aegissAPI) probeResearchSourcesAPI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := aegissID(w, r, "project"); !ok {
+		return
+	}
+	var req struct {
+		Sources []db.ResearchSourceRef `json:"sources"`
+		URLs    []string               `json:"urls"`
+	}
+	if !aegissDecodeLimit(w, r, &req, 64<<10) {
+		return
+	}
+	refs := req.Sources
+	if len(refs) == 0 && len(req.URLs) > 0 {
+		for i, u := range req.URLs {
+			u = strings.TrimSpace(u)
+			if u == "" {
+				continue
+			}
+			refs = append(refs, db.ResearchSourceRef{
+				ID:   fmt.Sprintf("u%d", i+1),
+				URL:  u,
+				Kind: db.ResearchSourceKindWebpage,
+			})
+		}
+	}
+	if len(refs) > 16 {
+		aegissError(w, http.StatusUnprocessableEntity, "too_many_sources")
+		return
+	}
+	results := probeResearchSources(r.Context(), refs)
+	aegissJSON(w, 200, map[string]any{"results": results})
 }

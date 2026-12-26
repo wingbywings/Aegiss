@@ -6,55 +6,65 @@ import (
 	"testing"
 )
 
-func TestP15ResearchBrief(t *testing.T) {
+func TestGeneralResearchBrief(t *testing.T) {
 	valid := func() ResearchBrief {
-		return ResearchBrief{Title: " 研究 ", Subjects: []string{"价格, 基础版", "A:B"}, Metrics: []string{"月费"}, Sources: []string{"https://example.org:8443/a,b"}}
+		return ResearchBrief{
+			Title:           " Polymarket × Kalshi 套利监控 ",
+			Objective:       " 找出双平台存在对冲套利空间的盘口组合 ",
+			DeliverableSpec: "输出盘口介绍、YES/NO描述、双平台链接、价格、利润与风险",
+			Methodology:     "仅使用只读工具",
+			RecordKey:       "pair_key",
+			Sources:         []string{"https://example.org:8443/a,b"},
+		}
 	}
 	b := valid()
 	scope, err := b.Scope()
-	if err != nil || len(scope.Products) != 2 || scope.Products[0].Name != "价格, 基础版" || scope.Sources[0].ID != "s1" || b.Title != "研究" {
+	if err != nil || scope.Objective != "找出双平台存在对冲套利空间的盘口组合" || scope.EffectiveContinuity() != ResearchContinuityCarryover || scope.EffectiveAdvancement() != ResearchAdvanceAuto || scope.Sources[0].ID != "s1" {
 		t.Fatal(scope, err)
 	}
-	// Relaxed boundary values should pass.
+	// Boundary values should pass.
 	edge := valid()
-	edge.Subjects = []string{strings.Repeat("字", MaxResearchItemName)}
-	edge.Metrics = []string{strings.Repeat("标", MaxResearchItemName)}
-	edge.Instructions = strings.Repeat("说", MaxResearchInstructions)
+	edge.Objective = strings.Repeat("目", MaxResearchObjective)
+	edge.DeliverableSpec = strings.Repeat("交", MaxResearchDeliverable)
+	edge.Methodology = strings.Repeat("方", MaxResearchInstructions)
 	if _, err := edge.Scope(); err != nil {
-		t.Fatalf("expected relaxed boundary values to pass, got %v", err)
+		t.Fatalf("expected boundary values to pass, got %v", err)
 	}
 	for _, mutate := range []func(*ResearchBrief){
-		func(b *ResearchBrief) { b.Subjects = nil },
-		func(b *ResearchBrief) { b.Subjects = []string{strings.Repeat("字", MaxResearchItemName+1)} },
-		func(b *ResearchBrief) { b.Metrics = []string{"a", " A "} },
-		func(b *ResearchBrief) { b.Metrics = []string{" "} },
-		func(b *ResearchBrief) { b.Instructions = strings.Repeat("字", MaxResearchInstructions+1) },
+		func(b *ResearchBrief) { b.Title = " " },
+		func(b *ResearchBrief) { b.Objective = "" },
+		func(b *ResearchBrief) { b.Objective = strings.Repeat("目", MaxResearchObjective+1) },
+		func(b *ResearchBrief) { b.DeliverableSpec = strings.Repeat("交", MaxResearchDeliverable+1) },
+		func(b *ResearchBrief) { b.Methodology = strings.Repeat("方", MaxResearchInstructions+1) },
+		func(b *ResearchBrief) { b.RecordKey = "123 bad" },
+		func(b *ResearchBrief) { b.ContinuityMode = "unknown" },
+		func(b *ResearchBrief) { b.AdvancementMode = "unknown" },
 		func(b *ResearchBrief) { b.Weekly = &ResearchWeek{0, "12:33"} },
 		func(b *ResearchBrief) { b.Weekly = &ResearchWeek{1, "24:01"} },
 	} {
-		b := valid()
-		mutate(&b)
-		if _, err := b.Scope(); err == nil {
+		bad := valid()
+		mutate(&bad)
+		if _, err := bad.Scope(); err == nil {
 			t.Fatal("accepted bad brief")
 		}
 	}
 	for _, src := range []string{"", "file:///x", "https://a.com/q?token=x", "https://me@host/", "https://site/#section", "https://host/a b"} {
-		b := valid()
-		b.Sources = []string{src}
-		if _, err := b.Scope(); err == nil {
+		bad := valid()
+		bad.Sources = []string{src}
+		if _, err := bad.Scope(); err == nil {
 			t.Fatal(src)
 		}
 	}
 
-	// Multiple violations must be reported together while preserving ErrResearch.
 	multi := ResearchBrief{
-		Title:        strings.Repeat("题", MaxResearchTitle+1),
-		Instructions: strings.Repeat("长", MaxResearchInstructions+1),
-		Subjects:     []string{"ok", strings.Repeat("对", MaxResearchItemName+1)},
-		Metrics:      []string{"ok", strings.Repeat("指", MaxResearchItemName+1)},
-		Sources:      []string{"https://example.com/a?x=1"},
-		Weekly:       &ResearchWeek{Weekday: 1, At: "09:00"},
-		Interval:     &ResearchInterval{Unit: "days", Every: 1, At: "09:00"},
+		Title:           strings.Repeat("题", MaxResearchTitle+1),
+		Objective:       strings.Repeat("目", MaxResearchObjective+1),
+		DeliverableSpec: strings.Repeat("交", MaxResearchDeliverable+1),
+		Methodology:     strings.Repeat("方", MaxResearchInstructions+1),
+		RecordKey:       "9invalid",
+		Sources:         []string{"https://example.com/a?x=1"},
+		Weekly:          &ResearchWeek{Weekday: 1, At: "09:00"},
+		Interval:        &ResearchInterval{Unit: "days", Every: 1, At: "09:00"},
 	}
 	_, err = multi.Scope()
 	if !errors.Is(err, ErrResearch) {
@@ -68,10 +78,38 @@ func TestP15ResearchBrief(t *testing.T) {
 	for _, issue := range ve.Issues {
 		paths[issue.Path] = true
 	}
-	for _, want := range []string{"title", "instructions", "subjects[1]", "metrics[1]", "sources[0]", "schedule"} {
+	for _, want := range []string{"title", "objective", "deliverable_spec", "methodology", "record_key", "sources[0]", "schedule"} {
 		if !paths[want] {
 			t.Fatalf("missing expected issue path %q in %+v", want, ve.Issues)
 		}
+	}
+}
+
+func TestResearchBriefSourceItems(t *testing.T) {
+	reqTrue := true
+	reqFalse := false
+	b := ResearchBrief{
+		Title:     "Kalshi x Polymarket",
+		Objective: "Scan hedge opportunities",
+		SourceItems: []ResearchSourceInput{
+			{Kind: ResearchSourceKindWebpage, URL: "https://docs.kalshi.com"},
+			{Kind: ResearchSourceKindTool, Tool: "kalshi_market", Label: "Kalshi API", Required: &reqTrue},
+			{Kind: ResearchSourceKindReference, URL: "https://kalshi.com", Required: &reqTrue},
+			{Kind: ResearchSourceKindWebpage, URL: "https://example.org", Required: &reqFalse},
+		},
+	}
+	scope, err := b.Scope()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(scope.Sources) != 4 {
+		t.Fatalf("expected 4 sources, got %d", len(scope.Sources))
+	}
+	if !scope.Sources[0].NeedsCheck() || !scope.Sources[1].NeedsCheck() {
+		t.Fatal("expected webpage and tool required sources to need checks")
+	}
+	if scope.Sources[2].NeedsCheck() || scope.Sources[3].NeedsCheck() {
+		t.Fatal("expected reference and optional sources not to need checks")
 	}
 }
 

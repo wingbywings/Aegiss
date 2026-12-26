@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 func testClientWithServers(t *testing.T, prodRead, prodTrade, demoRead, demoTrade http.HandlerFunc) *Client {
@@ -273,5 +275,35 @@ func TestGetRetries429(t *testing.T) {
 	raw, err := c.CallMarket(context.Background(), EnvProd, "get_exchange_status", nil)
 	if err != nil || !strings.Contains(string(raw), "exchange_active") || attempts.Load() != 2 {
 		t.Fatalf("expected 429 retry success on attempt 2, got attempts=%d err=%v raw=%s", attempts.Load(), err, string(raw))
+	}
+}
+
+func TestMarketToolReceiptCapture(t *testing.T) {
+	c := testClientWithServers(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/trade-api/v2/exchange/status" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"exchange_active": true})
+				return
+			}
+			http.Error(w, "not found", http.StatusNotFound)
+		},
+		nil, nil, nil,
+	)
+	var obs toolreceipt.Result
+	_, err := c.CallMarket(toolreceipt.Capture(context.Background(), &obs), EnvProd, "get_exchange_status", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if obs.HTTPStatus == nil || *obs.HTTPStatus != 200 || obs.Target == "" || obs.RequestTarget == "" || obs.Digest == "" || obs.Size == 0 {
+		t.Fatalf("incomplete receipt on 200: %+v", obs)
+	}
+
+	var failObs toolreceipt.Result
+	_, err = c.CallMarket(toolreceipt.Capture(context.Background(), &failObs), EnvProd, "get_market", map[string]any{"ticker": "MISSING"})
+	if err == nil {
+		t.Fatal("expected error on 404")
+	}
+	if failObs.HTTPStatus == nil || *failObs.HTTPStatus != 404 || failObs.Target == "" {
+		t.Fatalf("incomplete receipt on 404: %+v", failObs)
 	}
 }

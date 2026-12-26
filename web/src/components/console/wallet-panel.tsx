@@ -168,7 +168,9 @@ export function WalletActionsBar({ project, onCreated }: { project: string; onCr
           {created ? (
             <div className="space-y-3 text-xs">
               <p className="font-medium text-emerald-600 dark:text-emerald-400">
-                {zh ? `钱包「${created.alias}」已创建并发布到成果库` : `Wallet "${created.alias}" created and published`}
+                {zh
+                  ? `钱包「${created.alias}」已创建并发布到成果库`
+                  : `Wallet "${created.alias}" created and published`}
               </p>
               <div className="flex flex-wrap gap-2">
                 {created.evm_address && <CopyAddressButton value={created.evm_address} label="EVM" />}

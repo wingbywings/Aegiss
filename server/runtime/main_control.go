@@ -157,7 +157,7 @@ func (a *aegissAPI) runMainControlTool(ctx context.Context, expID int64, name st
 		if err := a.live.Resume(expID); err != nil {
 			return nil, err
 		}
-		a.live.Start(a.appCtx, exp)
+		a.live.StartResumed(a.appCtx, exp)
 	case "restart_task":
 		if _, err := a.live.Restart(ctx, a.appCtx, expID); err != nil {
 			return nil, err

@@ -29,7 +29,7 @@ func (c AssemblyConfig) researchTools() []actool.CoreTool {
 func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "research_context",
-		Description: "Read the frozen input for this continuous research period, including inherited products, metrics, sources, previous snapshot and allowed changes. Use current_dependencies for the active revision. Do not substitute another version.",
+		Description: "Read the frozen input for this continuous research period, including objective, deliverable_spec, methodology, sources, continuity/advancement modes, and previous period carryover (when enabled). Use current_dependencies for the active revision.",
 		Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
@@ -68,7 +68,7 @@ func (c AssemblyConfig) researchContextTool() actool.CoreTool {
 func (c AssemblyConfig) researchSubmitTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "research_submit",
-		Description: "Submit competitor_tracking_v1 JSON. " + researchInstructions,
+		Description: "Submit general_v1 research result JSON. " + researchInstructions,
 		Schema:      researchSubmitSchema(),
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
@@ -87,7 +87,7 @@ func (c AssemblyConfig) researchSubmitTool() actool.CoreTool {
 				return actool.Errorf("research_submit expects a single JSON object."), nil
 			}
 			if len(req.Data) == 0 || req.Data[0] != '{' {
-				return actool.Errorf("data must be a competitor_tracking_v1 object. Read research_context first."), nil
+				return actool.Errorf("data must be a general_v1 object. Read research_context first."), nil
 			}
 			if req.Repair < 0 {
 				return actool.Errorf("repair_version_id must be a non-negative integer."), nil
@@ -101,7 +101,7 @@ func (c AssemblyConfig) researchSubmitTool() actool.CoreTool {
 func (c AssemblyConfig) researchStatusTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "research_status",
-		Description: "Read the latest structured result, validation issues, baseline blockers and deterministic diff against the frozen previous baseline.",
+		Description: "Read the latest structured result, validation issues, baseline blockers and deterministic keyed-record diff against the previous period version.",
 		Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
@@ -117,7 +117,7 @@ func (c AssemblyConfig) researchStatusTool() actool.CoreTool {
 				out["version"] = latest
 				if latest.Revision == period.TaskRevision && latest.Status == "draft" {
 					out["repair_version_id"] = latest.ID
-					out["action"] = "Replace affected products using research_submit. The full error list is in baseline_blockers."
+					out["action"] = "Fix the reported issue paths and resubmit via research_submit with repair_version_id. The full error list is in baseline_blockers."
 					out["baseline_blockers"] = latest.BaselineBlockers
 				}
 				if period.PreviousBaselineVersionID != nil {

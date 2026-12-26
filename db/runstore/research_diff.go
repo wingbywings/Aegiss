@@ -1,311 +1,224 @@
 package runstore
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"sort"
 	"strings"
 )
 
 type ResearchDiff struct {
-	FromVersion int64               `json:"from_version"`
-	ToVersion   int64               `json:"to_version"`
-	Summary     ResearchDiffSummary `json:"summary"`
-	Items       []ResearchDiffItem  `json:"items"`
-	Checks      []ResearchCheck     `json:"checks,omitempty"`
+	FromVersion   int64               `json:"from_version"`
+	ToVersion     int64               `json:"to_version"`
+	FromHeadline  string              `json:"from_headline,omitempty"`
+	ToHeadline    string              `json:"to_headline,omitempty"`
+	FromCollected string              `json:"from_collected_at,omitempty"`
+	ToCollected   string              `json:"to_collected_at,omitempty"`
+	RecordKey     string              `json:"record_key,omitempty"`
+	Summary       ResearchDiffSummary `json:"summary"`
+	Items         []ResearchDiffItem  `json:"items"`
+	Checks        []ResearchCheck     `json:"checks,omitempty"`
 }
 
 type ResearchDiffSummary struct {
-	Added      int `json:"added"`
-	Removed    int `json:"removed"`
-	Changed    int `json:"changed"`
-	Unchanged  int `json:"unchanged"`
-	Unverified int `json:"unverified"`
-	Scope      int `json:"scope"`
-	Caliber    int `json:"caliber"`
-	Missing    int `json:"missing"`
+	Added     int `json:"added"`
+	Removed   int `json:"removed"`
+	Changed   int `json:"changed"`
+	Unchanged int `json:"unchanged"`
 }
 
-type ResearchCaliberChange struct {
-	Field string `json:"field"`
-	Old   string `json:"old,omitempty"`
-	New   string `json:"new,omitempty"`
+type ResearchFieldChange struct {
+	Field    string          `json:"field"`
+	OldValue json.RawMessage `json:"old_value,omitempty"`
+	NewValue json.RawMessage `json:"new_value,omitempty"`
 }
 
 type ResearchDiffItem struct {
-	ProductID      string                  `json:"product_id"`
-	ProductName    string                  `json:"product_name"`
-	MetricID       string                  `json:"metric_id,omitempty"`
-	MetricName     string                  `json:"metric_name,omitempty"`
-	Kind           string                  `json:"kind"`
-	OldValue       json.RawMessage         `json:"old_value,omitempty"`
-	NewValue       json.RawMessage         `json:"new_value,omitempty"`
-	OldStatus      string                  `json:"old_status,omitempty"`
-	NewStatus      string                  `json:"new_status,omitempty"`
-	Absolute       string                  `json:"absolute,omitempty"`
-	Percent        string                  `json:"percent,omitempty"`
-	Reason         string                  `json:"reason,omitempty"`
-	CaliberChanges []ResearchCaliberChange `json:"caliber_changes,omitempty"`
-	OldSource      string                  `json:"old_source,omitempty"`
-	NewSource      string                  `json:"new_source,omitempty"`
-	OldReceipts    []int64                 `json:"old_receipts,omitempty"`
-	NewReceipts    []int64                 `json:"new_receipts,omitempty"`
-	OldCollected   string                  `json:"old_collected_at,omitempty"`
-	NewCollected   string                  `json:"new_collected_at,omitempty"`
-	NameChanged    bool                    `json:"name_changed,omitempty"`
-	PreviousName   string                  `json:"previous_name,omitempty"`
+	Key          string                `json:"key"`
+	Title        string                `json:"title,omitempty"`
+	Kind         string                `json:"kind"`
+	OldRecord    map[string]any        `json:"old_record,omitempty"`
+	NewRecord    map[string]any        `json:"new_record,omitempty"`
+	FieldChanges []ResearchFieldChange `json:"field_changes,omitempty"`
 }
 
-func DiffResearch(from, to ResearchSnapshot, fromVersion, toVersion int64) ResearchDiff {
-	diff := ResearchDiff{FromVersion: fromVersion, ToVersion: toVersion}
-	oldProducts := indexProducts(from.Products)
-	newProducts := indexProducts(to.Products)
-	removed := explicitRemovals(to)
-	ids := unionKeys(oldProducts, newProducts)
-	for _, id := range ids {
-		oldP, oldOK := oldProducts[id]
-		newP, newOK := newProducts[id]
+var autoRecordKeyCandidates = []string{"key", "id", "item_key", "pair_key"}
+
+func detectRecordKey(configured string, from, to []map[string]any) string {
+	k := strings.TrimSpace(configured)
+	if k != "" {
+		return k
+	}
+	if len(from) == 0 && len(to) == 0 {
+		return ""
+	}
+	for _, cand := range autoRecordKeyCandidates {
+		ok := true
+		hasAny := false
+		for _, list := range [][]map[string]any{from, to} {
+			for _, rec := range list {
+				hasAny = true
+				if _, valid := recordScalarKey(rec[cand]); !valid {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				break
+			}
+		}
+		if hasAny && ok {
+			return cand
+		}
+	}
+	return ""
+}
+
+func inferRecordTitle(rec map[string]any, fallback string) string {
+	for _, f := range []string{"title", "name", "label", "summary", "question"} {
+		if s, ok := rec[f].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return fallback
+}
+
+func DiffResearch(from, to ResearchSnapshot, fromVersion, toVersion int64, recordKey string) ResearchDiff {
+	diff := ResearchDiff{
+		FromVersion:   fromVersion,
+		ToVersion:     toVersion,
+		FromHeadline:  from.Headline,
+		ToHeadline:    to.Headline,
+		FromCollected: from.CollectedAt,
+		ToCollected:   to.CollectedAt,
+		Items:         []ResearchDiffItem{},
+	}
+	keyField := detectRecordKey(recordKey, from.Records, to.Records)
+	diff.RecordKey = keyField
+	if keyField == "" {
+		return diff
+	}
+
+	oldIdx := indexRecords(from.Records, keyField)
+	newIdx := indexRecords(to.Records, keyField)
+	keys := unionKeys(oldIdx, newIdx)
+	for _, key := range keys {
+		oldRec, oldOK := oldIdx[key]
+		newRec, newOK := newIdx[key]
 		switch {
-		case oldOK && !newOK:
-			kind, reason := "not_returned", "product was not returned in this period"
-			if r, ok := removed[id]; ok {
-				kind, reason = "removed", r
-			}
-			diff.Items = append(diff.Items, ResearchDiffItem{ProductID: id, ProductName: oldP.Name, Kind: kind, Reason: reason})
 		case !oldOK && newOK:
-			diff.Items = append(diff.Items, ResearchDiffItem{ProductID: id, ProductName: newP.Name, Kind: "added", Reason: "product added in this period"})
-			diff.Items = append(diff.Items, metricDiffs(newP, ResearchProduct{}, true)...)
+			diff.Summary.Added++
+			diff.Items = append(diff.Items, ResearchDiffItem{
+				Key:       key,
+				Title:     inferRecordTitle(newRec, key),
+				Kind:      "added",
+				NewRecord: newRec,
+			})
+		case oldOK && !newOK:
+			diff.Summary.Removed++
+			diff.Items = append(diff.Items, ResearchDiffItem{
+				Key:       key,
+				Title:     inferRecordTitle(oldRec, key),
+				Kind:      "removed",
+				OldRecord: oldRec,
+			})
 		default:
-			item := ResearchDiffItem{ProductID: id, ProductName: newP.Name, Kind: "scope"}
-			if oldP.Name != newP.Name {
-				item.NameChanged = true
-				item.PreviousName = oldP.Name
-				item.Kind = "renamed"
-				item.Reason = "product renamed; stable id unchanged"
-				diff.Items = append(diff.Items, item)
+			changes := compareRecords(oldRec, newRec)
+			if len(changes) > 0 {
+				diff.Summary.Changed++
+				diff.Items = append(diff.Items, ResearchDiffItem{
+					Key:          key,
+					Title:        inferRecordTitle(newRec, key),
+					Kind:         "changed",
+					OldRecord:    oldRec,
+					NewRecord:    newRec,
+					FieldChanges: changes,
+				})
+			} else {
+				diff.Summary.Unchanged++
+				diff.Items = append(diff.Items, ResearchDiffItem{
+					Key:       key,
+					Title:     inferRecordTitle(newRec, key),
+					Kind:      "unchanged",
+					OldRecord: oldRec,
+					NewRecord: newRec,
+				})
 			}
-			if newP.Status == "removed" {
-				diff.Items = append(diff.Items, ResearchDiffItem{ProductID: id, ProductName: newP.Name, Kind: "removed", Reason: firstNonEmpty(newP.Reason, removed[id], "explicitly removed")})
-				continue
-			}
-			diff.Items = append(diff.Items, metricDiffs(newP, oldP, false)...)
+		}
+	}
+	priority := func(kind string) int {
+		switch kind {
+		case "added":
+			return 0
+		case "changed":
+			return 1
+		case "removed":
+			return 2
+		default:
+			return 3
 		}
 	}
 	sort.SliceStable(diff.Items, func(i, j int) bool {
-		a, b := diff.Items[i], diff.Items[j]
-		if a.ProductID != b.ProductID {
-			return a.ProductID < b.ProductID
+		pi, pj := priority(diff.Items[i].Kind), priority(diff.Items[j].Kind)
+		if pi != pj {
+			return pi < pj
 		}
-		if a.MetricID != b.MetricID {
-			return a.MetricID < b.MetricID
-		}
-		return a.Kind < b.Kind
+		return diff.Items[i].Key < diff.Items[j].Key
 	})
-	for _, item := range diff.Items {
-		switch item.Kind {
-		case "added":
-			diff.Summary.Added++
-		case "removed", "not_returned":
-			diff.Summary.Removed++
-			diff.Summary.Scope++
-		case "increase", "decrease", "text_changed":
-			diff.Summary.Changed++
-		case "unchanged":
-			diff.Summary.Unchanged++
-		case "caliber":
-			diff.Summary.Caliber++
-		case "missing", "unverified", "inaccessible", "not_applicable":
-			diff.Summary.Missing++
-			diff.Summary.Unverified++
-		case "renamed":
-			diff.Summary.Scope++
-		}
-	}
 	return diff
 }
 
-func metricDiffs(current, previous ResearchProduct, addedProduct bool) []ResearchDiffItem {
-	oldM := indexMetrics(previous.Metrics)
-	newM := indexMetrics(current.Metrics)
-	ids := unionKeys(oldM, newM)
-	var items []ResearchDiffItem
-	for _, id := range ids {
-		n, nOK := newM[id]
-		o, oOK := oldM[id]
-		base := ResearchDiffItem{ProductID: current.ID, ProductName: current.Name, MetricID: id}
-		if nOK {
-			base.MetricName = n.Name
-			base.NewStatus = n.Status
-			base.NewValue = n.Value
-			base.NewSource = n.Source.ID
-			base.NewCollected = n.Source.CollectedAt
-			base.NewReceipts = n.Evidence.ReceiptIDs
-			base.Reason = n.Reason
+func indexRecords(records []map[string]any, keyField string) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(records))
+	for _, rec := range records {
+		if rec == nil {
+			continue
 		}
-		if oOK {
-			if base.MetricName == "" {
-				base.MetricName = o.Name
-			}
-			base.OldStatus = o.Status
-			base.OldValue = o.Value
-			base.OldSource = o.Source.ID
-			base.OldCollected = o.Source.CollectedAt
-			base.OldReceipts = o.Evidence.ReceiptIDs
+		k, ok := recordScalarKey(rec[keyField])
+		if ok {
+			out[k] = rec
 		}
-		switch {
-		case addedProduct || (!oOK && nOK):
-			base.Kind = "added"
-			base.Reason = firstNonEmpty(base.Reason, "metric added in this period")
-		case oOK && !nOK:
-			base.Kind = "not_returned"
-			base.Reason = "metric was not returned in this period"
-		case n.Status == "removed":
-			base.Kind = "removed"
-			base.Reason = firstNonEmpty(n.Reason, "explicitly removed")
-		case n.Name != o.Name:
-			base.NameChanged = true
-			base.PreviousName = o.Name
-			items = append(items, ResearchDiffItem{ProductID: current.ID, ProductName: current.Name, MetricID: id, MetricName: n.Name, Kind: "renamed", PreviousName: o.Name, Reason: "metric renamed; stable id unchanged"})
-			fallthrough
-		case n.Status != "verified" && n.Status != "zero":
-			base.Kind = n.Status
-			base.Reason = firstNonEmpty(n.Reason, n.Source.Error, "observation is not a verified current value")
-		case o.Status != "verified" && o.Status != "zero":
-			base.Kind = "changed"
-			base.Reason = "previous period was not a comparable verified value"
-		case caliberChanged(o, n):
-			changes := caliberChanges(o, n)
-			base.Kind = "caliber"
-			base.CaliberChanges = changes
-			base.Reason = formatCaliberReason(changes)
-		case n.ValueType == "number" || o.ValueType == "number" || n.ValueType == "":
-			cmp, abs, pct, err := compareNumbers(o.Value, n.Value)
-			if err != nil {
-				base.Kind = "text_changed"
-				base.Reason = "values could not be compared as numbers"
-			} else if cmp == 0 {
-				if n.Evidence.ReceiptIDs == nil && n.Required {
-					base.Kind = "unverified"
-					base.Reason = "no current-period evidence for an unchanged claim"
-				} else {
-					base.Kind = "unchanged"
-					base.Reason = "checked in this period with comparable evidence"
-				}
-			} else if cmp > 0 {
-				base.Kind = "increase"
-				base.Absolute, base.Percent = abs, pct
-			} else {
-				base.Kind = "decrease"
-				base.Absolute, base.Percent = abs, pct
-			}
-		default:
-			if string(bytesTrim(o.Value)) == string(bytesTrim(n.Value)) {
-				base.Kind = "unchanged"
-				base.Reason = "checked in this period with comparable evidence"
-			} else {
-				base.Kind = "text_changed"
-			}
-		}
-		items = append(items, base)
 	}
-	return items
+	return out
 }
 
-func normalizeCaliberField(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
-func caliberChanges(a, b ResearchMetric) []ResearchCaliberChange {
-	fields := []struct {
-		name string
-		old  string
-		new  string
-	}{
-		{"unit", a.Unit, b.Unit},
-		{"currency", a.Currency, b.Currency},
-		{"billing_period", a.BillingPeriod, b.BillingPeriod},
-		{"conditions", a.Conditions, b.Conditions},
-		{"compare_basis", a.CompareBasis, b.CompareBasis},
+func compareRecords(oldRec, newRec map[string]any) []ResearchFieldChange {
+	seen := make(map[string]bool, len(oldRec)+len(newRec))
+	fields := make([]string, 0, len(oldRec)+len(newRec))
+	for k := range oldRec {
+		if !seen[k] {
+			seen[k] = true
+			fields = append(fields, k)
+		}
 	}
-	var changes []ResearchCaliberChange
+	for k := range newRec {
+		if !seen[k] {
+			seen[k] = true
+			fields = append(fields, k)
+		}
+	}
+	sort.Strings(fields)
+	var changes []ResearchFieldChange
 	for _, f := range fields {
-		if normalizeCaliberField(f.old) != normalizeCaliberField(f.new) {
-			changes = append(changes, ResearchCaliberChange{
-				Field: f.name,
-				Old:   strings.TrimSpace(f.old),
-				New:   strings.TrimSpace(f.new),
-			})
+		oldRaw, oldExists := oldRec[f]
+		newRaw, newExists := newRec[f]
+		oldJSON, _ := canonicalJSON(oldRaw)
+		newJSON, _ := canonicalJSON(newRaw)
+		if oldExists == newExists && bytes.Equal(oldJSON, newJSON) {
+			continue
 		}
+		var ch ResearchFieldChange
+		ch.Field = f
+		if oldExists {
+			ch.OldValue = json.RawMessage(oldJSON)
+		}
+		if newExists {
+			ch.NewValue = json.RawMessage(newJSON)
+		}
+		changes = append(changes, ch)
 	}
 	return changes
-}
-
-func caliberChanged(a, b ResearchMetric) bool {
-	return len(caliberChanges(a, b)) > 0
-}
-
-func formatCaliberReason(changes []ResearchCaliberChange) string {
-	parts := make([]string, 0, len(changes))
-	for _, c := range changes {
-		oldVal := c.Old
-		if oldVal == "" {
-			oldVal = "—"
-		}
-		newVal := c.New
-		if newVal == "" {
-			newVal = "—"
-		}
-		parts = append(parts, fmt.Sprintf("%s: %s → %s", c.Field, oldVal, newVal))
-	}
-	return strings.Join(parts, "; ")
-}
-
-func compareNumbers(oldRaw, newRaw json.RawMessage) (int, string, string, error) {
-	oldN, err := parseDecimal(oldRaw)
-	if err != nil {
-		return 0, "", "", err
-	}
-	newN, err := parseDecimal(newRaw)
-	if err != nil {
-		return 0, "", "", err
-	}
-	delta := new(big.Rat).Sub(newN, oldN)
-	abs := formatRat(delta)
-	pct := ""
-	if oldN.Sign() != 0 {
-		ratio := new(big.Rat).Quo(delta, oldN)
-		ratio.Mul(ratio, big.NewRat(100, 1))
-		pct = formatRat(ratio)
-	}
-	return delta.Sign(), abs, pct, nil
-}
-
-func formatRat(r *big.Rat) string {
-	f := new(big.Float).SetPrec(128).SetRat(r)
-	s := f.Text('f', 6)
-	s = strings.TrimRight(s, "0")
-	s = strings.TrimRight(s, ".")
-	if s == "-0" || s == "" {
-		return "0"
-	}
-	return s
-}
-
-func indexProducts(items []ResearchProduct) map[string]ResearchProduct {
-	out := map[string]ResearchProduct{}
-	for _, p := range items {
-		out[p.ID] = p
-	}
-	return out
-}
-
-func indexMetrics(items []ResearchMetric) map[string]ResearchMetric {
-	out := map[string]ResearchMetric{}
-	for _, m := range items {
-		out[m.ID] = m
-	}
-	return out
 }
 
 func unionKeys[T any](a, b map[string]T) []string {
@@ -324,86 +237,39 @@ func unionKeys[T any](a, b map[string]T) []string {
 	return out
 }
 
-func explicitRemovals(snap ResearchSnapshot) map[string]string {
-	out := map[string]string{}
-	for _, p := range snap.Products {
-		if p.Status == "removed" {
-			out[p.ID] = p.Reason
-		}
+// RenderResearchReport preserves the agent's own Markdown report verbatim.
+// Only if resolvedReport is empty does it synthesize a minimal fallback summary.
+func RenderResearchReport(snap ResearchSnapshot, resolvedReport string) string {
+	if strings.TrimSpace(resolvedReport) != "" {
+		return resolvedReport
 	}
-	for _, c := range snap.ScopeChanges {
-		if c.Kind == "removed" && c.ProductID != "" {
-			out[c.ProductID] = c.Reason
-		}
-	}
-	return out
-}
-
-func bytesTrim(raw json.RawMessage) json.RawMessage {
-	return json.RawMessage(strings.TrimSpace(string(raw)))
-}
-
-func RenderResearchReport(snap ResearchSnapshot, diff *ResearchDiff) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# 竞品跟踪报告\n\n")
-	fmt.Fprintf(&b, "- 模板: %s\n- 结构版本: %d\n- 采集时间: %s\n", snap.Template, snap.SchemaVersion, snap.CollectedAt)
+	if strings.TrimSpace(snap.Headline) != "" {
+		fmt.Fprintf(&b, "# %s\n\n", strings.TrimSpace(snap.Headline))
+	} else {
+		b.WriteString("# 研究报告\n\n")
+	}
+	if snap.CollectedAt != "" {
+		fmt.Fprintf(&b, "- 采集时间：%s\n", snap.CollectedAt)
+	}
 	if snap.PeriodNo > 0 {
-		fmt.Fprintf(&b, "- 期次: %d\n", snap.PeriodNo)
+		fmt.Fprintf(&b, "- 期次：第 %d 期\n", snap.PeriodNo)
 	}
-	b.WriteString("\n## 观测\n\n| 产品 | 指标 | 状态 | 值 | 单位 | 来源 | 采集时间 |\n| --- | --- | --- | --- | --- | --- | --- |\n")
-	products := append([]ResearchProduct(nil), snap.Products...)
-	sort.Slice(products, func(i, j int) bool { return products[i].ID < products[j].ID })
-	for _, p := range products {
-		metrics := append([]ResearchMetric(nil), p.Metrics...)
-		sort.Slice(metrics, func(i, j int) bool { return metrics[i].ID < metrics[j].ID })
-		for _, m := range metrics {
-			fmt.Fprintf(&b, "| %s (`%s`) | %s (`%s`) | %s | %s | %s | %s | %s |\n",
-				p.Name, p.ID, m.Name, m.ID, m.Status, displayValue(m), firstNonEmpty(m.Unit, m.Currency), m.Source.ID, m.Source.CollectedAt)
+	if len(snap.Highlights) > 0 {
+		b.WriteString("\n## 关键要点\n\n")
+		for _, h := range snap.Highlights {
+			fmt.Fprintf(&b, "- %s\n", h)
 		}
 	}
-	if len(snap.Checks) > 0 {
-		b.WriteString("\n## 本期检查记录\n\n")
-		checks := append([]ResearchCheck(nil), snap.Checks...)
-		sort.Slice(checks, func(i, j int) bool { return checks[i].SourceID < checks[j].SourceID })
-		for _, c := range checks {
-			fmt.Fprintf(&b, "- %s · %s · %s", c.SourceID, c.Status, c.CheckedAt)
-			if c.ReceiptID > 0 {
-				fmt.Fprintf(&b, " · 回执 #%d", c.ReceiptID)
-			}
-			if c.Reason != "" {
-				fmt.Fprintf(&b, " · %s", c.Reason)
-			}
-			b.WriteByte('\n')
+	if len(snap.Records) > 0 {
+		fmt.Fprintf(&b, "\n## 结构化结果（%d 条）\n\n", len(snap.Records))
+		raw, err := json.MarshalIndent(snap.Records, "", "  ")
+		if err == nil {
+			fmt.Fprintf(&b, "```json\n%s\n```\n", string(raw))
 		}
 	}
-	if diff != nil {
-		b.WriteString("\n## 相对上期变化\n\n")
-		fmt.Fprintf(&b, "新增 %d · 移除/未返回 %d · 变化 %d · 已核实无变化 %d · 未核实/缺失 %d · 口径变化 %d\n\n",
-			diff.Summary.Added, diff.Summary.Removed, diff.Summary.Changed, diff.Summary.Unchanged, diff.Summary.Unverified, diff.Summary.Caliber)
-		for _, item := range diff.Items {
-			fmt.Fprintf(&b, "- `%s`", item.ProductID)
-			if item.MetricID != "" {
-				fmt.Fprintf(&b, " / `%s`", item.MetricID)
-			}
-			fmt.Fprintf(&b, " · %s", item.Kind)
-			if item.Absolute != "" {
-				fmt.Fprintf(&b, " · Δ %s", item.Absolute)
-			}
-			if item.Percent != "" {
-				fmt.Fprintf(&b, " (%s%%)", item.Percent)
-			}
-			if item.Reason != "" {
-				fmt.Fprintf(&b, " · %s", item.Reason)
-			}
-			b.WriteByte('\n')
-		}
+	if strings.TrimSpace(snap.NextPeriodNotes) != "" {
+		fmt.Fprintf(&b, "\n## 下期关注\n\n%s\n", strings.TrimSpace(snap.NextPeriodNotes))
 	}
 	return b.String()
-}
-
-func displayValue(m ResearchMetric) string {
-	if len(bytesTrim(m.Value)) == 0 || string(m.Value) == "null" {
-		return "—"
-	}
-	return strings.Trim(string(m.Value), `"`)
 }

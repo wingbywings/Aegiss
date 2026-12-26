@@ -35,7 +35,11 @@ func initialResearchPlan(in ResearchStart) ResearchPlanConfig {
 		sc.Weekdays = []int{in.Weekly.Weekday}
 		sc.At = in.Weekly.At
 	}
-	return ResearchPlanConfig{Template: ResearchTemplateV1, Schedule: sc, Interval: in.Interval, Approval: "manual", Baseline: "latest",
+	baseline := "latest"
+	if in.Scope.EffectiveContinuity() == ResearchContinuityIndependent {
+		baseline = "none"
+	}
+	return ResearchPlanConfig{Template: ResearchTemplateGeneral, Schedule: sc, Interval: in.Interval, Approval: "manual", Baseline: baseline,
 		Limits: ResearchLimits{Calls: 80, Tokens: 500000, Minutes: 60, Workers: 2, Concurrent: 1}}
 }
 

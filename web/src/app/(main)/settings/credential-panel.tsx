@@ -11,7 +11,14 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { Locale } from "@/lib/locale";
-import { listAllPages, type MCPServer, mcpPath, type ProjectSummary, RuntimeAPIError, runtimeMutate } from "@/lib/runtime-api";
+import {
+  listAllPages,
+  type MCPServer,
+  mcpPath,
+  type ProjectSummary,
+  RuntimeAPIError,
+  runtimeMutate,
+} from "@/lib/runtime-api";
 import { canLeaveSettings, useDraftGuard } from "@/lib/settings-navigation";
 
 import { mcpServicesPath } from "./settings-copy";

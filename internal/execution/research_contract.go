@@ -8,7 +8,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 )
 
-const researchInstructions = "The planner submits after workers finish. Only tool calls inside completed worker attempts populate current_receipts; planner Bash/WebFetch calls do not create submittable receipts. Read frozen_input.scope and current_receipts. Include every product and metric by stable ID. Names, template, schema version and timestamps from explicitly cited matching receipts can be omitted. For verified or zero, cite current completed receipt IDs that support the observation and give the typed value (numeric needs unit or currency). If a metric cites WebFetch, that receipt must match the metric source URL. For unknowns omit value, give status, reason and actual source ID and RFC3339 check time. Each required URL needs a successful WebFetch whose requested or final address matches that source, including redirects and a leading www. Never invent data, weaken requirements or reuse earlier receipts. A draft is not success: correct errors and call research_submit again before proving completion. Use repair_version_id only with the latest draft to replace whole products or add the next batch. If evidence is missing, request collection; do not repeat an unchanged invalid call. Unchanged caliber fields (unit, currency, billing_period, conditions, compare_basis) may be omitted to inherit from frozen_input.previous; provide them only when there is no baseline or the caliber genuinely changed, and place dated observations and details in reason/report. Include current record_fact IDs in each metric evidence.fact_ids when they support that metric; this allows tracing actual memory usage to the result."
+const researchInstructions = "The planner submits after workers finish. Only tool calls inside completed worker attempts populate current_receipts; planner Bash/WebFetch calls do not create submittable receipts. Read frozen_input.scope (objective, deliverable_spec, methodology, record_key, continuity_mode, advancement_mode, sources) and frozen_input.previous (when continuity_mode is carryover). Submit a general_v1 object containing: headline (concise one-sentence takeaway), report_file (relative workspace Markdown path written by a worker, preferred) or report_markdown (inline Markdown report directly answering objective and deliverable_spec), optional highlights (key takeaways), optional records (JSON array of structured items matching your task, e.g. arbitrage market pairs with descriptions/links/prices/profits) or records_file (relative workspace JSON array path), optional next_period_notes (observations/verified endpoints for the next period), checks (for required non-waived sources), and evidence (receipt_ids and fact_ids from completed current-revision workers). The main summary report (report_file/report_markdown), headline, and highlights are for human readers: omit all process and intermediate data (collection steps, API/tool call traces, scan/pagination/filter counts, rejected candidates, retry/error logs, internal IDs/receipts, raw field names), retain only final decision-useful data and conclusions, and write in plain, human-friendly language (avoiding unnecessary technical jargon). Save process data or technical diagnostics in a separate workspace file (e.g., process_report.md) if needed, and keep technical carryover (verified endpoints, filters, script paths) in next_period_notes. If scope.record_key is set, every record must contain a unique non-empty scalar value for that key field. Each required non-waived source needs a matching successful receipt: webpage sources accept a matching WebFetch 2xx receipt or a trusted same-site native API tool 2xx receipt (e.g. kalshi_market/polymarket_market); tool sources accept a successful receipt from that declared tool; waived, reference, and optional (required=false) sources do not block submission. Never invent data or reuse earlier receipts. A draft is not success: fix errors and call research_submit again (use repair_version_id to merge fixes onto the latest draft)."
 
 func researchSubmitSchema() map[string]any {
 	type schema = map[string]any
@@ -23,19 +23,41 @@ func researchSubmitSchema() map[string]any {
 	enum := func(values ...string) schema { return schema{"type": "string", "enum": values} }
 	text, integer := schema{"type": "string"}, schema{"type": "integer"}
 	instant := schema{"type": "string", "description": "Actual RFC3339 timestamp with timezone"}
-	src := object(schema{"id": text, "url": text, "collected_at": instant, "verification": text, "error": text})
-	evidence := object(schema{"receipt_ids": array(integer, 32), "fact_ids": array(integer, 32), "exploration_id": integer, "revision": integer, "attempt_id": integer, "artifact_id": integer})
-	metric := object(schema{
-		"id": text, "name": text, "status": enum("verified", "zero", "missing", "unverified", "inaccessible", "not_applicable", "removed"),
-		"value":      schema{"anyOf": []schema{{"type": "number"}, text, {"type": "boolean"}, {"type": "null"}}},
-		"value_type": enum("number", "text", "boolean"), "unit": text, "currency": text, "billing_period": text, "conditions": text, "compare_basis": text,
-		"required": schema{"type": "boolean"}, "reason": text, "source": src, "evidence": evidence,
-	}, "id", "status")
-	product := object(schema{"id": text, "name": text, "metrics": array(metric, 32), "status": text, "reason": text}, "id", "metrics")
-	check := object(schema{"source_id": text, "checked_at": instant, "status": enum("ok", "failed", "skipped"), "receipt_id": integer, "reason": text}, "source_id", "checked_at", "status")
-	change := object(schema{"kind": enum("added", "removed"), "product_id": text, "metric_id": text, "reason": text, "period_no": integer}, "kind", "reason")
-	data := object(schema{"schema_version": schema{"type": "integer", "enum": []int{1}}, "template": enum(db.ResearchTemplateV1), "series_id": integer, "period_no": integer, "collected_at": instant, "products": array(product, 64), "checks": array(check, 256), "scope_changes": array(change, 256)}, "products")
-	return object(schema{"data": data, "repair_version_id": schema{"type": "integer", "description": "Latest draft of this task and revision. Supplied products replace whole rows. Supplied checks replace checks."}}, "data")
+	evidence := object(schema{
+		"receipt_ids":    array(integer, 64),
+		"fact_ids":       array(integer, 64),
+		"exploration_id": integer,
+		"revision":       integer,
+		"attempt_id":     integer,
+		"artifact_id":    integer,
+	})
+	check := object(schema{
+		"source_id":  text,
+		"checked_at": instant,
+		"status":     enum("ok", "failed", "skipped"),
+		"receipt_id": integer,
+		"reason":     text,
+	}, "source_id", "checked_at", "status")
+	data := object(schema{
+		"schema_version":    schema{"type": "integer", "enum": []int{1}},
+		"template":          enum(db.ResearchTemplateGeneral),
+		"series_id":         integer,
+		"period_no":         integer,
+		"collected_at":      instant,
+		"headline":          schema{"type": "string", "description": "Concise, plain-language one-sentence summary of this period's final decision-useful findings (no process data or technical jargon)"},
+		"highlights":        schema{"type": "array", "items": text, "maxItems": db.MaxResearchHighlights, "description": "Concise, plain-language bullet points of final decision-useful findings only (omit process counts and technical jargon)"},
+		"report_markdown":   schema{"type": "string", "description": "User-facing Markdown summary report in plain, human-friendly language answering objective and deliverable_spec; omit all process/intermediate data (save process details in a separate workspace file if needed) and keep only final decision-useful data (use report_file instead for worker-written reports)"},
+		"report_file":       schema{"type": "string", "description": "Relative path to a worker-written user-facing Markdown summary report inside the task workspace (preferred; plain human-friendly language, final decision-useful data only, no process data)"},
+		"records":           array(schema{"type": "object"}, db.MaxResearchRecords),
+		"records_file":      schema{"type": "string", "description": "Relative path to a worker-written JSON array file inside the task workspace"},
+		"checks":            array(check, 256),
+		"evidence":          evidence,
+		"next_period_notes": schema{"type": "string", "description": "Technical/process carryover for the next period (verified endpoints, filters, script paths, anomalies, follow-ups) — keep these out of the user-facing main report"},
+	}, "headline")
+	return object(schema{
+		"data":              data,
+		"repair_version_id": schema{"type": "integer", "description": "Latest draft ID of this task and revision. Non-empty fields replace previous draft values."},
+	}, "data")
 }
 
 func researchSubmitInputError(err error) string {
@@ -43,7 +65,7 @@ func researchSubmitInputError(err error) string {
 	if err != nil {
 		msg = toolError(msg, err)
 	}
-	return clipToolError(msg+". Provide {data:{products:[...]}} and optional repair_version_id.", 240)
+	return clipToolError(msg+". Provide {data:{headline:..., report_file|report_markdown:..., evidence:{receipt_ids:[...]}}} and optional repair_version_id.", 260)
 }
 
 func researchDecodeError(val db.ResearchValidation) string {
@@ -51,7 +73,7 @@ func researchDecodeError(val db.ResearchValidation) string {
 	if len(val.Issues) > 0 {
 		msg = toolError(msg, errors.New(val.Issues[0].Message))
 	}
-	return clipToolError(msg+". Use integer receipt_ids. evidence allows receipt_ids, fact_ids and artifact_id.", 240)
+	return clipToolError(msg+". Use integer receipt_ids and valid general_v1 fields.", 240)
 }
 
 // Keep actionable errors ahead of any large snapshot or report in the context.
@@ -74,8 +96,7 @@ func researchFeedback(v *db.ResearchVersion, val db.ResearchValidation, err erro
 		if v != nil {
 			out["repair_version_id"] = v.ID
 		}
-		out["action"] = "Correct each path, then resubmit data. Use repair_version_id for whole changed products, or omit it to replace all data. Read research_context for IDs and receipts. Do not close this task."
-		out["allowed_statuses"] = "verified, zero, missing, unverified, inaccessible, not_applicable, removed"
+		out["action"] = "Correct each issue path, then resubmit via research_submit (pass repair_version_id to merge onto the latest draft). Read research_context for scope and current_receipts. Do not close this task yet."
 		problems := append(append([]db.ResearchIssue{}, val.Issues...), val.Gaps...)
 		out["issue_count"] = len(problems)
 		out["validation"] = db.ResearchValidation{Issues: problems[:min(8, len(problems))]}

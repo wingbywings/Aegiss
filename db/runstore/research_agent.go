@@ -3,32 +3,40 @@ package runstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 // Expose references, never tool output or raw workspace targets. Only completed
 // attempts on the current revision can supply a current observation.
 type ResearchReceiptHint struct {
-	ID      int64     `json:"receipt_id"`
-	Attempt int64     `json:"attempt_id"`
-	Tool    string    `json:"tool"`
-	At      time.Time `json:"collected_at"`
-	Source  string    `json:"source_id,omitempty"`
-	target  string
-	request string
+	ID         int64     `json:"receipt_id"`
+	Attempt    int64     `json:"attempt_id"`
+	Tool       string    `json:"tool"`
+	At         time.Time `json:"collected_at"`
+	Source     string    `json:"source_id,omitempty"`
+	target     string
+	request    string
+	httpStatus *int
 }
 
 func (s *AegissStore) ResearchReceiptHints(ctx context.Context, project, task int64, scope ResearchScope, ids []int64) ([]ResearchReceiptHint, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT r.id,r.attempt_id,r.tool,r.finished_at,r.target,r.request_target FROM public.execution_receipts r
+	rows, err := s.pool.QueryContext(ctx, `SELECT r.id,r.attempt_id,r.tool,r.finished_at,r.target,r.request_target,r.http_status FROM public.execution_receipts r
  JOIN public.explorations e ON e.id=r.exploration_id AND e.revision=r.revision
  JOIN public.exploration_attempts a ON a.id=r.attempt_id AND a.state='done'
  JOIN public.exploration_nodes n ON n.id=a.intent_id AND n.attempt_id=a.id AND n.state='done'
  WHERE e.project_id=$1 AND e.id=$2 AND r.state='ok' AND r.finished_at IS NOT NULL
  AND (r.tool<>'WebFetch' OR r.http_status BETWEEN 200 AND 299)
+ AND (r.http_status IS NULL OR r.http_status BETWEEN 200 AND 299)
  AND ($3::bigint[] IS NULL OR r.id=ANY($3))
- ORDER BY (r.tool='WebFetch') DESC,r.id DESC LIMIT CASE WHEN $3 IS NULL THEN 64 END`, project, task, ids)
+ ORDER BY (r.tool='WebFetch' OR r.tool IN ('kalshi_market','polymarket_market')) DESC,r.id DESC LIMIT CASE WHEN $3 IS NULL THEN 128 END`, project, task, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -36,130 +44,203 @@ func (s *AegissStore) ResearchReceiptHints(ctx context.Context, project, task in
 	hints := []ResearchReceiptHint{}
 	for rows.Next() {
 		var h ResearchReceiptHint
-		if err = rows.Scan(&h.ID, &h.Attempt, &h.Tool, &h.At, &h.target, &h.request); err != nil {
+		if err = rows.Scan(&h.ID, &h.Attempt, &h.Tool, &h.At, &h.target, &h.request, &h.httpStatus); err != nil {
 			return nil, err
 		}
-		if h.Tool == "WebFetch" {
-			h.Source = matchResearchSource(scope.Sources, h.target, h.request)
-		}
+		h.Source = matchResearchSourceForReceipt(scope.Sources, h.Tool, h.target, h.request, h.httpStatus)
 		hints = append(hints, h)
 	}
 	return hints, rows.Err()
 }
 
-// A repair replaces whole products, preserving the other rows of the latest
-// draft. It never mutates a version or imports observations from another run.
-func (s *AegissStore) prepareAgentResearch(ctx context.Context, period *ResearchPeriod, exp *Exploration, snap *ResearchSnapshot, repair int64) ([]ResearchIssue, error) {
+func cleanWorkspaceRelPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	p = strings.TrimPrefix(p, "/workspace/")
+	p = strings.TrimPrefix(p, "./")
+	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) || strings.Contains(p, `\`) {
+		return "", errors.New("must be a safe relative path inside the task workspace")
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(p))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains(cleaned, "/../") {
+		return "", errors.New("path traversal is not allowed")
+	}
+	return cleaned, nil
+}
+
+func readWorkspaceResearchFile(ctx context.Context, taskID int64, relPath string, maxBytes int) ([]byte, string, error) {
+	clean, err := cleanWorkspaceRelPath(relPath)
+	if err != nil {
+		return nil, "", err
+	}
+	parent, _ := ctx.Value(reportDirectoryKey{}).(string)
+	if parent == "" {
+		return nil, "", errors.New("task workspace is unavailable in this context")
+	}
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return nil, "", errors.New("task workspace unavailable")
+	}
+	defer root.Close()
+	data, err := toolreceipt.ReadRoot(root, strconv.FormatInt(taskID, 10)+"/"+clean)
+	if err != nil {
+		return nil, "", fmt.Errorf("file %q not found or unreadable in task workspace", clean)
+	}
+	if len(data) == 0 {
+		return nil, "", fmt.Errorf("file %q is empty", clean)
+	}
+	if len(data) > maxBytes {
+		return nil, "", fmt.Errorf("file %q exceeds %d bytes limit", clean, maxBytes)
+	}
+	return data, clean, nil
+}
+
+func collectRecordReceiptIDs(records []map[string]any) []int64 {
+	var ids []int64
+	for _, rec := range records {
+		if rec == nil {
+			continue
+		}
+		ev, ok := rec["evidence"].(map[string]any)
+		if !ok {
+			continue
+		}
+		rawIDs, ok := ev["receipt_ids"].([]any)
+		if !ok {
+			continue
+		}
+		for _, v := range rawIDs {
+			switch n := v.(type) {
+			case float64:
+				if n > 0 && n == float64(int64(n)) {
+					ids = append(ids, int64(n))
+				}
+			case json.Number:
+				if id, err := n.Int64(); err == nil && id > 0 {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	return ids
+}
+
+// resolveResearchArtifacts loads optional report_file and records_file from the task workspace.
+func resolveResearchArtifacts(ctx context.Context, taskID int64, snap *ResearchSnapshot, fallbackReport string) (string, []ResearchIssue) {
+	var issues []ResearchIssue
+	add := func(path, code, msg string) {
+		issues = append(issues, ResearchIssue{Path: path, Code: code, Message: msg})
+	}
+	if strings.TrimSpace(snap.RecordsFile) != "" {
+		raw, clean, err := readWorkspaceResearchFile(ctx, taskID, snap.RecordsFile, maxResearchJSON)
+		if err != nil {
+			add("records_file", "invalid_records_file", err.Error())
+		} else {
+			var parsed []map[string]any
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				add("records_file", "invalid_records_file", "records_file must contain a JSON array of objects")
+			} else {
+				snap.RecordsFile = clean
+				snap.Records = parsed
+			}
+		}
+	}
+	resolvedReport := strings.TrimSpace(snap.ReportMarkdown)
+	if strings.TrimSpace(snap.ReportFile) != "" {
+		raw, clean, err := readWorkspaceResearchFile(ctx, taskID, snap.ReportFile, maxResearchReport)
+		if err != nil {
+			add("report_file", "invalid_report_file", err.Error())
+		} else {
+			snap.ReportFile = clean
+			resolvedReport = string(raw)
+		}
+	}
+	if resolvedReport == "" && strings.TrimSpace(fallbackReport) != "" {
+		resolvedReport = fallbackReport
+	}
+	return resolvedReport, issues
+}
+
+func mergeResearchDraft(prev, next *ResearchSnapshot) {
+	if strings.TrimSpace(next.Headline) == "" {
+		next.Headline = prev.Headline
+	}
+	if len(next.Highlights) == 0 {
+		next.Highlights = prev.Highlights
+	}
+	if strings.TrimSpace(next.ReportMarkdown) == "" && strings.TrimSpace(next.ReportFile) == "" {
+		next.ReportMarkdown = prev.ReportMarkdown
+		next.ReportFile = prev.ReportFile
+	}
+	if next.Records == nil && strings.TrimSpace(next.RecordsFile) == "" {
+		next.Records = prev.Records
+		next.RecordsFile = prev.RecordsFile
+	}
+	if next.Checks == nil {
+		next.Checks = prev.Checks
+	}
+	if len(next.Evidence.ReceiptIDs) == 0 {
+		next.Evidence.ReceiptIDs = prev.Evidence.ReceiptIDs
+	}
+	if len(next.Evidence.FactIDs) == 0 {
+		next.Evidence.FactIDs = prev.Evidence.FactIDs
+	}
+	if next.Evidence.ArtifactID == 0 {
+		next.Evidence.ArtifactID = prev.Evidence.ArtifactID
+	}
+	if next.Evidence.AttemptID == 0 {
+		next.Evidence.AttemptID = prev.Evidence.AttemptID
+	}
+	if strings.TrimSpace(next.NextPeriodNotes) == "" {
+		next.NextPeriodNotes = prev.NextPeriodNotes
+	}
+	if next.CollectedAt == "" {
+		next.CollectedAt = prev.CollectedAt
+	}
+}
+
+// A repair merges supplied fields onto the latest draft of the same period and revision.
+func (s *AegissStore) prepareAgentResearch(ctx context.Context, period *ResearchPeriod, exp *Exploration, snap *ResearchSnapshot, repair int64) (string, []ResearchIssue, error) {
 	var frozen FrozenResearchInput
 	if err := json.Unmarshal(period.FrozenInput, &frozen); err != nil {
-		return nil, err
+		return "", nil, err
 	}
+	var fallbackReport string
 	if repair != 0 {
 		v, err := s.LatestResearchVersion(ctx, period.ProjectID, period.ID)
 		if err != nil || v.ID != repair || v.Revision != exp.Revision || v.Status != "draft" || v.ExplorationID == nil || *v.ExplorationID != exp.ID || v.WithdrawnAt != nil {
-			return nil, ErrResearchConflict
+			return "", nil, ErrResearchConflict
 		}
 		var prev ResearchSnapshot
 		if json.Unmarshal(v.Data, &prev) != nil {
-			return nil, ErrResearch
+			return "", nil, ErrResearch
 		}
-		replaced := map[string]bool{}
-		for _, p := range snap.Products {
-			replaced[p.ID] = true
-		}
-		for _, p := range prev.Products {
-			if !replaced[p.ID] {
-				snap.Products = append(snap.Products, p)
-			}
-		}
-		if snap.Checks == nil {
-			snap.Checks = prev.Checks
-		}
-		if snap.ScopeChanges == nil {
-			snap.ScopeChanges = prev.ScopeChanges
-		}
+		mergeResearchDraft(&prev, snap)
+		fallbackReport = v.Report
 	}
-	ids := []int64{}
-	for _, p := range snap.Products {
-		for _, m := range p.Metrics {
-			ids = append(ids, m.Evidence.ReceiptIDs...)
-		}
-	}
+	resolvedReport, fileIssues := resolveResearchArtifacts(ctx, exp.ID, snap, fallbackReport)
+	ids := make([]int64, 0, len(snap.Evidence.ReceiptIDs)+len(snap.Checks))
+	ids = append(ids, snap.Evidence.ReceiptIDs...)
+	ids = append(ids, collectRecordReceiptIDs(snap.Records)...)
 	for _, c := range snap.Checks {
-		ids = append(ids, c.ReceiptID)
+		if c.ReceiptID > 0 {
+			ids = append(ids, c.ReceiptID)
+		}
 	}
 	receipts := map[int64]ResearchReceiptHint{}
 	if len(ids) > 0 {
 		hints, err := s.ResearchReceiptHints(ctx, period.ProjectID, exp.ID, frozen.Scope, ids)
 		if err != nil {
-			return nil, err
+			return resolvedReport, nil, err
 		}
 		for _, h := range hints {
 			receipts[h.ID] = h
 		}
 	}
-	var prevSnap *ResearchSnapshot
-	if len(frozen.Previous) > 0 {
-		var decoded ResearchSnapshot
-		if json.Unmarshal(frozen.Previous, &decoded) == nil {
-			prevSnap = &decoded
-		}
-	}
-	inheritBaselineCaliber(snap, prevSnap)
-	return completeResearchSnapshot(snap, frozen.Scope, receipts), nil
+	issues := append(fileIssues, completeResearchSnapshot(snap, frozen.Scope, receipts, true)...)
+	return resolvedReport, issues, nil
 }
 
-func inheritBaselineCaliber(snap *ResearchSnapshot, baseline *ResearchSnapshot) {
-	var baseMetrics map[string]map[string]ResearchMetric
-	if baseline != nil {
-		baseMetrics = make(map[string]map[string]ResearchMetric, len(baseline.Products))
-		for _, p := range baseline.Products {
-			metrics := make(map[string]ResearchMetric, len(p.Metrics))
-			for _, m := range p.Metrics {
-				metrics[m.ID] = m
-			}
-			baseMetrics[p.ID] = metrics
-		}
-	}
-	for i := range snap.Products {
-		p := &snap.Products[i]
-		for j := range p.Metrics {
-			m := &p.Metrics[j]
-			m.Unit = strings.TrimSpace(m.Unit)
-			m.Currency = strings.TrimSpace(m.Currency)
-			m.BillingPeriod = strings.TrimSpace(m.BillingPeriod)
-			m.Conditions = strings.TrimSpace(m.Conditions)
-			m.CompareBasis = strings.TrimSpace(m.CompareBasis)
-			if baseMetrics == nil {
-				continue
-			}
-			if m.Status != "" && m.Status != "verified" && m.Status != "zero" {
-				continue
-			}
-			bm, ok := baseMetrics[p.ID][m.ID]
-			if !ok {
-				continue
-			}
-			if m.Unit == "" && bm.Unit != "" {
-				m.Unit = strings.TrimSpace(bm.Unit)
-			}
-			if m.Currency == "" && bm.Currency != "" {
-				m.Currency = strings.TrimSpace(bm.Currency)
-			}
-			if m.BillingPeriod == "" && bm.BillingPeriod != "" {
-				m.BillingPeriod = strings.TrimSpace(bm.BillingPeriod)
-			}
-			if m.Conditions == "" && bm.Conditions != "" {
-				m.Conditions = strings.TrimSpace(bm.Conditions)
-			}
-			if m.CompareBasis == "" && bm.CompareBasis != "" {
-				m.CompareBasis = strings.TrimSpace(bm.CompareBasis)
-			}
-		}
-	}
-}
-
-func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, receipts map[int64]ResearchReceiptHint) []ResearchIssue {
+func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, receipts map[int64]ResearchReceiptHint, requireEvidence bool) []ResearchIssue {
 	var issues []ResearchIssue
 	add := func(path, code, msg string) {
 		issues = append(issues, ResearchIssue{Path: path, Code: code, Message: msg})
@@ -168,160 +249,78 @@ func completeResearchSnapshot(snap *ResearchSnapshot, scope ResearchScope, recei
 		snap.SchemaVersion = ResearchSchemaVersion
 	}
 	if snap.Template == "" {
-		snap.Template = ResearchTemplateV1
+		snap.Template = ResearchTemplateGeneral
 	}
-	products, metrics := map[string]string{}, map[string]string{}
-	sources, byURL := map[string]ResearchSourceRef{}, map[string]string{}
-	for _, p := range scope.Products {
-		products[p.ID] = p.Name
-	}
-	for _, m := range scope.Metrics {
-		metrics[m.ID] = m.Name
-	}
+	sources := map[string]ResearchSourceRef{}
 	for _, src := range scope.Sources {
 		sources[src.ID] = src
-		if src.URL != "" {
-			byURL[src.URL] = src.ID
-		}
 	}
 	checked := map[string]bool{}
+	var latest time.Time
 	for i, c := range snap.Checks {
 		if c.Status != "ok" && c.ReceiptID == 0 {
 			continue
 		}
 		h, ok := receipts[c.ReceiptID]
-		if !ok || sources[c.SourceID].URL != "" && (h.Tool != "WebFetch" || !researchReceiptMatchesURL(sources[c.SourceID].URL, h.target, h.request)) {
+		src, hasSrc := sources[c.SourceID]
+		mismatch := false
+		if ok && hasSrc {
+			if src.NeedsCheck() {
+				mismatch = !researchReceiptMatchesSource(src, h.Tool, h.target, h.request, h.httpStatus)
+			} else if src.URL != "" && h.Tool == "WebFetch" {
+				mismatch = !researchReceiptMatchesURL(src.URL, h.target, h.request)
+			}
+		}
+		if !ok || mismatch {
 			add(fmt.Sprintf("checks[%d].receipt_id", i), "invalid_receipt", "Use a successful current receipt matching this source")
-		} else if c.Status == "ok" {
+			continue
+		}
+		if h.At.After(latest) {
+			latest = h.At
+		}
+		if c.Status == "ok" {
 			checked[c.SourceID] = true
 		}
 	}
-	var latest time.Time
-	seen := map[string]bool{}
-	for i := range snap.Products {
-		p := &snap.Products[i]
-		pp := fmt.Sprintf("products[%d]", i)
-		seen[p.ID] = true
-		if name, ok := products[p.ID]; !ok {
-			add(pp+".id", "unknown_product", "Use a product ID from frozen_input.scope")
-		} else if p.Name == "" {
-			p.Name = name
-		} else if p.Name != name {
-			add(pp+".name", "name_mismatch", "Omit name to inherit the frozen product name")
+	validEvidenceCount := 0
+	for _, id := range snap.Evidence.ReceiptIDs {
+		h, ok := receipts[id]
+		if !ok || (snap.Evidence.AttemptID != 0 && snap.Evidence.AttemptID != h.Attempt) {
+			add("evidence.receipt_ids", "invalid_receipt", "Choose receipt IDs from completed workers in this revision")
+			continue
 		}
-		have := map[string]bool{}
-		for j := range p.Metrics {
-			m := &p.Metrics[j]
-			mp := fmt.Sprintf("%s.metrics[%d]", pp, j)
-			have[m.ID] = true
-			if name, ok := metrics[m.ID]; !ok {
-				add(mp+".id", "unknown_metric", "Use a metric ID from frozen_input.scope")
-			} else if m.Name == "" {
-				m.Name = name
-			} else if m.Name != name {
-				add(mp+".name", "name_mismatch", "Omit name to inherit the frozen metric name")
-			}
-			src := &m.Source
-			if src.ID == "" {
-				src.ID = byURL[src.URL]
-				if src.ID == "" {
-					for _, ref := range scope.Sources {
-						if researchURLsEquivalent(src.URL, ref.URL) {
-							src.ID = ref.ID
-							break
-						}
-					}
-				}
-			}
-			if len(m.Evidence.ReceiptIDs) > 32 {
-				add(mp+".evidence.receipt_ids", "invalid_count", "Cite at most 32 receipts per metric")
-			}
-			if needsCurrentEvidence(*m) {
-				// An optional metric cannot claim verification without evidence either.
-				if len(m.Evidence.ReceiptIDs) == 0 && !m.Required {
-					add(mp+".evidence.receipt_ids", "missing_receipt", "Cite successful current receipt IDs or report an unverified observation with a reason")
-				}
-				for _, id := range m.Evidence.ReceiptIDs {
-					h, ok := receipts[id]
-					if !ok || m.Evidence.AttemptID != 0 && m.Evidence.AttemptID != h.Attempt {
-						add(mp+".evidence.receipt_ids", "invalid_receipt", "Choose receipt IDs from completed workers in this revision")
-						continue
-					}
-					if src.ID == "" && src.URL == "" {
-						src.ID = h.Source
-					}
-					if src.URL == "" {
-						src.URL = sources[src.ID].URL
-					}
-					if src.URL != "" && h.Tool == "WebFetch" && !researchReceiptMatchesURL(src.URL, h.target, h.request) {
-						add(mp+".source.url", "invalid_receipt", "Cite a successful WebFetch receipt for the declared URL")
-						continue
-					}
-					if src.CollectedAt == "" {
-						src.CollectedAt = h.At.UTC().Format(time.RFC3339Nano)
-					}
-					if src.ID == "" && src.URL != "" {
-						src.ID = "url-" + researchDigest([]byte(src.URL))[:16]
-					}
-					if h.Tool == "WebFetch" && h.Source != "" && !checked[h.Source] {
-						snap.Checks = append(snap.Checks, ResearchCheck{SourceID: h.Source, Status: "ok", CheckedAt: h.At.UTC().Format(time.RFC3339Nano), ReceiptID: id})
-						checked[h.Source] = true
-					}
-				}
-			}
-			if src.ID == "" && src.URL != "" {
-				src.ID = "url-" + researchDigest([]byte(src.URL))[:16]
-			}
-			if known := sources[src.ID]; known.URL != "" {
-				if src.URL == "" {
-					src.URL = known.URL
-				} else if !researchURLsEquivalent(src.URL, known.URL) {
-					add(mp+".source.url", "source_conflict", "This source ID has a different frozen URL")
-				} else {
-					src.URL = known.URL
-				}
-			}
-			if at, err := parseResearchTime(src.CollectedAt); err == nil && at.After(latest) {
-				latest = at
-			}
-			if m.ValueType == "" && len(m.Value) > 0 {
-				switch m.Value[0] {
-				case 't', 'f':
-					m.ValueType = "boolean"
-				case '"':
-					if m.Currency == "" && m.Unit == "" {
-						m.ValueType = "text"
-					}
-				case 'n':
-				default:
-					m.ValueType = "number"
-				}
-			}
+		validEvidenceCount++
+		if h.At.After(latest) {
+			latest = h.At
 		}
-		var missing []string
-		for _, ref := range scope.Metrics {
-			if !have[ref.ID] {
-				missing = append(missing, ref.ID)
-			}
+		if h.Source != "" && !checked[h.Source] {
+			snap.Checks = append(snap.Checks, ResearchCheck{SourceID: h.Source, Status: "ok", CheckedAt: h.At.UTC().Format(time.RFC3339Nano), ReceiptID: id})
+			checked[h.Source] = true
 		}
-		if len(missing) > 0 {
-			add(pp+".metrics", "incomplete_metrics", "Include missing metric IDs for "+p.ID+": "+strings.Join(missing, ", "))
+	}
+	for _, id := range collectRecordReceiptIDs(snap.Records) {
+		h, ok := receipts[id]
+		if !ok {
+			add("records.evidence.receipt_ids", "invalid_receipt", "Record receipt IDs must come from completed workers in this revision")
+			continue
+		}
+		validEvidenceCount++
+		if h.At.After(latest) {
+			latest = h.At
+		}
+		if h.Source != "" && !checked[h.Source] {
+			snap.Checks = append(snap.Checks, ResearchCheck{SourceID: h.Source, Status: "ok", CheckedAt: h.At.UTC().Format(time.RFC3339Nano), ReceiptID: id})
+			checked[h.Source] = true
 		}
 	}
 	if snap.CollectedAt == "" && !latest.IsZero() {
 		snap.CollectedAt = latest.UTC().Format(time.RFC3339Nano)
 	}
-	var missing []string
-	for _, ref := range scope.Products {
-		if !seen[ref.ID] {
-			missing = append(missing, ref.ID)
-		}
-	}
-	if len(missing) > 0 {
-		add("products", "incomplete_products", "Include missing product IDs: "+strings.Join(missing, ", "))
+	if requireEvidence && validEvidenceCount == 0 && len(checked) == 0 {
+		add("evidence.receipt_ids", "missing_receipt", "Cite at least one successful current-revision worker receipt in evidence.receipt_ids or checks")
 	}
 	for _, src := range scope.Sources {
-		if src.Required && !checked[src.ID] {
+		if src.NeedsCheck() && !checked[src.ID] {
 			add("checks", "required_source", "Provide a successful check and matching receipt for "+src.ID)
 		}
 	}

@@ -139,8 +139,7 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	// create_research_series must refuse without explicit confirmation.
 	if _, err := api.runResearchPlannerTool(ctx, p.Project, conv.ID, "create_research_series", researchPlannerArgs{
 		Title:         "Unconfirmed",
-		Subjects:      []string{"Tool A"},
-		Metrics:       []string{"Monthly price"},
+		Objective:     "Scan markets",
 		UserConfirmed: false,
 	}); err == nil {
 		t.Fatal("expected confirmation guard")
@@ -150,10 +149,11 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	paused := false
 	created, err := api.runResearchPlannerTool(ctx, p.Project, conv.ID, "create_research_series", researchPlannerArgs{
 		Title:           "Confirmed Series",
-		Subjects:        []string{"Tool A", "Tool B"},
-		Metrics:         []string{"Monthly price (USD)"},
+		Objective:       "Find arbitrage opportunities",
+		DeliverableSpec: "Include YES/NO descriptions, both platform URLs, prices and net profit",
+		Methodology:     "Read-only market tools only",
+		RecordKey:       "pair_key",
 		Sources:         []string{"https://example.org/pricing"},
-		Instructions:    "Check official pages",
 		Weekly:          &db.ResearchWeek{Weekday: 1, At: "09:00"},
 		DraftTimezone:   "Asia/Shanghai",
 		EnableWhenReady: true,
@@ -169,7 +169,7 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	if err != nil || exp == nil || exp.Status != "paused" {
 		t.Fatalf("expected paused task, got %#v err=%v", exp, err)
 	}
-	if cm["enable_when_ready"] != true || cm["schedule_configured"] != true {
+	if cm["enable_when_ready"] != true || cm["schedule_configured"] != true || cm["advancement_mode"] != db.ResearchAdvanceAuto {
 		t.Fatalf("unexpected create result: %#v", cm)
 	}
 
@@ -179,12 +179,12 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	invalidCheck, err := api.runResearchPlannerTool(ctx, p.Project, conv.ID, "validate_research_series", researchPlannerArgs{
-		Title:        "Bad Spec",
-		Subjects:     []string{"Tool A"},
-		Metrics:      []string{strings.Repeat("指", db.MaxResearchItemName+1)},
-		Instructions: strings.Repeat("长", db.MaxResearchInstructions+1),
-		Weekly:       &db.ResearchWeek{Weekday: 1, At: "09:00"},
-		Interval:     &db.ResearchInterval{Unit: "days", Every: 1, At: "09:00"},
+		Title:       "Bad Spec",
+		Objective:   strings.Repeat("目", db.MaxResearchObjective+1),
+		Methodology: strings.Repeat("长", db.MaxResearchInstructions+1),
+		RecordKey:   "9bad",
+		Weekly:      &db.ResearchWeek{Weekday: 1, At: "09:00"},
+		Interval:    &db.ResearchInterval{Unit: "days", Every: 1, At: "09:00"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +194,7 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 		t.Fatalf("expected invalid result, got %#v", ivMap)
 	}
 	issueRaw, _ := json.Marshal(ivMap["issues"])
-	for _, want := range []string{"metrics[0]", "instructions", "schedule"} {
+	for _, want := range []string{"objective", "methodology", "record_key", "schedule"} {
 		if !strings.Contains(string(issueRaw), want) {
 			t.Fatalf("expected issue for %q in %s", want, string(issueRaw))
 		}
@@ -208,11 +208,11 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	}
 
 	validCheck, err := api.runResearchPlannerTool(ctx, p.Project, conv.ID, "validate_research_series", researchPlannerArgs{
-		Title:        "Good Spec",
-		Subjects:     []string{strings.Repeat("对", db.MaxResearchItemName)},
-		Metrics:      []string{strings.Repeat("指", db.MaxResearchItemName)},
-		Instructions: strings.Repeat("说", db.MaxResearchInstructions),
-		Weekly:       &db.ResearchWeek{Weekday: 1, At: "09:00"},
+		Title:           "Good Spec",
+		Objective:       strings.Repeat("目", db.MaxResearchObjective),
+		DeliverableSpec: strings.Repeat("交", db.MaxResearchDeliverable),
+		Methodology:     strings.Repeat("说", db.MaxResearchInstructions),
+		Weekly:          &db.ResearchWeek{Weekday: 1, At: "09:00"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -292,5 +292,44 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	binChunk, err := api.readTaskWorkspaceFile(ctx, p.Project, taskID, "blob.bin", 0, 16)
 	if err != nil || binChunk["encoding"] != "binary" {
 		t.Fatalf("expected binary encoding for NUL file, got %#v err=%v", binChunk, err)
+	}
+}
+
+func TestResearchSummaryPromptGuidance(t *testing.T) {
+	for _, want := range []string{
+		"omit all process/intermediate data",
+		"final decision-useful data",
+		"plain, human-friendly language",
+		"separate companion report or next_period_notes",
+	} {
+		if !strings.Contains(researchPlannerPrompt, want) {
+			t.Fatalf("researchPlannerPrompt missing %q", want)
+		}
+	}
+
+	zh := composeResearchDescription(&db.ResearchBrief{}, "zh")
+	for _, want := range []string{
+		"省略所有过程数据",
+		"独立附件报告",
+		"next_period_notes",
+		"最终判定有用的数据与结论",
+		"通俗易懂的自然语言",
+	} {
+		if !strings.Contains(zh, want) {
+			t.Fatalf("zh description missing %q: %s", want, zh)
+		}
+	}
+
+	en := composeResearchDescription(&db.ResearchBrief{}, "en")
+	for _, want := range []string{
+		"omit all process/intermediate data",
+		"separate workspace file",
+		"next_period_notes",
+		"final decision-useful data",
+		"plain, human-friendly language",
+	} {
+		if !strings.Contains(en, want) {
+			t.Fatalf("en description missing %q: %s", want, en)
+		}
 	}
 }

@@ -61,8 +61,12 @@ type ToolSet struct {
 
 	killWork    func(intentID int64) error
 	steerWork   func(intentID int64, msg string) error
+	pauseTask   func(reason string) error
 	notifyWake  func()
 	requireOpen func(context.Context) error
+
+	PausedForOperator bool
+	PauseReason       string
 }
 
 func NewToolSet(ts graphStore, worker string) *ToolSet {
@@ -72,6 +76,7 @@ func NewToolSet(ts graphStore, worker string) *ToolSet {
 func (t *ToolSet) SetOwnerNode(id int64)                     { t.ownerNode = id }
 func (t *ToolSet) SetKillWork(fn func(int64) error)          { t.killWork = fn }
 func (t *ToolSet) SetSteerWork(fn func(int64, string) error) { t.steerWork = fn }
+func (t *ToolSet) SetPauseTask(fn func(string) error)        { t.pauseTask = fn }
 func (t *ToolSet) SetNotify(fn func())                       { t.notifyWake = fn }
 func (t *ToolSet) SetRequireOpen(fn func(context.Context) error) {
 	t.requireOpen = fn
@@ -110,6 +115,9 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	}
 	if t.steerWork != nil {
 		tools = append(tools, t.steerWorkerTool())
+	}
+	if t.pauseTask != nil {
+		tools = append(tools, t.pauseForOperatorTool())
 	}
 	return tools
 }
@@ -518,7 +526,7 @@ func (t *ToolSet) proveGoalTool() actool.CoreTool {
 		Schema: objSchema(map[string]any{
 			"goal_id":  map[string]any{"type": "integer"},
 			"fact_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
-			"summary":  map[string]any{"type": "string"},
+			"summary":  map[string]any{"type": "string", "description": "Concise, plain-language summary of the final verified outcome and decision-useful data (omit process logs, raw technical jargon, and internal IDs)"},
 		}, "goal_id", "fact_ids", "summary"),
 		Permissions: allowAll,
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -1019,6 +1027,32 @@ func (t *ToolSet) steerWorkerTool() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			return jsonText(map[string]any{"steered": args.IntentID})
+		},
+	})
+}
+
+func (t *ToolSet) pauseForOperatorTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "pause_for_operator",
+		Description: "Pause the task and hand control to the operator when external blockers prevent further progress (e.g. repeated HTTP 403/429 WAF checkpoints, missing credentials, or required source adjustments). Stops idle heartbeat retries.",
+		Schema: objSchema(map[string]any{
+			"reason": map[string]any{"type": "string", "description": "Clear summary of the blocker and recommended operator action."},
+		}, "reason"),
+		Permissions: allowAll,
+		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var args struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(in, &args); err != nil || strings.TrimSpace(args.Reason) == "" {
+				return actool.Errorf("non-empty reason is required"), nil
+			}
+			reason := strings.TrimSpace(args.Reason)
+			if err := t.pauseTask(reason); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			t.PausedForOperator = true
+			t.PauseReason = reason
+			return jsonText(map[string]any{"paused": true, "reason": reason})
 		},
 	})
 }

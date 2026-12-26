@@ -11,7 +11,15 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
+
+func okReceiptResult(body string) toolreceipt.Result {
+	status := 200
+	r := toolreceipt.Result{HTTPStatus: &status}
+	r.Data([]byte(body))
+	return r
+}
 
 func TestResearchAgentToolRepair(t *testing.T) {
 	ctx, s := openStage1TestStore(t)
@@ -22,17 +30,35 @@ func TestResearchAgentToolRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := db.ResearchScope{}
-	for i := 1; i <= 7; i++ {
-		scope.Products = append(scope.Products, db.ResearchProductRef{ID: fmt.Sprintf("p%d", i), Name: fmt.Sprintf("Item %d", i)})
-	}
-	for i := 1; i <= 10; i++ {
-		scope.Metrics = append(scope.Metrics, db.ResearchMetricRef{ID: fmt.Sprintf("m%d", i), Name: fmt.Sprintf("Measure %d", i)})
+	scope := db.ResearchScope{
+		Objective:       "Scan arbitrage pairs",
+		DeliverableSpec: "Include URLs, YES/NO descriptions, prices and profits",
+		RecordKey:       "pair_key",
 	}
 	series, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.ID, Title: "study", Scope: scope})
 	if err != nil {
 		t.Fatal(err)
 	}
+	g := s.ExplorationGraph(exp.ID)
+	if _, err = g.AddNode(ctx, "intent", map[string]any{"summary": "collect"}, 0, "open", "planner"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := g.ClaimNextIntent(ctx, "work#1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := db.WithExecution(ctx, n.Revision, n.AttemptID)
+	rid, err := g.BeginReceipt(attempt, n.ID, "polymarket_market")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = g.FinishReceipt(attempt, rid, "ok", okReceiptResult("ok")); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.SetIntentState(attempt, n.ID, []string{"running"}, "done", "ok"); err != nil {
+		t.Fatal(err)
+	}
+
 	root := t.TempDir()
 	cfg := AssemblyConfig{Store: s, TaskID: exp.ID, ProjectID: p.ID, AgentRole: "planner", WorkDir: root}
 	set, err := AssembleSessionTools(ctx, cfg)
@@ -40,58 +66,53 @@ func TestResearchAgentToolRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer set.Cleanup()
+
 	schema, _ := json.Marshal(cfg.researchSubmitTool().InputSchema())
-	if !strings.Contains(string(schema), "receipt_ids") || !strings.Contains(string(schema), "not_applicable") {
+	if !strings.Contains(string(schema), "headline") || !strings.Contains(string(schema), "report_file") || !strings.Contains(string(schema), "records") {
 		t.Fatal(string(schema))
 	}
-	context := callSession(t, ctx, set, root, "research_context", map[string]any{})
-	if context.IsError || !strings.Contains(context.Flatten(), "current_receipts") || !strings.Contains(context.Flatten(), "m10") {
-		t.Fatal(context.Flatten())
+	rc := callSession(t, ctx, set, root, "research_context", map[string]any{})
+	if rc.IsError || !strings.Contains(rc.Flatten(), "current_receipts") || !strings.Contains(rc.Flatten(), "pair_key") {
+		t.Fatal(rc.Flatten())
 	}
 	bad := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"bogus":"x"}}`))
-	if !bad.IsError || !strings.Contains(bad.Flatten(), "bogus") || strings.Contains(bad.Flatten(), "Submit failed") {
+	if !bad.IsError || !strings.Contains(bad.Flatten(), "bogus") {
 		t.Fatal(bad)
 	}
-	unknown := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1","status":"verified","evidence":{"gaps":["x"],"receipt_ids":[1]}}]}]}}`))
-	if !unknown.IsError || !strings.Contains(unknown.Flatten(), "gaps") || !strings.Contains(unknown.Flatten(), "receipt_ids") {
-		t.Fatal(unknown)
-	}
-	typed := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1","status":"verified","evidence":{"receipt_ids":["1996"]}}]}]}}`))
-	if !typed.IsError || !strings.Contains(typed.Flatten(), "receipt_ids") {
-		t.Fatal(typed)
-	}
-	invalid := callSession(t, ctx, set, root, "research_submit", json.RawMessage(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1"}]}]}}`))
+
+	// Missing report and receipts -> draft
+	first := callSession(t, ctx, set, root, "research_submit", map[string]any{
+		"data": map[string]any{"headline": "Initial finding"},
+	})
 	var feedback struct {
 		Repair int64 `json:"repair_version_id"`
 	}
-	if !invalid.IsError || json.Unmarshal([]byte(invalid.Flatten()), &feedback) != nil || feedback.Repair == 0 || !strings.Contains(invalid.Flatten(), "invalid_status") || !strings.Contains(invalid.Flatten(), "incomplete_metrics") || !strings.Contains(invalid.Flatten(), "incomplete_products") {
-		t.Fatal(invalid)
+	if !first.IsError || json.Unmarshal([]byte(first.Flatten()), &feedback) != nil || feedback.Repair == 0 {
+		t.Fatal(first.Flatten())
 	}
-	for i, row := range scope.Products {
-		metrics := []map[string]any{}
-		for _, metric := range scope.Metrics {
-			metrics = append(metrics, map[string]any{"id": metric.ID, "status": "not_applicable", "reason": "not offered", "source": map[string]string{"id": "test", "collected_at": "2026-03-01T00:00:00Z"}})
-		}
-		result := callSession(t, ctx, set, root, "research_submit", map[string]any{"repair_version_id": feedback.Repair, "data": map[string]any{"products": []any{map[string]any{"id": row.ID, "metrics": metrics}}}})
-		if i < 6 {
-			if !result.IsError || json.Unmarshal([]byte(result.Flatten()), &feedback) != nil || feedback.Repair == 0 {
-				t.Fatal(result)
-			}
-		} else if result.IsError || !strings.Contains(result.Flatten(), "validated") {
-			t.Fatal(result)
-		}
+
+	// Repair merges headline and validates with report + receipt
+	second := callSession(t, ctx, set, root, "research_submit", map[string]any{
+		"repair_version_id": feedback.Repair,
+		"data": map[string]any{
+			"report_markdown": "# Arbitrage Report\n\nFound 1 pair.",
+			"records":         []map[string]any{{"pair_key": "BTC|48000", "net_profit": 0.02}},
+			"evidence":        map[string]any{"receipt_ids": []int64{rid}},
+		},
+	})
+	if second.IsError || !strings.Contains(second.Flatten(), "validated") {
+		t.Fatal(second.Flatten())
 	}
 	all, err := s.ResearchVersions(ctx, p.ID, series.ID)
-	if err != nil || len(all) != 8 || all[0].Status != "draft" || all[7].Status != "validated" {
+	if err != nil || len(all) != 2 || all[0].Status != "draft" || all[1].Status != "validated" {
 		t.Fatal(err, len(all))
 	}
 }
 
-// An actual planner tool loop with scripted model decisions. The second
-// submission depends on the error block and version ID from the first.
 type correctionModel struct {
 	planningProvider
 	step int
+	rid  int64
 }
 
 func (m *correctionModel) Complete(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -103,7 +124,7 @@ func (m *correctionModel) Complete(_ context.Context, r llm.CompletionRequest) (
 		return reply(llm.ContentBlock{Type: llm.BlockToolUse, ID: fmt.Sprintf("submit%d", m.step), Name: "research_submit", Input: json.RawMessage(input)}, "tool_use")
 	}
 	if m.step == 1 {
-		return call(`{"data":{"products":[{"id":"p1","metrics":[{"id":"m1"}]}]}}`)
+		return call(`{"data":{"headline":"Draft"}}`)
 	}
 	for _, block := range r.Messages[len(r.Messages)-1].Content {
 		if block.Type != llm.BlockToolResult || len(block.Content) == 0 {
@@ -117,8 +138,8 @@ func (m *correctionModel) Complete(_ context.Context, r llm.CompletionRequest) (
 		if json.Unmarshal([]byte(raw), &feedback) != nil {
 			continue
 		}
-		if m.step == 2 && block.IsError && feedback.Repair > 0 && strings.Contains(raw, "invalid_status") {
-			return call(fmt.Sprintf(`{"repair_version_id":%d,"data":{"products":[{"id":"p1","metrics":[{"id":"m1","status":"not_applicable","reason":"no listing","source":{"id":"catalog","collected_at":"2026-01-01T00:00:00Z"}}]}]}}`, feedback.Repair))
+		if m.step == 2 && block.IsError && feedback.Repair > 0 && strings.Contains(raw, "missing_report") {
+			return call(fmt.Sprintf(`{"repair_version_id":%d,"data":{"report_markdown":"# Report","evidence":{"receipt_ids":[%d]}}}`, feedback.Repair, m.rid))
 		}
 		if m.step == 3 && !block.IsError && feedback.OK {
 			return reply(llm.TextBlock("validated"), "end_turn")
@@ -136,13 +157,45 @@ func TestResearchCorrectionSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	series, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{ProjectID: p.ID, Title: "session", Scope: db.ResearchScope{Products: []db.ResearchProductRef{{ID: "p1", Name: "one"}}, Metrics: []db.ResearchMetricRef{{ID: "m1", Name: "measure"}}}})
+	series, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{
+		ProjectID: p.ID,
+		Title:     "session",
+		Scope:     db.ResearchScope{Objective: "Loop objective"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	g := s.ExplorationGraph(exp.ID)
+	if _, err = g.AddNode(ctx, "intent", map[string]any{"summary": "collect"}, 0, "open", "planner"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := g.ClaimNextIntent(ctx, "work#1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := db.WithExecution(ctx, n.Revision, n.AttemptID)
+	rid, err := g.BeginReceipt(attempt, n.ID, "kalshi_market")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = g.FinishReceipt(attempt, rid, "ok", okReceiptResult("ok")); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.SetIntentState(attempt, n.ID, []string{"running"}, "done", "ok"); err != nil {
+		t.Fatal(err)
+	}
+
 	cfg := AssemblyConfig{Store: s, TaskID: exp.ID, ProjectID: p.ID, AgentRole: "planner", WorkDir: t.TempDir()}
-	model := &correctionModel{}
-	session := agentcore.NewSession(agentcore.Options{Provider: model, WorkingDir: cfg.WorkDir, Tools: cfg.researchTools(), NonStreaming: true, PermissionMode: permission.ModeBypass, DisableBackgroundTasks: true, MaxTurns: 4})
+	model := &correctionModel{rid: rid}
+	session := agentcore.NewSession(agentcore.Options{
+		Provider:               model,
+		WorkingDir:             cfg.WorkDir,
+		Tools:                  cfg.researchTools(),
+		NonStreaming:           true,
+		PermissionMode:         permission.ModeBypass,
+		DisableBackgroundTasks: true,
+		MaxTurns:               4,
+	})
 	defer session.Close()
 	for _, err := range session.Prompt(ctx, "Submit and correct this period.") {
 		if err != nil {

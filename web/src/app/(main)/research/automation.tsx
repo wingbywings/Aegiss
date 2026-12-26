@@ -6,7 +6,8 @@ import Link from "next/link";
 
 import { Bell, CalendarClock, History } from "lucide-react";
 
-import { ListPager, usePagedItems } from "@/components/console/detail-layout";
+import { ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
@@ -106,18 +107,274 @@ const terms: Record<string, [string, string]> = {
   failed: ["失败", "Failed"],
 };
 
+function formatPlanSlot(slot: string, timezone: string, isHours: boolean, zh: boolean) {
+  return new Date(slot).toLocaleString(zh ? "zh-CN" : "en-GB", {
+    timeZone: timezone,
+    year: "numeric",
+    timeZoneName: isHours ? "shortOffset" : undefined,
+    month: "short",
+    day: "numeric",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const FIRE_STATE_BADGE: Record<string, string> = {
+  started:
+    "border-emerald-300/80 bg-emerald-100/80 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200",
+  waiting:
+    "border-amber-300/80 bg-amber-100/80 text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200",
+  skipped: "border-border/70 bg-muted/60 text-muted-foreground dark:bg-muted/30",
+  merged: "border-sky-300/80 bg-sky-100/80 text-sky-800 dark:border-sky-400/35 dark:bg-sky-500/20 dark:text-sky-200",
+};
+
+export function ResearchScheduleStatus({
+  project,
+  series,
+  baseline,
+  suggested,
+  scheduleHref,
+}: {
+  project: string;
+  series: number;
+  baseline?: number;
+  suggested?: Cadence;
+  scheduleHref: string;
+}) {
+  const zh = useLocale().locale === "zh";
+  const t = (a: string, b: string) => (zh ? a : b);
+  const label = (v: string) => terms[v]?.[zh ? 0 : 1] ?? v;
+  const path = `/api/v1/projects/${project}/research-plans?before=0`;
+  const [data, setData] = useState<Dashboard>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      void runtimeFetch<Dashboard>(path)
+        .then((d) => {
+          if (active) {
+            setData(d);
+            setError("");
+          }
+        })
+        .catch(() => {
+          if (active) setError(zh ? "读取周期执行情况失败" : "Could not load schedule status");
+        });
+    };
+    load();
+    const timer = setInterval(() => {
+      if (!document.hidden) load();
+    }, 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [path, zh]);
+
+  const action = (
+    <Button asChild size="sm" variant="outline">
+      <Link href={scheduleHref}>{t("管理周期研究计划", "Manage schedule")}</Link>
+    </Button>
+  );
+
+  if (!data) {
+    return (
+      <ModuleCard tone="teal" title={t("周期执行情况", "Recurring execution status")} actions={action}>
+        {error ? (
+          <p role="alert" className="text-destructive text-xs">
+            {error}
+          </p>
+        ) : (
+          <p role="status" className="text-muted-foreground text-xs">
+            {t("正在读取周期执行情况…", "Loading schedule status…")}
+          </p>
+        )}
+      </ModuleCard>
+    );
+  }
+
+  const seriesPlans = (data.plans ?? []).filter((p) => p.series_id === series);
+  const planIds = new Set(seriesPlans.map((p) => p.id));
+  const seriesFires = (data.fires ?? []).filter((f) => planIds.has(f.plan_id));
+  const seriesUnread = (data.inbox ?? []).filter((n) => n.series_id === series && !n.read_at);
+
+  const waitingPlans = seriesPlans.filter((p) => p.waiting_for_baseline);
+  const enabledPlans = seriesPlans.filter((p) => p.enabled && !p.waiting_for_baseline);
+  const disabledPlans = seriesPlans.filter((p) => !p.enabled && !p.waiting_for_baseline);
+
+  const nextCandidate = enabledPlans
+    .map((p) => (p.preview[0] ? { plan: p, slot: p.preview[0], ms: new Date(p.preview[0]).getTime() } : null))
+    .filter((item): item is { plan: Plan; slot: string; ms: number } => item !== null && !Number.isNaN(item.ms))
+    .sort((a, b) => a.ms - b.ms)[0];
+
+  const planSummaryParts: string[] = [];
+  if (enabledPlans.length > 0)
+    planSummaryParts.push(t(`已启用 ${enabledPlans.length}`, `${enabledPlans.length} enabled`));
+  if (waitingPlans.length > 0)
+    planSummaryParts.push(t(`等待基准 ${waitingPlans.length}`, `${waitingPlans.length} waiting baseline`));
+  if (disabledPlans.length > 0)
+    planSummaryParts.push(t(`未启用 ${disabledPlans.length}`, `${disabledPlans.length} disabled`));
+
+  return (
+    <ModuleCard tone="teal" title={t("周期执行情况", "Recurring execution status")} actions={action}>
+      {error && (
+        <p role="alert" className="text-destructive text-xs">
+          {error}
+        </p>
+      )}
+      <div className="grid gap-3 text-sm sm:grid-cols-3">
+        <ModuleBlock title={t("计划状态", "Plan status")}>
+          {seriesPlans.length === 0 ? (
+            <div className="space-y-1">
+              <p className="font-medium">{t("未配置", "Not configured")}</p>
+              {suggested && (
+                <p className="text-muted-foreground text-xs">
+                  {t("建议", "Suggested")}：{cadenceLabel(suggested, zh)}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="font-medium">{planSummaryParts.join(" · ")}</p>
+          )}
+        </ModuleBlock>
+        <ModuleBlock title={t("下次计划执行", "Next scheduled run")}>
+          {nextCandidate ? (
+            <p className="font-medium">
+              {formatPlanSlot(
+                nextCandidate.slot,
+                nextCandidate.plan.config.schedule.timezone,
+                nextCandidate.plan.config.interval?.unit === "hours",
+                zh,
+              )}
+            </p>
+          ) : waitingPlans.length > 0 ? (
+            <p className="font-medium text-amber-700 dark:text-amber-300">
+              {t("等待确认对比基准", "Waiting for baseline confirmation")}
+            </p>
+          ) : seriesPlans.length > 0 ? (
+            <p className="text-muted-foreground">{t("未启用定时触发", "No active schedule")}</p>
+          ) : (
+            <p className="text-muted-foreground">—</p>
+          )}
+        </ModuleBlock>
+        <ModuleBlock title={t("触发与提醒", "Runs & alerts")}>
+          <p className="font-medium">
+            {t(`共 ${seriesFires.length} 次触发`, `${seriesFires.length} runs`)} ·{" "}
+            {seriesUnread.length > 0
+              ? t(`${seriesUnread.length} 条未读提醒`, `${seriesUnread.length} unread`)
+              : t("无未读提醒", "No unread alerts")}
+          </p>
+        </ModuleBlock>
+      </div>
+      {seriesPlans.length > 0 && (
+        <ul className="space-y-2 text-xs">
+          {seriesPlans.map((p) => (
+            <li
+              key={p.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="font-medium">
+                  #{p.id} · R{p.revision}
+                </span>
+                <Badge
+                  variant="outline"
+                  className={
+                    p.waiting_for_baseline
+                      ? "border-amber-300/80 bg-amber-100/80 text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200"
+                      : p.enabled
+                        ? "border-emerald-300/80 bg-emerald-100/80 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200"
+                        : "border-border/70 bg-muted/60 text-muted-foreground dark:bg-muted/30"
+                  }
+                >
+                  {p.waiting_for_baseline
+                    ? t("等待对比基准", "Waiting for baseline")
+                    : p.enabled
+                      ? t("已启用", "Enabled")
+                      : t("未启用", "Disabled")}
+                </Badge>
+                <span className="text-muted-foreground">
+                  {cadenceLabel(frequency(p), zh)} · {p.config.schedule.timezone} ·{" "}
+                  {p.config.version ? `V${p.config.version}` : t("最新确认版", "Latest confirmed")}
+                </span>
+              </div>
+              <span className="text-muted-foreground">
+                {p.waiting_for_baseline
+                  ? t("确认基准后自动开始调度", "Starts automatically after baseline")
+                  : p.enabled && p.preview[0]
+                    ? `${t("下次", "Next")}: ${formatPlanSlot(
+                        p.preview[0],
+                        p.config.schedule.timezone,
+                        p.config.interval?.unit === "hours",
+                        zh,
+                      )}`
+                    : !baseline
+                      ? t("尚未确认对比基准", "No baseline yet")
+                      : t("已暂停定时触发", "Paused")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ModuleBlock title={t("近期周期触发", "Recent scheduled runs")}>
+        {seriesFires.length === 0 ? (
+          <p className="text-muted-foreground text-xs">{t("尚无周期触发记录", "No scheduled runs yet")}</p>
+        ) : (
+          <ul className="space-y-2 text-xs">
+            {seriesFires.slice(0, 5).map((f) => (
+              <li
+                key={f.id}
+                className="flex flex-wrap items-center justify-between gap-2 border-border/60 border-b pb-2 last:border-b-0 last:pb-0"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="text-muted-foreground tabular-nums">
+                    {new Date(f.slot ?? f.created_at).toLocaleString(zh ? "zh-CN" : "en-GB")}
+                  </span>
+                  <span className="font-mono text-muted-foreground">#{f.plan_id}</span>
+                  <Badge variant="outline" className={FIRE_STATE_BADGE[f.state] ?? FIRE_STATE_BADGE.skipped}>
+                    {label(f.state)}
+                  </Badge>
+                  <span>{label(f.reason)}</span>
+                </div>
+                {f.exploration_id && (
+                  <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                    <Link
+                      className="font-medium text-foreground underline"
+                      href={`/tasks/?project=${project}&id=${f.exploration_id}`}
+                    >
+                      {t("任务", "Task")} #{f.exploration_id}
+                    </Link>
+                    {f.task_status && <span>· {label(f.task_status)}</span>}
+                    <span>
+                      · {f.limits.calls > 0 ? `${f.calls}/${f.limits.calls}` : f.calls} {t("次调用", "calls")}
+                    </span>
+                    <span>· {f.limits.tokens > 0 ? `${f.tokens}/${f.limits.tokens}` : f.tokens} tokens</span>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </ModuleBlock>
+    </ModuleCard>
+  );
+}
+
 export function ResearchAutomation({
   project,
   series,
   baseline,
   suggested,
   confirmed,
+  onChanged,
 }: {
   project: string;
   series?: number;
   baseline?: number;
   suggested?: Cadence;
   confirmed: { id: number; label: string }[];
+  onChanged?: () => void | Promise<void>;
 }) {
   const zh = useLocale().locale === "zh";
   const t = (a: string, b: string) => (zh ? a : b);
@@ -171,6 +428,7 @@ export function ResearchAutomation({
     try {
       setMessage(await fn());
       await refresh();
+      await onChanged?.();
     } catch {
       setError(
         t(
@@ -195,10 +453,11 @@ export function ResearchAutomation({
   }
   function save(fd: FormData) {
     const num = (key: string) => Number(fd.get(key));
-    const fixed = fd.get("baseline") === "fixed";
+    const baselineMode = String(fd.get("baseline") ?? "latest");
+    const fixed = baselineMode === "fixed";
     const config = {
-      template: "competitor_tracking_v1",
-      baseline: fixed ? "fixed" : "latest",
+      template: "general_v1",
+      baseline: baselineMode,
       version: fixed ? Number(fd.get("version")) : 0,
       approval: fd.get("approval"),
       instructions: fd.get("instructions"),
@@ -328,9 +587,10 @@ export function ResearchAutomation({
             <label>
               {t("对比基准", "Baseline")}
               <select name="baseline" className={field} defaultValue={c?.baseline ?? "latest"}>
-                <option value="latest">{t("启动时最新确认版", "Latest confirmed")}</option>
+                <option value="latest">{t("衔接最新成果版本", "Latest period result")}</option>
+                <option value="none">{t("每期独立执行（不衔接上期）", "Independent (no previous version)")}</option>
                 <option value="fixed" disabled={!confirmed.length}>
-                  {t("固定版本", "Pinned version")}
+                  {t("固定参考某个版本", "Pinned version")}
                 </option>
               </select>
             </label>
@@ -477,16 +737,7 @@ export function ResearchAutomation({
               ·{" "}
               {p.preview
                 .map((slot) =>
-                  new Date(slot).toLocaleString(zh ? "zh-CN" : "en-GB", {
-                    timeZone: p.config.schedule.timezone,
-                    year: "numeric",
-                    timeZoneName: p.config.interval?.unit === "hours" ? "shortOffset" : undefined,
-                    month: "short",
-                    day: "numeric",
-                    weekday: "short",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  }),
+                  formatPlanSlot(slot, p.config.schedule.timezone, p.config.interval?.unit === "hours", zh),
                 )
                 .join(" · ")}
             </p>
@@ -500,8 +751,7 @@ export function ResearchAutomation({
             {p.config.limits.tokens > 0
               ? `${p.config.limits.tokens.toLocaleString()} tokens`
               : t("Token 不限", "Unlimited tokens")}{" "}
-            · {p.config.limits.workers} Workers ·{" "}
-            {t("领域并发", "Domain concurrency")} {p.config.limits.concurrent} ·{" "}
+            · {p.config.limits.workers} Workers · {t("领域并发", "Domain concurrency")} {p.config.limits.concurrent} ·{" "}
             {p.config.limits.micros > 0
               ? p.config.limits.micros.toLocaleString() + t(" 微单位", " microunits")
               : t("未设金额上限", "No cost cap")}{" "}
@@ -606,9 +856,8 @@ export function ResearchAutomation({
                 <Link className="underline" href={`/tasks/?project=${project}&id=${f.exploration_id}`}>
                   #{f.exploration_id} · {label(f.task_status ?? "")}
                 </Link>{" "}
-                · V{f.source_version_id} ·{" "}
-                {f.limits.calls > 0 ? `${f.calls}/${f.limits.calls}` : f.calls} {t("次调用", "calls")} ·{" "}
-                {f.limits.tokens > 0 ? `${f.tokens}/${f.limits.tokens}` : f.tokens} tokens{" "}
+                · V{f.source_version_id} · {f.limits.calls > 0 ? `${f.calls}/${f.limits.calls}` : f.calls}{" "}
+                {t("次调用", "calls")} · {f.limits.tokens > 0 ? `${f.tokens}/${f.limits.tokens}` : f.tokens} tokens{" "}
                 {f.estimated > 0 ? t("（含预留）", "(incl. reserves)") : ""} ·{" "}
                 {f.cost_micros == null
                   ? t("费用未知", "Cost unavailable")

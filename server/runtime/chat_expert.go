@@ -220,7 +220,7 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project, convID int64, na
 		err = a.live.Pause(id)
 	case "resume_task":
 		if err = a.live.Resume(id); err == nil {
-			a.live.Start(a.appCtx, exp)
+			a.live.StartResumed(a.appCtx, exp)
 		}
 	case "cancel_task":
 		err = a.live.Cancel(id, agentrt.AbortUserCancel)

@@ -46,8 +46,10 @@ type ResearchPlan struct {
 
 func (c ResearchPlanConfig) Preview(now time.Time) ([]time.Time, error) {
 	l := c.Limits
-	if c.Template != ResearchTemplateV1 || len(c.Instructions) > 4000 || !c.validSchedule() ||
-		(c.Baseline != "latest" || c.Version != 0) && (c.Baseline != "fixed" || c.Version < 1) ||
+	if c.Template != ResearchTemplateGeneral || len(c.Instructions) > 4000 || !c.validSchedule() ||
+		(c.Baseline != "latest" && c.Baseline != "none" && c.Baseline != "fixed") ||
+		((c.Baseline == "latest" || c.Baseline == "none") && c.Version != 0) ||
+		(c.Baseline == "fixed" && c.Version < 1) ||
 		c.Approval != "manual" && c.Approval != "review" ||
 		(l.Calls != 0 && (l.Calls < 2 || l.Calls > 10000)) || (l.Tokens != 0 && (l.Tokens < 4096 || l.Tokens > 1000000000)) || l.Micros < 0 || l.Micros > 1000000000000 ||
 		l.Workers < 1 || l.Workers > MaxExplorationWorkers || l.Concurrent < 1 || l.Concurrent > 32 || (l.Minutes != 0 && (l.Minutes < 1 || l.Minutes > 10080)) {
@@ -109,13 +111,16 @@ func (p ResearchPlan) source(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(baseline_version_id,0) FROM public.research_series WHERE project_id=$1 AND id=$2 AND template=$3 FOR UPDATE`, p.Project, p.Series, p.Config.Template).Scan(&id); err != nil {
 		return 0, err
 	}
+	if p.Config.Baseline == "none" {
+		return 0, nil
+	}
 	if p.Config.Baseline == "fixed" {
 		id = p.Config.Version
 	} else if id == 0 {
 		return 0, errNoBaseline
 	}
 	var exists int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM public.research_versions WHERE project_id=$1 AND series_id=$2 AND id=$3 AND status='confirmed' AND withdrawn_at IS NULL FOR SHARE`, p.Project, p.Series, id).Scan(&exists)
+	err := tx.QueryRowContext(ctx, `SELECT id FROM public.research_versions WHERE project_id=$1 AND series_id=$2 AND id=$3 AND status IN ('validated','accepted','confirmed') AND withdrawn_at IS NULL FOR SHARE`, p.Project, p.Series, id).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrResearchWithdrawn
 	}
@@ -390,8 +395,18 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 	if err != nil {
 		return f, err
 	}
-	in := ResearchContinue{ProjectID: project, SeriesID: p.Series, VersionID: source, ExtraRequirements: p.Config.Instructions, MaxWorkers: p.Config.Limits.Workers}
-	frozen, series, v, err := freezeContinueInput(ctx, tx, in)
+	var frozen FrozenResearchInput
+	var series *ResearchSeries
+	var v *ResearchVersion
+	if source == 0 {
+		frozen, series, err = freezeIndependentInput(ctx, tx, project, p.Series, p.Config.Instructions)
+	} else {
+		in := ResearchContinue{ProjectID: project, SeriesID: p.Series, VersionID: source, ExtraRequirements: p.Config.Instructions, MaxWorkers: p.Config.Limits.Workers}
+		frozen, series, v, err = freezeContinueInput(ctx, tx, in)
+		if err == nil {
+			frozen.BaselineVersionID = source
+		}
+	}
 	if errors.Is(err, ErrDependencyUnavailable) || errors.Is(err, ErrDependencyInvalid) {
 		if err = addNotice(ctx, tx, f.ID, "missing", "dependencies", "dependency_unavailable"); err != nil {
 			return f, err
@@ -401,17 +416,14 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 	if err != nil {
 		return f, err
 	}
-	// Fixed baselines can differ from the series head. Compare to the selected input.
-	frozen.BaselineVersionID = source
-	goal := fmt.Sprintf("继续研究「%s」第 %d 期，核对所有指标和来源并提交本期结构化数据。%s", series.Title, frozen.PeriodNo, in.ExtraRequirements)
-	// Roll back only the new task on an import failure. Commit a skipped
-	// slot and a notice so the scheduler will not retry it every 15 seconds.
+	in := ResearchContinue{ProjectID: project, SeriesID: p.Series, VersionID: source, ExtraRequirements: p.Config.Instructions, MaxWorkers: p.Config.Limits.Workers}
+	goal := fmt.Sprintf("执行「%s」第 %d 期研究，围绕目标与交付要求采集最新证据并提交成果。%s", series.Title, frozen.PeriodNo, in.ExtraRequirements)
 	if len(frozen.Dependencies) > 0 {
 		if _, err = tx.ExecContext(ctx, "SAVEPOINT research_inputs"); err != nil {
 			return f, err
 		}
 	}
-	exp, err := insertResearchExploration(ctx, tx, project, "Read research_context, collect fresh receipts, submit using research_submit and report differences. Baseline confirmation remains manual.", goal, in.MaxWorkers, false)
+	exp, err := insertResearchExploration(ctx, tx, project, "Read research_context, execute the research objective and deliverable_spec, collect fresh receipts, and submit using research_submit (general_v1). In the main summary report, headline, and highlights, omit all process/intermediate data (save process details in a separate workspace file or next_period_notes if needed), retain only final decision-useful data, and write in plain, human-friendly language.", goal, in.MaxWorkers, false)
 	if err != nil {
 		return f, err
 	}
@@ -445,7 +457,11 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 		}
 	}
 	f.Task = exp.ID
-	if _, err = tx.ExecContext(ctx, `UPDATE public.research_fires SET exploration_id=$2,period_id=$3,source_version_id=$4,deadline_unix=$5,baseline_at_start=$6 WHERE id=$1`, f.ID, exp.ID, period.ID, source, deadline, series.BaselineVersionID); err != nil {
+	var sourceVal any
+	if source > 0 {
+		sourceVal = source
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE public.research_fires SET exploration_id=$2,period_id=$3,source_version_id=$4,deadline_unix=$5,baseline_at_start=$6 WHERE id=$1`, f.ID, exp.ID, period.ID, sourceVal, deadline, series.BaselineVersionID); err != nil {
 		return f, err
 	}
 	if manual {

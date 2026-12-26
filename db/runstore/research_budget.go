@@ -36,7 +36,7 @@ func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64
 	defer tx.Rollback()
 	var fire, deadline int64
 	var available bool
-	err = tx.QueryRowContext(ctx, `SELECT f.id,coalesce(f.deadline_unix,0),coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
+	err = tx.QueryRowContext(ctx, `SELECT f.id,coalesce(f.deadline_unix,0),(f.source_version_id IS NULL OR coalesce(v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL,false))
  FROM public.research_fires f LEFT JOIN public.research_versions v ON v.project_id=f.project_id AND v.id=f.source_version_id
  WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &deadline, &available)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -103,7 +103,7 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	var fire, project, deadline int64
 	var raw []byte
 	var valid bool
-	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',coalesce(f.deadline_unix,0),coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
+	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',coalesce(f.deadline_unix,0),(f.source_version_id IS NULL OR coalesce(v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL,false))
  FROM public.research_fires f
  LEFT JOIN public.research_versions v ON v.id=f.source_version_id AND v.project_id=f.project_id
  WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &project, &raw, &deadline, &valid)
@@ -214,7 +214,7 @@ func checkPeriodEdit(ctx context.Context, tx *sql.Tx, task int64, workers int, r
 	var expired, sourceValid bool
 	err := tx.QueryRowContext(ctx, `SELECT (f.config->'limits'->>'workers')::int, e.status,
  (coalesce(f.deadline_unix,0)>0 AND f.deadline_unix<=extract(epoch FROM clock_timestamp())),
- coalesce(v.status='confirmed' AND v.withdrawn_at IS NULL,false)
+ (f.source_version_id IS NULL OR coalesce(v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL,false))
  FROM public.research_fires f
  JOIN public.explorations e ON e.id=f.exploration_id
  LEFT JOIN public.research_versions v ON v.id=f.source_version_id

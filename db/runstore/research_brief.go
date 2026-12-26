@@ -15,16 +15,28 @@ type ResearchWeek struct {
 	At      string `json:"at"`
 }
 
-// ResearchBrief is the editable first-period form. Model responses and manual
-// input go through the same conversion. Only the server chooses stable IDs.
+// ResearchSourceInput describes one structured source entry in ResearchBrief.
+type ResearchSourceInput struct {
+	URL      string `json:"url,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Label    string `json:"label,omitempty"`
+	Required *bool  `json:"required,omitempty"`
+}
+
+// ResearchBrief is the editable creation form for a universal continuous research series.
 type ResearchBrief struct {
-	Interval     *ResearchInterval `json:"interval,omitempty"`
-	Title        string            `json:"title"`
-	Subjects     []string          `json:"subjects"`
-	Metrics      []string          `json:"metrics"`
-	Sources      []string          `json:"sources"`
-	Instructions string            `json:"instructions"`
-	Weekly       *ResearchWeek     `json:"weekly,omitempty"`
+	Interval        *ResearchInterval     `json:"interval,omitempty"`
+	Title           string                `json:"title"`
+	Objective       string                `json:"objective"`
+	DeliverableSpec string                `json:"deliverable_spec,omitempty"`
+	Methodology     string                `json:"methodology,omitempty"`
+	RecordKey       string                `json:"record_key,omitempty"`
+	ContinuityMode  string                `json:"continuity_mode,omitempty"`
+	AdvancementMode string                `json:"advancement_mode,omitempty"`
+	Sources         []string              `json:"sources,omitempty"`
+	SourceItems     []ResearchSourceInput `json:"source_items,omitempty"`
+	Weekly          *ResearchWeek         `json:"weekly,omitempty"`
 }
 
 // ResearchBriefValidationError carries field-level validation issues while
@@ -60,7 +72,12 @@ func (b *ResearchBrief) Scope() (ResearchScope, error) {
 	}
 
 	b.Title = strings.TrimSpace(b.Title)
-	b.Instructions = strings.TrimSpace(b.Instructions)
+	b.Objective = strings.TrimSpace(b.Objective)
+	b.DeliverableSpec = strings.TrimSpace(b.DeliverableSpec)
+	b.Methodology = strings.TrimSpace(b.Methodology)
+	b.RecordKey = strings.TrimSpace(b.RecordKey)
+	b.ContinuityMode = strings.TrimSpace(b.ContinuityMode)
+	b.AdvancementMode = strings.TrimSpace(b.AdvancementMode)
 
 	if b.Title == "" {
 		add("title", "required", "title is required")
@@ -73,21 +90,59 @@ func (b *ResearchBrief) Scope() (ResearchScope, error) {
 		}
 	}
 
-	if n := utf8.RuneCountInString(b.Instructions); n > MaxResearchInstructions {
-		add("instructions", "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchInstructions))
-	}
-	if strings.ContainsRune(b.Instructions, 0) {
-		add("instructions", "invalid_chars", "must not contain NUL bytes")
+	if b.Objective == "" {
+		add("objective", "required", "objective is required")
+	} else {
+		if n := utf8.RuneCountInString(b.Objective); n > MaxResearchObjective {
+			add("objective", "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchObjective))
+		}
+		if strings.ContainsRune(b.Objective, 0) {
+			add("objective", "invalid_chars", "must not contain NUL bytes")
+		}
 	}
 
-	if len(b.Subjects) == 0 || len(b.Subjects) > MaxResearchProducts {
-		add("subjects", "invalid_count", fmt.Sprintf("must contain 1 to %d items (got %d)", MaxResearchProducts, len(b.Subjects)))
+	if n := utf8.RuneCountInString(b.DeliverableSpec); n > MaxResearchDeliverable {
+		add("deliverable_spec", "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchDeliverable))
 	}
-	if len(b.Metrics) == 0 || len(b.Metrics) > MaxResearchMetrics {
-		add("metrics", "invalid_count", fmt.Sprintf("must contain 1 to %d items (got %d)", MaxResearchMetrics, len(b.Metrics)))
+	if strings.ContainsRune(b.DeliverableSpec, 0) {
+		add("deliverable_spec", "invalid_chars", "must not contain NUL bytes")
 	}
+
+	if n := utf8.RuneCountInString(b.Methodology); n > MaxResearchInstructions {
+		add("methodology", "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchInstructions))
+	}
+	if strings.ContainsRune(b.Methodology, 0) {
+		add("methodology", "invalid_chars", "must not contain NUL bytes")
+	}
+
+	if b.RecordKey != "" && !validResearchRecordKey(b.RecordKey) {
+		add("record_key", "invalid_id", "record_key must match ^[A-Za-z_][A-Za-z0-9._-]{0,63}$")
+	}
+
+	switch b.ContinuityMode {
+	case "":
+		b.ContinuityMode = ResearchContinuityCarryover
+	case ResearchContinuityCarryover, ResearchContinuityIndependent:
+	default:
+		add("continuity_mode", "invalid_mode", `must be "carryover" or "independent"`)
+	}
+
+	switch b.AdvancementMode {
+	case "":
+		b.AdvancementMode = ResearchAdvanceAuto
+	case ResearchAdvanceAuto, ResearchAdvanceManual:
+	default:
+		add("advancement_mode", "invalid_mode", `must be "auto" or "manual"`)
+	}
+
 	if len(b.Sources) > MaxResearchSources {
 		add("sources", "invalid_count", fmt.Sprintf("must contain at most %d items (got %d)", MaxResearchSources, len(b.Sources)))
+	}
+	if len(b.SourceItems) > MaxResearchSources {
+		add("source_items", "invalid_count", fmt.Sprintf("must contain at most %d items (got %d)", MaxResearchSources, len(b.SourceItems)))
+	}
+	if len(b.Sources) > 0 && len(b.SourceItems) > 0 {
+		add("sources", "source_conflict", "use either sources or source_items, not both")
 	}
 
 	if b.Interval != nil && b.Weekly != nil {
@@ -123,59 +178,136 @@ func (b *ResearchBrief) Scope() (ResearchScope, error) {
 		}
 	}
 
-	groupNames := []string{"subjects", "metrics", "sources"}
-	for group, items := range [][]string{b.Subjects, b.Metrics, b.Sources} {
-		seen := make(map[string]bool, len(items))
-		limit := MaxResearchItemName
-		if group == 2 {
-			limit = MaxResearchSourceURL
+	scope.Objective = b.Objective
+	scope.DeliverableSpec = b.DeliverableSpec
+	scope.Methodology = b.Methodology
+	scope.RecordKey = b.RecordKey
+	scope.ContinuityMode = b.ContinuityMode
+	scope.AdvancementMode = b.AdvancementMode
+
+	validURL := func(v string) bool {
+		u, err := url.Parse(v)
+		return err == nil && u.Hostname() != "" && u.User == nil && (u.Scheme == "http" || u.Scheme == "https") && !strings.ContainsAny(v, "?#\\") && strings.IndexFunc(v, unicode.IsSpace) < 0
+	}
+
+	seen := make(map[string]bool, len(b.Sources))
+	for i, raw := range b.Sources {
+		path := fmt.Sprintf("sources[%d]", i)
+		v := strings.TrimSpace(raw)
+		b.Sources[i] = v
+		if v == "" {
+			add(path, "required", "must not be empty")
+			continue
 		}
-		for i, raw := range items {
-			path := fmt.Sprintf("%s[%d]", groupNames[group], i)
-			v := strings.TrimSpace(raw)
-			key := strings.ToLower(v)
-			if group == 2 {
-				key = v
-			}
+		if seen[v] {
+			add(path, "duplicate", "duplicate entry")
+			continue
+		}
+		seen[v] = true
+		if strings.IndexFunc(v, unicode.IsControl) >= 0 || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			add(path, "invalid_chars", "must be valid UTF-8 without control characters")
+			continue
+		}
+		if n := utf8.RuneCountInString(v); n > MaxResearchSourceURL {
+			add(path, "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchSourceURL))
+			continue
+		}
+		if !validURL(v) {
+			add(path, "invalid_url", "must be a public HTTP(S) URL without credentials, query, fragment, backslash or whitespace")
+			continue
+		}
+		scope.Sources = append(scope.Sources, ResearchSourceRef{ID: fmt.Sprintf("s%d", i+1), URL: v, Kind: ResearchSourceKindWebpage, Required: true})
+	}
+
+	if len(b.Sources) == 0 && len(b.SourceItems) > 0 {
+		seenItems := make(map[string]bool, len(b.SourceItems))
+		for i := range b.SourceItems {
+			item := &b.SourceItems[i]
+			path := fmt.Sprintf("source_items[%d]", i)
+			item.URL = strings.TrimSpace(item.URL)
+			item.Kind = strings.TrimSpace(item.Kind)
+			item.Tool = strings.TrimSpace(item.Tool)
+			item.Label = strings.TrimSpace(item.Label)
 			itemValid := true
-			if v == "" {
-				add(path, "required", "must not be empty")
+			if item.Kind != "" && item.Kind != ResearchSourceKindWebpage && item.Kind != ResearchSourceKindTool && item.Kind != ResearchSourceKindReference {
+				add(path+".kind", "invalid_kind", `must be "webpage", "tool" or "reference"`)
 				itemValid = false
-			} else {
-				if seen[key] {
-					add(path, "duplicate", "duplicate entry")
-					itemValid = false
+			}
+			effKind := item.Kind
+			if effKind == "" {
+				if item.Tool != "" {
+					effKind = ResearchSourceKindTool
+				} else if item.URL != "" {
+					effKind = ResearchSourceKindWebpage
+				} else {
+					effKind = ResearchSourceKindReference
 				}
-				seen[key] = true
-				if strings.IndexFunc(v, unicode.IsControl) >= 0 {
-					add(path, "invalid_chars", "must not contain control characters")
+			}
+			if item.Label != "" {
+				if strings.IndexFunc(item.Label, unicode.IsControl) >= 0 || !utf8.ValidString(item.Label) || strings.ContainsRune(item.Label, 0) {
+					add(path+".label", "invalid_chars", "must be valid UTF-8 without control characters")
 					itemValid = false
-				}
-				if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
-					add(path, "invalid_chars", "must be valid UTF-8 without NUL bytes")
-					itemValid = false
-				} else if n := utf8.RuneCountInString(v); n > limit {
-					add(path, "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, limit))
+				} else if n := utf8.RuneCountInString(item.Label); n > MaxResearchItemName {
+					add(path+".label", "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchItemName))
 					itemValid = false
 				}
 			}
-			items[i] = v
+			if item.URL != "" {
+				if strings.IndexFunc(item.URL, unicode.IsControl) >= 0 || !utf8.ValidString(item.URL) || strings.ContainsRune(item.URL, 0) {
+					add(path+".url", "invalid_chars", "must be valid UTF-8 without control characters")
+					itemValid = false
+				} else if n := utf8.RuneCountInString(item.URL); n > MaxResearchSourceURL {
+					add(path+".url", "max_length", fmt.Sprintf("length %d exceeds limit %d characters", n, MaxResearchSourceURL))
+					itemValid = false
+				} else if !validURL(item.URL) {
+					add(path+".url", "invalid_url", "must be a public HTTP(S) URL without credentials, query, fragment, backslash or whitespace")
+					itemValid = false
+				}
+			}
+			if item.Tool != "" && !validResearchID(item.Tool) {
+				add(path+".tool", "invalid_tool", "must be a valid tool identifier")
+				itemValid = false
+			}
+			switch effKind {
+			case ResearchSourceKindWebpage:
+				if item.URL == "" {
+					add(path+".url", "required", "webpage source requires a URL")
+					itemValid = false
+				}
+			case ResearchSourceKindTool:
+				if item.Tool == "" {
+					add(path+".tool", "required", "tool source requires a tool name")
+					itemValid = false
+				}
+			case ResearchSourceKindReference:
+				if item.URL == "" && item.Label == "" {
+					add(path, "required", "reference source requires a url or label")
+					itemValid = false
+				}
+			}
+			key := effKind + "|" + item.URL + "|" + item.Tool + "|" + strings.ToLower(item.Label)
+			if seenItems[key] {
+				add(path, "duplicate", "duplicate entry")
+				itemValid = false
+			}
+			seenItems[key] = true
 			if !itemValid {
 				continue
 			}
-			switch group {
-			case 0:
-				scope.Products = append(scope.Products, ResearchProductRef{ID: fmt.Sprintf("p%d", i+1), Name: v})
-			case 1:
-				scope.Metrics = append(scope.Metrics, ResearchMetricRef{ID: fmt.Sprintf("m%d", i+1), Name: v})
-			case 2:
-				u, err := url.Parse(v)
-				if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.ContainsAny(v, "?#\\") || strings.IndexFunc(v, unicode.IsSpace) >= 0 {
-					add(path, "invalid_url", "must be a public HTTP(S) URL without credentials, query, fragment, backslash or whitespace")
-					continue
-				}
-				scope.Sources = append(scope.Sources, ResearchSourceRef{ID: fmt.Sprintf("s%d", i+1), URL: v, Required: true})
+			req := true
+			if effKind == ResearchSourceKindReference {
+				req = false
+			} else if item.Required != nil {
+				req = *item.Required
 			}
+			scope.Sources = append(scope.Sources, ResearchSourceRef{
+				ID:       fmt.Sprintf("s%d", i+1),
+				URL:      item.URL,
+				Kind:     effKind,
+				Tool:     item.Tool,
+				Label:    item.Label,
+				Required: req,
+			})
 		}
 	}
 	if b.Sources == nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wingbywings/Aegiss/internal/egressproxy"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 const (
@@ -91,6 +92,7 @@ func (c *MarketClient) getJSON(ctx context.Context, baseURL, path string, query 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Aegiss-Polymarket/1.0")
+	toolreceipt.RequestURL(ctx, u.String())
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return nil, err
@@ -103,6 +105,11 @@ func (c *MarketClient) getJSON(ctx context.Context, baseURL, path string, query 
 	if len(body) > maxMarketResponseBytes {
 		return nil, errors.New("polymarket response exceeded 2 MiB limit")
 	}
+	finalURL := u
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL
+	}
+	toolreceipt.Response(ctx, finalURL, resp.StatusCode, body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(string(body))
 		if len(snippet) > 400 {

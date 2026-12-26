@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ResearchSeries struct {
@@ -99,9 +100,6 @@ type ResearchContinue struct {
 	ArtifactID        int64
 	ExplorationID     int64
 	ExtraRequirements string
-	AddProducts       []ResearchProductRef
-	RemoveProducts    []ResearchProductRef
-	MetricChanges     []ResearchMetricRef
 	MaxWorkers        int
 	Paused            bool
 	RequestKey        string
@@ -123,14 +121,12 @@ type FrozenResearchInput struct {
 	BaselineVersionID int64             `json:"baseline_version_id,omitempty"`
 	CollectedAt       string            `json:"collected_at,omitempty"`
 	Scope             ResearchScope     `json:"scope"`
-	AllowedChanges    json.RawMessage   `json:"allowed_changes,omitempty"`
 	ExtraRequirements string            `json:"extra_requirements,omitempty"`
 	Previous          json.RawMessage   `json:"previous,omitempty"`
-	LegacyNote        string            `json:"legacy_note,omitempty"`
 }
 
 func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*ResearchSeries, *ResearchPeriod, *Exploration, error) {
-	if (in.EnableWhenReady && in.DraftTimezone == "") || in.ProjectID <= 0 || strings.TrimSpace(in.Title) == "" || len(in.Scope.Products) == 0 || len(in.Scope.Metrics) == 0 {
+	if (in.EnableWhenReady && in.DraftTimezone == "") || in.ProjectID <= 0 || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Scope.Objective) == "" {
 		return nil, nil, nil, ErrResearch
 	}
 	if err := validateScope(in.Scope); err != nil {
@@ -148,13 +144,13 @@ func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*Re
 	}
 	var series ResearchSeries
 	if err = tx.QueryRowContext(ctx, `INSERT INTO public.research_series(project_id,title,template) VALUES($1,$2,$3)
- RETURNING id,project_id,title,template,baseline_version_id,created_at`, in.ProjectID, strings.TrimSpace(in.Title), ResearchTemplateV1).
+ RETURNING id,project_id,title,template,baseline_version_id,created_at`, in.ProjectID, strings.TrimSpace(in.Title), ResearchTemplateGeneral).
 		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt); err != nil {
 		return nil, nil, nil, err
 	}
 	goal := strings.TrimSpace(in.Goal)
 	if goal == "" {
-		goal = "完成本期竞品跟踪并提交结构化研究结果"
+		goal = fmt.Sprintf("完成「%s」第 1 期研究：%s", series.Title, strings.TrimSpace(in.Scope.Objective))
 	}
 	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, in.Description, goal, in.MaxWorkers, in.Paused)
 	if err != nil {
@@ -167,7 +163,17 @@ func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*Re
 	if err = installTaskInputs(ctx, tx, exp, deps, in.Inputs); err != nil {
 		return nil, nil, nil, err
 	}
-	frozen := FrozenResearchInput{Dependencies: deps, SeriesID: series.ID, PeriodNo: 1, Weekly: in.Weekly, Interval: in.Interval, Template: ResearchTemplateV1, Title: series.Title, Scope: in.Scope, ExtraRequirements: in.ExtraRequirements}
+	frozen := FrozenResearchInput{
+		Dependencies:      deps,
+		SeriesID:          series.ID,
+		PeriodNo:          1,
+		Weekly:            in.Weekly,
+		Interval:          in.Interval,
+		Template:          ResearchTemplateGeneral,
+		Title:             series.Title,
+		Scope:             in.Scope,
+		ExtraRequirements: in.ExtraRequirements,
+	}
 	period, err := insertResearchPeriod(ctx, tx, series, exp, frozen, nil, in.RequestKey, requestDigest(in), in.ExtraRequirements)
 	if err != nil {
 		return nil, nil, nil, err
@@ -176,8 +182,8 @@ func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*Re
 		cfg := initialResearchPlan(in)
 		plan, err := saveResearchPlan(ctx, tx, ResearchPlan{Project: in.ProjectID, Series: series.ID, Config: cfg}, time.Now())
 		if err == nil && in.EnableWhenReady {
-			// The series and its first plan are new and invisible outside this transaction.
-			_, err = tx.ExecContext(ctx, `UPDATE public.research_plans SET enabled=true,next_slot=NULL WHERE id=$1`, plan.ID)
+			_, err = tx.ExecContext(ctx, `UPDATE public.research_plans SET enabled=true,next_slot=CASE WHEN $2 THEN $3::timestamptz ELSE NULL END WHERE id=$1`,
+				plan.ID, cfg.Baseline == "none", plan.Next)
 		}
 		if err != nil {
 			return nil, nil, nil, err
@@ -205,16 +211,14 @@ func (s *AegissStore) ContinueResearch(ctx context.Context, in ResearchContinue)
 		return nil, nil, nil, err
 	}
 	if series == nil || series.ID == 0 {
-		series, err = insertLegacyResearchSeries(ctx, tx, in, &frozen)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+		return nil, nil, nil, ErrResearch
 	}
-	goal := fmt.Sprintf("继续研究「%s」第 %d 期，沿用已确认输入并核对本期变化", series.Title, frozen.PeriodNo)
+	goal := fmt.Sprintf("继续研究「%s」第 %d 期，围绕研究目标与交付要求执行本期任务并提交结果。", series.Title, frozen.PeriodNo)
 	if in.ExtraRequirements != "" {
-		goal += "。本期补充要求：" + in.ExtraRequirements
+		goal += "本期补充要求：" + in.ExtraRequirements
 	}
-	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, "连续研究冻结输入，不得改用其他版本。", goal, in.MaxWorkers, in.Paused)
+	desc := "先读取 research_context，按 objective、deliverable_spec、methodology 和 sources 执行本期研究，最后用 research_submit 提交 general_v1 成果。主总结报告、headline 与 highlights 须省略所有过程数据（过程与技术明细如需留存可单独生成附件报告，衔接信息写入 next_period_notes），只保留最终判定有用的数据与结论，并用通俗易懂的自然语言表达。"
+	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, desc, goal, in.MaxWorkers, in.Paused)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -266,64 +270,68 @@ func (s *AegissStore) RecheckResearchSource(ctx context.Context, project, period
 }
 
 func (s *AegissStore) SubmitResearch(ctx context.Context, project, exploration int64, raw []byte) (*ResearchVersion, ResearchValidation, error) {
-	return s.submitResearch(ctx, project, exploration, raw, nil)
+	return s.submitResearch(ctx, project, exploration, raw, nil, false, "")
 }
 
-// SubmitAgentResearch applies the tool contract without changing the public snapshot input format.
+// SubmitAgentResearch applies the agent tool contract (requires current-revision worker receipts).
 func (s *AegissStore) SubmitAgentResearch(ctx context.Context, project, exploration int64, raw []byte, repair int64) (*ResearchVersion, ResearchValidation, error) {
-	return s.submitResearch(ctx, project, exploration, raw, &repair)
+	return s.submitResearch(ctx, project, exploration, raw, &repair, false, "")
 }
 
-func (s *AegissStore) submitResearch(ctx context.Context, project, exploration int64, raw []byte, repair *int64) (*ResearchVersion, ResearchValidation, error) {
+func (s *AegissStore) submitResearch(ctx context.Context, project, exploration int64, raw []byte, repair *int64, allowPaused bool, fallbackReport string) (*ResearchVersion, ResearchValidation, error) {
 	period, series, exp, err := s.researchPeriodByTask(ctx, project, exploration)
 	if err != nil {
 		return nil, ResearchValidation{}, err
+	}
+	var frozen FrozenResearchInput
+	if err = json.Unmarshal(period.FrozenInput, &frozen); err != nil {
+		return nil, ResearchValidation{}, ErrResearch
 	}
 	snap, err := decodeResearchSnapshot(raw)
 	if err != nil {
 		return nil, ResearchValidation{Issues: []ResearchIssue{{Code: "invalid_json", Message: err.Error()}}}, err
 	}
 	snap.SeriesID, snap.PeriodNo = series.ID, period.PeriodNo
+	var resolvedReport string
 	var extra []ResearchIssue
 	if repair != nil {
 		if rev := ExecutionRevision(ctx); rev != 0 && rev != exp.Revision {
 			return nil, ResearchValidation{}, ErrResearchConflict
 		}
-		extra, err = s.prepareAgentResearch(ctx, period, exp, &snap, *repair)
+		resolvedReport, extra, err = s.prepareAgentResearch(ctx, period, exp, &snap, *repair)
 		if err != nil {
 			return nil, ResearchValidation{}, err
 		}
+		if strings.TrimSpace(resolvedReport) == "" && strings.TrimSpace(fallbackReport) != "" {
+			resolvedReport = fallbackReport
+		}
+	} else {
+		if snap.SchemaVersion == 0 {
+			snap.SchemaVersion = ResearchSchemaVersion
+		}
+		if snap.Template == "" {
+			snap.Template = ResearchTemplateGeneral
+		}
+		resolvedReport, extra = resolveResearchArtifacts(ctx, exp.ID, &snap, fallbackReport)
 	}
-	validation := ValidateResearchSnapshot(snap, exp.ID, exp.Revision)
+	validation := ValidateResearchSnapshot(snap, frozen.Scope, resolvedReport, exp.ID, exp.Revision)
 	if len(extra) > 0 {
 		validation.OK = false
 		validation.Issues = append(validation.Issues, extra...)
 	}
-	// Agent submissions already checked all receipt IDs in one current-revision query.
 	if repair == nil {
 		if err = s.verifyResearchEvidence(ctx, period, exp, snap, &validation); err != nil {
 			return nil, validation, err
 		}
 	}
-	var previous *ResearchSnapshot
-	var prevID int64
-	if period.PreviousBaselineVersionID != nil {
-		if prev, err := s.ResearchVersion(ctx, project, *period.PreviousBaselineVersionID); err == nil {
-			var decoded ResearchSnapshot
-			_ = json.Unmarshal(prev.Data, &decoded)
-			previous = &decoded
-			prevID = prev.ID
-		}
+	report := RenderResearchReport(snap, resolvedReport)
+	// Avoid duplicating report markdown twice inside JSON when loaded from a workspace file.
+	if strings.TrimSpace(snap.ReportFile) != "" {
+		snap.ReportMarkdown = ""
 	}
-	var diff *ResearchDiff
-	if previous != nil {
-		d := DiffResearch(*previous, snap, prevID, 0)
-		diff = &d
-	}
-	report := RenderResearchReport(snap, diff)
 	data, _ := json.Marshal(snap)
-	if len(data) > maxResearchJSON || len(report) > maxResearchJSON {
-		return nil, ResearchValidation{Issues: []ResearchIssue{{Code: "too_large", Message: "Shorten the snapshot and report to 256 KiB each"}}}, ErrResearch
+	if len(data) > maxResearchJSON || len(report) > maxResearchReport {
+		return nil, ResearchValidation{Issues: []ResearchIssue{{Code: "too_large", Message: "Shorten the snapshot and report to 1 MiB each"}}}, ErrResearch
 	}
 	valRaw, _ := json.Marshal(validation)
 	blockers, _ := json.Marshal(append(validation.Gaps, validation.Issues...))
@@ -338,10 +346,12 @@ func (s *AegissStore) submitResearch(ctx context.Context, project, exploration i
 	}
 	defer tx.Rollback()
 	if repair != nil {
-		// Serialize against revisions, other repairs and settlement. Read the head
-		// in a new statement after obtaining the task lock (READ COMMITTED).
 		var locked int64
-		err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE project_id=$1 AND id=$2 AND revision=$3 AND status='open' FOR UPDATE`, project, exp.ID, exp.Revision).Scan(&locked)
+		if allowPaused {
+			err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE project_id=$1 AND id=$2 AND revision=$3 AND status IN ('open','paused') FOR UPDATE`, project, exp.ID, exp.Revision).Scan(&locked)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE project_id=$1 AND id=$2 AND revision=$3 AND status='open' FOR UPDATE`, project, exp.ID, exp.Revision).Scan(&locked)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, validation, ErrResearchConflict
 		}
@@ -362,10 +372,10 @@ func (s *AegissStore) submitResearch(ctx context.Context, project, exploration i
 	err = tx.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers,input_dependencies)
  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,e.dependencies
  FROM public.explorations e WHERE e.id=$4 AND e.revision=$5 AND
- (e.status='open' OR NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=e.id))
+ (e.status='open' OR ($13 AND e.status='paused') OR NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=e.id))
  FOR UPDATE OF e
  RETURNING id,project_id,series_id,period_id,exploration_id,revision,schema_version,data,report,digest,status,validation,baseline_blockers,created_at,accepted_at,withdrawn_at`,
-		project, series.ID, period.ID, exp.ID, exp.Revision, snap.SchemaVersion, data, report, researchDigest(data), status, valRaw, blockers).
+		project, series.ID, period.ID, exp.ID, exp.Revision, snap.SchemaVersion, data, report, researchDigest(data), status, valRaw, blockers, allowPaused).
 		Scan(&version.ID, &version.ProjectID, &version.SeriesID, &version.PeriodID, &version.ExplorationID, &version.Revision, &version.SchemaVersion, &version.Data, &version.Report, &version.Digest, &version.Status, &version.Validation, &version.BaselineBlockers, &version.CreatedAt, &version.AcceptedAt, &version.WithdrawnAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, validation, ErrResearchConflict
@@ -379,8 +389,6 @@ func (s *AegissStore) submitResearch(ctx context.Context, project, exploration i
 	return &version, validation, nil
 }
 
-// Only the result sealed by the final evidence check can be accepted.
-// A pinned input can differ from the series head at dispatch.
 const scheduledResultGuard = `NOT EXISTS (
  SELECT FROM public.explorations x WHERE x.id=v.exploration_id AND (x.revision<>v.revision OR x.status<>'achieved')
  ) AND NOT EXISTS (
@@ -389,7 +397,8 @@ const scheduledResultGuard = `NOT EXISTS (
  LEFT JOIN public.research_versions src ON src.id=f.source_version_id
  WHERE f.period_id=v.period_id AND (
   f.result_version_id IS DISTINCT FROM v.id OR e.revision IS DISTINCT FROM v.revision
-  OR e.status IS DISTINCT FROM 'achieved' OR src.status IS DISTINCT FROM 'confirmed' OR src.withdrawn_at IS NOT NULL
+  OR e.status IS DISTINCT FROM 'achieved'
+  OR (f.source_version_id IS NOT NULL AND (src.status IS DISTINCT FROM 'confirmed' AND src.status IS DISTINCT FROM 'validated' AND src.status IS DISTINCT FROM 'accepted' OR src.withdrawn_at IS NOT NULL))
   OR EXISTS(SELECT FROM public.approval_requests a WHERE a.exploration_id=e.id AND a.status='pending')
  ))`
 
@@ -449,8 +458,8 @@ func (s *AegissStore) ConfirmResearchBaseline(ctx context.Context, project, seri
 	if withdrawn.Valid || status == "withdrawn" || status == "rejected" || status == "failed" || status == "draft" {
 		return &series, fmt.Errorf("%w: version cannot become baseline", ErrResearch)
 	}
-	if status != "accepted" && status != "confirmed" {
-		return &series, fmt.Errorf("%w: version is not accepted", ErrResearch)
+	if status != "accepted" && status != "confirmed" && status != "validated" {
+		return &series, fmt.Errorf("%w: version is not ready", ErrResearch)
 	}
 	var eligible bool
 	if err = tx.QueryRowContext(ctx, `SELECT `+scheduledResultGuard+` AND NOT EXISTS(
@@ -478,7 +487,7 @@ func (s *AegissStore) ConfirmResearchBaseline(ctx context.Context, project, seri
 	if _, err = tx.ExecContext(ctx, `UPDATE public.research_series SET baseline_version_id=$3 WHERE project_id=$1 AND id=$2`, project, seriesID, versionID); err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE public.research_versions SET status='confirmed' WHERE id=$1`, versionID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE public.research_versions SET status='confirmed', accepted_at=coalesce(accepted_at, clock_timestamp()) WHERE id=$1`, versionID); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO public.research_baseline_events(project_id,series_id,version_id,previous_version_id,action,operator,reason)
@@ -575,10 +584,6 @@ func (s *AegissStore) ListResearchPage(ctx context.Context, project int64, page,
 	return items, total, err
 }
 
-// DeleteResearchSeries removes one series, its periods, versions, baseline
-// history and schedules. Linked ReAct tasks stay in the domain. Running tasks
-// must be stopped first. Knowledge rows that cited a deleted version become
-// invalid through the existing source check.
 func (s *AegissStore) DeleteResearchSeries(ctx context.Context, project, seriesID int64) error {
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
@@ -718,13 +723,20 @@ func (s *AegissStore) DiffResearchVersions(ctx context.Context, project, fromID,
 	if json.Unmarshal(from.Data, &a) != nil || json.Unmarshal(to.Data, &b) != nil {
 		return ResearchDiff{}, ErrResearch
 	}
-	diff := DiffResearch(a, b, from.ID, to.ID)
+	var recordKey string
+	var frozenRaw []byte
+	if err := s.pool.QueryRowContext(ctx, `SELECT frozen_input FROM public.research_periods WHERE project_id=$1 AND id=$2`, project, to.PeriodID).Scan(&frozenRaw); err == nil {
+		var frozen FrozenResearchInput
+		if json.Unmarshal(frozenRaw, &frozen) == nil {
+			recordKey = frozen.Scope.RecordKey
+		}
+	}
+	diff := DiffResearch(a, b, from.ID, to.ID, recordKey)
 	diff.Checks = b.Checks
 	return diff, nil
 }
 
 func (s *AegissStore) ContinuePreview(ctx context.Context, project int64, in ResearchContinue) (FrozenResearchInput, error) {
-	// freezeContinueInput locks source rows with FOR SHARE, which PostgreSQL rejects in a read-only transaction.
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return FrozenResearchInput{}, err
@@ -765,26 +777,10 @@ func (s *AegissStore) verifyResearchEvidence(ctx context.Context, period *Resear
 	for _, src := range frozen.Scope.Sources {
 		sources[src.ID] = src
 	}
-	for i, p := range snap.Products {
-		for j, m := range p.Metrics {
-			if !needsCurrentEvidence(m) {
-				continue
-			}
-			path := fmt.Sprintf("products[%d].metrics[%d]", i, j)
-			if len(m.Evidence.ReceiptIDs) == 0 {
-				continue
-			}
-			for _, id := range m.Evidence.ReceiptIDs {
-				if err := checkResearchReceipt(ctx, graph, exp, id, m.Source.URL, false); err != nil {
-					issue := ResearchIssue{Path: path + ".evidence", Code: "invalid_receipt", Message: err.Error()}
-					if m.Required {
-						validation.Gaps = append(validation.Gaps, issue)
-						validation.OK = false
-					} else {
-						validation.Optional = append(validation.Optional, issue)
-					}
-				}
-			}
+	for _, id := range snap.Evidence.ReceiptIDs {
+		if err := checkResearchReceipt(ctx, graph, exp, id, "", false); err != nil {
+			validation.Issues = append(validation.Issues, ResearchIssue{Path: "evidence.receipt_ids", Code: "invalid_receipt", Message: err.Error()})
+			validation.OK = false
 		}
 	}
 	checked := map[string]bool{}
@@ -792,7 +788,14 @@ func (s *AegissStore) verifyResearchEvidence(ctx context.Context, period *Resear
 		if c.ReceiptID == 0 {
 			continue
 		}
-		if err := checkResearchReceipt(ctx, graph, exp, c.ReceiptID, sources[c.SourceID].URL, sources[c.SourceID].URL != ""); err != nil {
+		src, hasSrc := sources[c.SourceID]
+		if !hasSrc {
+			if err := checkResearchReceipt(ctx, graph, exp, c.ReceiptID, "", false); err != nil {
+				validation.Issues = append(validation.Issues, ResearchIssue{Path: fmt.Sprintf("checks[%d]", i), Code: "invalid_receipt", Message: err.Error()})
+				validation.OK = false
+				continue
+			}
+		} else if err := checkResearchSourceReceipt(ctx, graph, exp, c.ReceiptID, src); err != nil {
 			validation.Issues = append(validation.Issues, ResearchIssue{Path: fmt.Sprintf("checks[%d]", i), Code: "invalid_receipt", Message: err.Error()})
 			validation.OK = false
 			continue
@@ -802,10 +805,38 @@ func (s *AegissStore) verifyResearchEvidence(ctx context.Context, period *Resear
 		}
 	}
 	for _, src := range frozen.Scope.Sources {
-		if src.Required && !checked[src.ID] {
+		if src.NeedsCheck() && !checked[src.ID] {
 			validation.Issues = append(validation.Issues, ResearchIssue{Path: "checks", Code: "required_source", Message: "Provide a successful check and matching receipt for " + src.ID})
 			validation.OK = false
 		}
+	}
+	return nil
+}
+
+func checkResearchSourceReceipt(ctx context.Context, graph *ExplorationStore, exp *Exploration, id int64, src ResearchSourceRef) error {
+	var rec ExecutionReceipt
+	var attemptState string
+	err := graph.store.pool.QueryRowContext(ctx, `SELECT r.id,r.attempt_id,r.revision,r.tool,r.state,r.started_at,r.finished_at,r.target,r.request_target,r.digest,r.size_bytes,r.exit_code,r.http_status,a.state
+ FROM public.execution_receipts r JOIN public.exploration_attempts a ON a.id=r.attempt_id
+ WHERE r.exploration_id=$1 AND r.id=$2`, exp.ID, id).
+		Scan(&rec.ID, &rec.Attempt, &rec.Revision, &rec.Tool, &rec.State, &rec.Started, &rec.Finished, &rec.Target, &rec.RequestTarget, &rec.Digest, &rec.Size, &rec.ExitCode, &rec.HTTPStatus, &attemptState)
+	if err != nil {
+		return errors.New("receipt does not belong to this task")
+	}
+	if rec.Revision != exp.Revision {
+		return errors.New("receipt belongs to an old revision")
+	}
+	if rec.State != "ok" || attemptState != "done" {
+		return errors.New("receipt is not from a successful current attempt")
+	}
+	if src.NeedsCheck() {
+		if !researchReceiptMatchesSource(src, rec.Tool, rec.Target, rec.RequestTarget, rec.HTTPStatus) {
+			return errors.New("required source needs a matching successful receipt")
+		}
+		return nil
+	}
+	if src.URL != "" && rec.Tool == "WebFetch" && !researchReceiptMatchesURL(src.URL, rec.Target, rec.RequestTarget) {
+		return errors.New("receipt target does not match the declared source")
 	}
 	return nil
 }
@@ -838,29 +869,52 @@ func checkResearchReceipt(ctx context.Context, graph *ExplorationStore, exp *Exp
 }
 
 func validateScope(scope ResearchScope) error {
-	if len(scope.Products) > maxResearchProducts || len(scope.Metrics) > maxResearchMetrics {
+	if strings.TrimSpace(scope.Objective) == "" || !boundedResearchText(scope.Objective, MaxResearchObjective) {
+		return ErrResearch
+	}
+	if scope.DeliverableSpec != "" && !boundedResearchText(scope.DeliverableSpec, MaxResearchDeliverable) {
+		return ErrResearch
+	}
+	if scope.Methodology != "" && !boundedResearchText(scope.Methodology, MaxResearchInstructions) {
+		return ErrResearch
+	}
+	if scope.RecordKey != "" && !validResearchRecordKey(scope.RecordKey) {
+		return ErrResearch
+	}
+	if scope.ContinuityMode != "" && scope.ContinuityMode != ResearchContinuityCarryover && scope.ContinuityMode != ResearchContinuityIndependent {
+		return ErrResearch
+	}
+	if scope.AdvancementMode != "" && scope.AdvancementMode != ResearchAdvanceAuto && scope.AdvancementMode != ResearchAdvanceManual {
 		return ErrResearch
 	}
 	seen := map[string]bool{}
-	for _, p := range scope.Products {
-		if !validResearchID(p.ID) || strings.TrimSpace(p.Name) == "" || seen[p.ID] {
-			return ErrResearch
-		}
-		seen[p.ID] = true
-	}
-	seen = map[string]bool{}
-	for _, m := range scope.Metrics {
-		if !validResearchID(m.ID) || strings.TrimSpace(m.Name) == "" || seen[m.ID] {
-			return ErrResearch
-		}
-		seen[m.ID] = true
-	}
-	seen = map[string]bool{}
 	for _, src := range scope.Sources {
 		if !validResearchID(src.ID) || seen[src.ID] {
 			return ErrResearch
 		}
 		seen[src.ID] = true
+		if src.Kind != "" && src.Kind != ResearchSourceKindWebpage && src.Kind != ResearchSourceKindTool && src.Kind != ResearchSourceKindReference {
+			return ErrResearch
+		}
+		if src.Tool != "" && !validResearchID(src.Tool) {
+			return ErrResearch
+		}
+		if src.Label != "" && !boundedResearchText(src.Label, MaxResearchItemName) {
+			return ErrResearch
+		}
+		if src.WaivedReason != "" && !boundedResearchText(src.WaivedReason, maxResearchText) {
+			return ErrResearch
+		}
+		switch src.EffectiveKind() {
+		case ResearchSourceKindWebpage:
+			if src.URL == "" {
+				return ErrResearch
+			}
+		case ResearchSourceKindTool:
+			if src.Tool == "" {
+				return ErrResearch
+			}
+		}
 		if src.URL != "" {
 			u, err := url.Parse(src.URL)
 			if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
@@ -932,6 +986,49 @@ func insertResearchPeriod(ctx context.Context, tx *sql.Tx, series ResearchSeries
 	return &period, err
 }
 
+func truncateRunes(s string, maxChars int) string {
+	if maxChars <= 0 || utf8.RuneCountInString(s) <= maxChars {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxChars]) + "…"
+}
+
+func buildPreviousPayload(v ResearchVersion, snap ResearchSnapshot) json.RawMessage {
+	payload := map[string]any{
+		"version_id":        v.ID,
+		"collected_at":      snap.CollectedAt,
+		"headline":          snap.Headline,
+		"highlights":        snap.Highlights,
+		"records":           snap.Records,
+		"next_period_notes": snap.NextPeriodNotes,
+		"report_excerpt":    truncateRunes(v.Report, 8000),
+	}
+	raw, err := canonicalJSON(payload)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func resetSourceWaivers(sources []ResearchSourceRef) []ResearchSourceRef {
+	if len(sources) == 0 {
+		return nil
+	}
+	out := make([]ResearchSourceRef, 0, len(sources))
+	for _, s := range sources {
+		out = append(out, ResearchSourceRef{
+			ID:       s.ID,
+			URL:      s.URL,
+			Kind:     s.EffectiveKind(),
+			Tool:     s.Tool,
+			Label:    s.Label,
+			Required: s.Required,
+		})
+	}
+	return out
+}
+
 func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (FrozenResearchInput, *ResearchSeries, *ResearchVersion, error) {
 	var version ResearchVersion
 	var series ResearchSeries
@@ -953,11 +1050,7 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 			if !report || in.SeriesID > 0 {
 				return FrozenResearchInput{}, nil, nil, ErrResearch
 			}
-			deps, err := resolveDependencies(ctx, tx, in.ProjectID, []DependencyChoice{{ArtifactID: in.ArtifactID}}, false)
-			if err != nil {
-				return FrozenResearchInput{}, nil, nil, err
-			}
-			return FrozenResearchInput{Title: name, Template: ResearchTemplateV1, SourceArtifactID: in.ArtifactID, Dependencies: deps, ExtraRequirements: in.ExtraRequirements, LegacyNote: "将引用此报告并创建独立研究的第一期。请补录研究对象和关注内容，核实报告中的数据与来源。"}, nil, nil, nil
+			return FrozenResearchInput{}, nil, nil, ErrResearch
 		}
 		in.VersionID = match.Int64
 	}
@@ -973,8 +1066,7 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
  FROM public.research_versions v JOIN public.research_periods p ON p.id=v.period_id
  WHERE v.project_id=$1 AND p.exploration_id=$2 ORDER BY v.id DESC LIMIT 1`, in.ProjectID, in.ExplorationID).
 			Scan(&version.ID, &version.ProjectID, &version.SeriesID, &version.PeriodID, &version.ExplorationID, &version.Revision, &version.SchemaVersion, &version.Data, &version.Report, &version.Digest, &version.Status, &version.Validation, &version.BaselineBlockers, &version.CreatedAt, &version.AcceptedAt, &version.WithdrawnAt); err != nil {
-			frozen, series, version, legacyErr := legacyContinue(ctx, tx, in)
-			return frozen, series, version, legacyErr
+			return FrozenResearchInput{}, nil, nil, ErrResearch
 		}
 	}
 	if version.WithdrawnAt != nil || version.Status == "withdrawn" || version.Status == "rejected" || version.Status == "failed" || version.Status == "draft" {
@@ -993,18 +1085,40 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 	}
 	var snap ResearchSnapshot
 	_ = json.Unmarshal(version.Data, &snap)
-	scope := scopeFromSnapshot(snap)
-	scope = applyScopeChanges(scope, in)
-	allowed, _ := json.Marshal(map[string]any{"add_products": in.AddProducts, "remove_products": in.RemoveProducts, "metric_changes": in.MetricChanges})
+	var scope ResearchScope
+	if version.PeriodID > 0 {
+		var priorRaw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT frozen_input FROM public.research_periods WHERE project_id=$1 AND id=$2`, in.ProjectID, version.PeriodID).Scan(&priorRaw); err == nil {
+			var priorFrozen FrozenResearchInput
+			if json.Unmarshal(priorRaw, &priorFrozen) == nil {
+				scope = priorFrozen.Scope
+				scope.Sources = resetSourceWaivers(priorFrozen.Scope.Sources)
+			}
+		}
+	}
+	if strings.TrimSpace(scope.Objective) == "" {
+		return FrozenResearchInput{}, nil, nil, ErrResearch
+	}
 	deps, err := inheritedDependencies(ctx, tx, in.ProjectID, version.ID)
 	if err != nil {
 		return FrozenResearchInput{}, nil, nil, err
 	}
+	var previous json.RawMessage
+	if scope.EffectiveContinuity() == ResearchContinuityCarryover {
+		previous = buildPreviousPayload(version, snap)
+	}
 	frozen := FrozenResearchInput{
-		Dependencies: deps,
-		SeriesID:     series.ID, PeriodNo: periodNo, Template: series.Template, Title: series.Title,
-		SourceVersionID: version.ID, SourceRevision: version.Revision, Scope: scope, AllowedChanges: allowed,
-		ExtraRequirements: in.ExtraRequirements, Previous: version.Data, CollectedAt: snap.CollectedAt,
+		Dependencies:      deps,
+		SeriesID:          series.ID,
+		PeriodNo:          periodNo,
+		Template:          series.Template,
+		Title:             series.Title,
+		SourceVersionID:   version.ID,
+		SourceRevision:    version.Revision,
+		Scope:             scope,
+		ExtraRequirements: in.ExtraRequirements,
+		Previous:          previous,
+		CollectedAt:       snap.CollectedAt,
 	}
 	if version.ExplorationID != nil {
 		frozen.SourceTaskID = *version.ExplorationID
@@ -1018,88 +1132,35 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 	return frozen, &series, &version, nil
 }
 
-func legacyContinue(ctx context.Context, tx *sql.Tx, in ResearchContinue) (FrozenResearchInput, *ResearchSeries, *ResearchVersion, error) {
-	var project int64
-	var status, goal string
-	var revision int64
-	if err := tx.QueryRowContext(ctx, `SELECT project_id,status,goal,revision FROM public.explorations WHERE id=$1`, in.ExplorationID).Scan(&project, &status, &goal, &revision); err != nil || project != in.ProjectID {
-		return FrozenResearchInput{}, nil, nil, ErrResearch
-	}
-	return FrozenResearchInput{
-		Template: ResearchTemplateV1, SourceTaskID: in.ExplorationID, SourceRevision: revision, ExtraRequirements: in.ExtraRequirements,
-		LegacyNote: "旧任务缺乏结构化数据。可用范围为历史报告引用；产品、指标、单位和来源需要补录或核实，不能把推测数据标为已核实。",
-		Title:      goal,
-	}, &ResearchSeries{ProjectID: in.ProjectID, Title: goal, Template: ResearchTemplateV1}, nil, nil
-}
-
-func scopeFromSnapshot(snap ResearchSnapshot) ResearchScope {
-	scope := ResearchScope{}
-	seenM := map[string]bool{}
-	seenS := map[string]bool{}
-	for _, p := range snap.Products {
-		if p.Status == "removed" {
-			continue
-		}
-		scope.Products = append(scope.Products, ResearchProductRef{ID: p.ID, Name: p.Name})
-		for _, m := range p.Metrics {
-			if !seenM[m.ID] {
-				scope.Metrics = append(scope.Metrics, ResearchMetricRef{ID: m.ID, Name: m.Name})
-				seenM[m.ID] = true
-			}
-			if m.Source.ID != "" && !seenS[m.Source.ID] {
-				scope.Sources = append(scope.Sources, ResearchSourceRef{ID: m.Source.ID, URL: m.Source.URL, Required: m.Required})
-				seenS[m.Source.ID] = true
-			}
-		}
-	}
-	return scope
-}
-
-func applyScopeChanges(scope ResearchScope, in ResearchContinue) ResearchScope {
-	remove := map[string]ResearchProductRef{}
-	for _, p := range in.RemoveProducts {
-		remove[p.ID] = p
-	}
-	kept := scope.Products[:0]
-	for _, p := range scope.Products {
-		if _, ok := remove[p.ID]; !ok {
-			kept = append(kept, p)
-		}
-	}
-	scope.Products = kept
-	for _, p := range in.AddProducts {
-		scope.Products = append(scope.Products, p)
-	}
-	if len(in.MetricChanges) > 0 {
-		scope.Metrics = in.MetricChanges
-	}
-	return scope
-}
-
-func insertLegacyResearchSeries(ctx context.Context, tx *sql.Tx, in ResearchContinue, frozen *FrozenResearchInput) (*ResearchSeries, error) {
-	scope := applyScopeChanges(frozen.Scope, in)
-	if len(scope.Metrics) == 0 && len(in.MetricChanges) > 0 {
-		scope.Metrics = in.MetricChanges
-	}
-	if err := validateScope(scope); err != nil {
-		return nil, fmt.Errorf("%w: structured products and metrics are required before continuing from a legacy source", ErrResearch)
-	}
-	title := strings.TrimSpace(frozen.Title)
-	if title == "" {
-		title = "连续研究"
-	}
+func freezeIndependentInput(ctx context.Context, tx *sql.Tx, project, seriesID int64, extra string) (FrozenResearchInput, *ResearchSeries, error) {
 	var series ResearchSeries
-	if err := tx.QueryRowContext(ctx, `INSERT INTO public.research_series(project_id,title,template) VALUES($1,$2,$3)
- RETURNING id,project_id,title,template,baseline_version_id,created_at`, in.ProjectID, title, ResearchTemplateV1).
+	if err := tx.QueryRowContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).
 		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt); err != nil {
-		return nil, err
+		return FrozenResearchInput{}, nil, err
 	}
-	frozen.SeriesID = series.ID
-	frozen.PeriodNo = 1
-	frozen.Title = series.Title
-	frozen.Template = ResearchTemplateV1
-	frozen.Scope = scope
-	return &series, nil
+	var periodNo int
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(period_no),0)+1 FROM public.research_periods WHERE series_id=$1`, series.ID).Scan(&periodNo); err != nil {
+		return FrozenResearchInput{}, nil, err
+	}
+	var priorRaw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT frozen_input FROM public.research_periods WHERE project_id=$1 AND series_id=$2 ORDER BY period_no DESC LIMIT 1`, project, series.ID).Scan(&priorRaw); err != nil {
+		return FrozenResearchInput{}, nil, err
+	}
+	var priorFrozen FrozenResearchInput
+	if err := json.Unmarshal(priorRaw, &priorFrozen); err != nil {
+		return FrozenResearchInput{}, nil, ErrResearch
+	}
+	scope := priorFrozen.Scope
+	scope.Sources = resetSourceWaivers(priorFrozen.Scope.Sources)
+	return FrozenResearchInput{
+		SeriesID:          series.ID,
+		PeriodNo:          periodNo,
+		Template:          series.Template,
+		Title:             series.Title,
+		Scope:             scope,
+		Dependencies:      priorFrozen.Dependencies,
+		ExtraRequirements: extra,
+	}, &series, nil
 }
 
 func lookupResearchRequest(ctx context.Context, tx *sql.Tx, project int64, key, digest string) (*ResearchPeriod, *ResearchSeries, *Exploration, error) {
@@ -1130,4 +1191,171 @@ func lookupResearchRequest(ctx context.Context, tx *sql.Tx, project int64, key, 
 func requestDigest(v any) string {
 	raw, _ := json.Marshal(v)
 	return researchDigest(raw)
+}
+
+// ResearchPeriodScopePatch updates mutable scope configuration on a period
+// that has not yet been confirmed as an official baseline.
+type ResearchPeriodScopePatch struct {
+	Title             *string             `json:"title,omitempty"`
+	Objective         *string             `json:"objective,omitempty"`
+	DeliverableSpec   *string             `json:"deliverable_spec,omitempty"`
+	Methodology       *string             `json:"methodology,omitempty"`
+	RecordKey         *string             `json:"record_key,omitempty"`
+	ContinuityMode    *string             `json:"continuity_mode,omitempty"`
+	AdvancementMode   *string             `json:"advancement_mode,omitempty"`
+	Sources           []ResearchSourceRef `json:"sources,omitempty"`
+	HasSources        bool                `json:"-"`
+	ExtraRequirements *string             `json:"extra_requirements,omitempty"`
+}
+
+func (s *AegissStore) UpdateResearchPeriodScope(ctx context.Context, project, seriesID, periodID int64, patch ResearchPeriodScopePatch, operator string) (*ResearchPeriod, error) {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var period ResearchPeriod
+	err = tx.QueryRowContext(ctx, `SELECT id,project_id,series_id,period_no,exploration_id,source_exploration_id,source_revision,source_version_id,source_artifact_id,previous_baseline_version_id,frozen_input,frozen_digest,extra_requirements,coalesce(request_key,''),status,created_at
+ FROM public.research_periods WHERE project_id=$1 AND series_id=$2 AND id=$3 FOR UPDATE`, project, seriesID, periodID).
+		Scan(&period.ID, &period.ProjectID, &period.SeriesID, &period.PeriodNo, &period.ExplorationID, &period.SourceExplorationID, &period.SourceRevision, &period.SourceVersionID, &period.SourceArtifactID, &period.PreviousBaselineVersionID, &period.FrozenInput, &period.FrozenDigest, &period.ExtraRequirements, &period.RequestKey, &period.Status, &period.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	var confirmed bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.research_versions WHERE project_id=$1 AND period_id=$2 AND status='confirmed' AND withdrawn_at IS NULL)`, project, periodID).Scan(&confirmed); err != nil {
+		return nil, err
+	}
+	if confirmed {
+		return nil, ErrResearchConflict
+	}
+
+	var frozen FrozenResearchInput
+	if err = json.Unmarshal(period.FrozenInput, &frozen); err != nil {
+		return nil, ErrResearch
+	}
+
+	if patch.Title != nil {
+		title := strings.TrimSpace(*patch.Title)
+		if title == "" || !boundedResearchText(title, MaxResearchTitle) {
+			return nil, ErrResearch
+		}
+		frozen.Title = title
+		if _, err = tx.ExecContext(ctx, `UPDATE public.research_series SET title=$3 WHERE project_id=$1 AND id=$2`, project, seriesID, title); err != nil {
+			return nil, err
+		}
+	}
+	if patch.Objective != nil {
+		frozen.Scope.Objective = strings.TrimSpace(*patch.Objective)
+	}
+	if patch.DeliverableSpec != nil {
+		frozen.Scope.DeliverableSpec = strings.TrimSpace(*patch.DeliverableSpec)
+	}
+	if patch.Methodology != nil {
+		frozen.Scope.Methodology = strings.TrimSpace(*patch.Methodology)
+	}
+	if patch.RecordKey != nil {
+		frozen.Scope.RecordKey = strings.TrimSpace(*patch.RecordKey)
+	}
+	if patch.ContinuityMode != nil {
+		frozen.Scope.ContinuityMode = strings.TrimSpace(*patch.ContinuityMode)
+	}
+	if patch.AdvancementMode != nil {
+		frozen.Scope.AdvancementMode = strings.TrimSpace(*patch.AdvancementMode)
+	}
+	if patch.HasSources || patch.Sources != nil {
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		if operator == "" {
+			operator = "operator"
+		}
+		sources := make([]ResearchSourceRef, 0, len(patch.Sources))
+		for _, src := range patch.Sources {
+			src.ID = strings.TrimSpace(src.ID)
+			src.URL = strings.TrimSpace(src.URL)
+			src.Kind = strings.TrimSpace(src.Kind)
+			src.Tool = strings.TrimSpace(src.Tool)
+			src.Label = strings.TrimSpace(src.Label)
+			src.WaivedReason = strings.TrimSpace(src.WaivedReason)
+			if src.Kind == "" {
+				src.Kind = src.EffectiveKind()
+			}
+			if src.Kind == ResearchSourceKindReference {
+				src.Required = false
+			}
+			if src.Waived {
+				if src.WaivedBy == "" {
+					src.WaivedBy = operator
+				}
+				if src.WaivedAt == "" {
+					src.WaivedAt = nowStr
+				}
+			} else {
+				src.WaivedReason = ""
+				src.WaivedBy = ""
+				src.WaivedAt = ""
+			}
+			sources = append(sources, src)
+		}
+		frozen.Scope.Sources = sources
+	}
+	if patch.ExtraRequirements != nil {
+		extra := strings.TrimSpace(*patch.ExtraRequirements)
+		if !boundedResearchText(extra, MaxResearchInstructions) {
+			return nil, ErrResearch
+		}
+		frozen.ExtraRequirements = extra
+		period.ExtraRequirements = extra
+	}
+	if err = validateScope(frozen.Scope); err != nil {
+		return nil, err
+	}
+
+	raw, err := canonicalJSON(frozen)
+	if err != nil {
+		return nil, err
+	}
+	digest := researchDigest(raw)
+	if _, err = tx.ExecContext(ctx, `UPDATE public.research_periods SET frozen_input=$3,frozen_digest=$4,extra_requirements=$5 WHERE project_id=$1 AND id=$2`,
+		project, periodID, raw, digest, period.ExtraRequirements); err != nil {
+		return nil, err
+	}
+	period.FrozenInput = raw
+	period.FrozenDigest = digest
+	if period.ExplorationID != nil {
+		if exp, err := s.GetExploration(ctx, *period.ExplorationID); err == nil && exp != nil {
+			period.TaskStatus = exp.Status
+			period.TaskRevision = exp.Revision
+			period.CurrentDependencies = exp.Dependencies
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &period, nil
+}
+
+// RevalidateLatestResearchDraft re-runs validation on the latest draft version
+// of a period against its current frozen_input and current-revision receipts.
+func (s *AegissStore) RevalidateLatestResearchDraft(ctx context.Context, project, seriesID, periodID int64) (*ResearchVersion, ResearchValidation, error) {
+	var periodSeriesID int64
+	if err := s.pool.QueryRowContext(ctx, `SELECT series_id FROM public.research_periods WHERE project_id=$1 AND id=$2`, project, periodID).Scan(&periodSeriesID); err != nil {
+		return nil, ResearchValidation{}, err
+	}
+	if periodSeriesID != seriesID {
+		return nil, ResearchValidation{}, ErrResearch
+	}
+	v, err := s.LatestResearchVersion(ctx, project, periodID)
+	if err != nil {
+		return nil, ResearchValidation{}, err
+	}
+	if v.Status != "draft" || v.WithdrawnAt != nil || v.ExplorationID == nil {
+		return nil, ResearchValidation{}, ErrResearchConflict
+	}
+	exp, err := s.GetExploration(ctx, *v.ExplorationID)
+	if err != nil || exp == nil || exp.ProjectID != project || v.Revision != exp.Revision {
+		return nil, ResearchValidation{}, ErrResearchConflict
+	}
+	zeroRepair := int64(0)
+	return s.submitResearch(ctx, project, *v.ExplorationID, v.Data, &zeroRepair, true, v.Report)
 }

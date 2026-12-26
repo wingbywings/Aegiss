@@ -139,3 +139,92 @@ func researchReceiptMatchesExactURL(declared, finalTarget, requestTarget string)
 	key := toolreceipt.URLTarget(u)
 	return key == finalTarget || requestTarget != "" && key == requestTarget
 }
+
+var trustedResearchAPITools = map[string]bool{
+	"kalshi_market":     true,
+	"polymarket_market": true,
+}
+
+func researchReceiptHost(target string) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(target, '#'); idx >= 0 {
+		target = target[:idx]
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return strings.TrimPrefix(host, "www.")
+}
+
+func researchReceiptSameSite(declared, finalTarget, requestTarget string) bool {
+	u, err := url.Parse(strings.TrimSpace(declared))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	rootHost := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	rootHost = strings.TrimPrefix(rootHost, "www.")
+	if !strings.Contains(rootHost, ".") {
+		return false
+	}
+	matchesHost := func(target string) bool {
+		h := researchReceiptHost(target)
+		return h != "" && (h == rootHost || strings.HasSuffix(h, "."+rootHost))
+	}
+	return matchesHost(finalTarget) || (requestTarget != "" && matchesHost(requestTarget))
+}
+
+func researchReceiptMatchesSource(src ResearchSourceRef, tool, finalTarget, requestTarget string, httpStatus *int) bool {
+	httpOK := httpStatus == nil || (*httpStatus >= 200 && *httpStatus < 300)
+	httpStrictOK := httpStatus != nil && *httpStatus >= 200 && *httpStatus < 300
+	switch src.EffectiveKind() {
+	case ResearchSourceKindReference:
+		return true
+	case ResearchSourceKindTool:
+		return src.Tool != "" && tool == src.Tool && httpOK
+	default:
+		if tool == "WebFetch" {
+			return httpStrictOK && researchReceiptMatchesURL(src.URL, finalTarget, requestTarget)
+		}
+		if src.Tool != "" && tool == src.Tool {
+			return httpOK
+		}
+		if trustedResearchAPITools[tool] {
+			return httpStrictOK && researchReceiptSameSite(src.URL, finalTarget, requestTarget)
+		}
+		return false
+	}
+}
+
+func matchResearchSourceForReceipt(sources []ResearchSourceRef, tool, finalTarget, requestTarget string, httpStatus *int) string {
+	if tool == "WebFetch" {
+		return matchResearchSource(sources, finalTarget, requestTarget)
+	}
+	var toolMatch, siteMatch string
+	var toolN, siteN int
+	for _, src := range sources {
+		if src.EffectiveKind() == ResearchSourceKindReference {
+			continue
+		}
+		if src.EffectiveKind() == ResearchSourceKindTool && src.Tool != "" && src.Tool == tool {
+			if researchReceiptMatchesSource(src, tool, finalTarget, requestTarget, httpStatus) {
+				toolMatch, toolN = src.ID, toolN+1
+			}
+			continue
+		}
+		if researchReceiptMatchesSource(src, tool, finalTarget, requestTarget, httpStatus) {
+			siteMatch, siteN = src.ID, siteN+1
+		}
+	}
+	if toolN == 1 {
+		return toolMatch
+	}
+	if toolN == 0 && siteN == 1 {
+		return siteMatch
+	}
+	return ""
+}

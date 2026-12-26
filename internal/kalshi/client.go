@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wingbywings/Aegiss/internal/egressproxy"
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 const (
@@ -169,6 +170,7 @@ func (c *Client) doJSON(ctx context.Context, env, method, apiPath string, query 
 			}
 		}
 
+		toolreceipt.RequestURL(ctx, u.String())
 		resp, err := c.httpClient().Do(req)
 		if err != nil {
 			return nil, err
@@ -181,15 +183,21 @@ func (c *Client) doJSON(ctx context.Context, env, method, apiPath string, query 
 		if len(raw) > maxResponseBytes {
 			return nil, errors.New("kalshi API response exceeded 2 MiB limit")
 		}
+		finalURL := u
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalURL = resp.Request.URL
+		}
 		if resp.StatusCode == http.StatusTooManyRequests && isRead && attempt < attempts-1 {
 			wait := retryAfterDuration(resp.Header.Get("Retry-After"), attempt)
 			select {
 			case <-time.After(wait):
 				continue
 			case <-ctx.Done():
+				toolreceipt.Response(ctx, finalURL, resp.StatusCode, raw)
 				return nil, ctx.Err()
 			}
 		}
+		toolreceipt.Response(ctx, finalURL, resp.StatusCode, raw)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			snippet := strings.TrimSpace(string(raw))
 			if len(snippet) > 500 {

@@ -12,7 +12,7 @@ import (
 )
 
 func m3Config() ResearchPlanConfig {
-	return ResearchPlanConfig{Template: ResearchTemplateV1, Baseline: "latest", Approval: "manual", Instructions: "recheck prices",
+	return ResearchPlanConfig{Template: ResearchTemplateGeneral, Baseline: "latest", Approval: "manual", Instructions: "recheck findings",
 		Schedule: objective.Schedule{Timezone: "UTC", At: "09:00", Weekdays: []int{1}, WindowMinutes: 60, Misfire: "latest"},
 		Limits:   ResearchLimits{Calls: 3, Tokens: 10000, Workers: 2, Concurrent: 1, Minutes: 60}}
 }
@@ -314,7 +314,8 @@ func TestM3OutcomesAndRestore(t *testing.T) {
 		}
 		snap := m2Snapshot(i+2, 1, receipts, nil)
 		if i == 1 {
-			snap.Products[0].Metrics[0].Value = json.RawMessage("20")
+			snap.Headline = "Updated period finding"
+			snap.Records = []map[string]any{{"pair_key": "BTC|48000", "price": 20}}
 		}
 		raw, _ := json.Marshal(snap)
 		other, _, err := s.SubmitResearch(ctx, p.Project, e.ID, raw)

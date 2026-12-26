@@ -5,10 +5,30 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArrowRight, ChevronRight, GitCompare, History, Info, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  CalendarClock,
+  ChevronRight,
+  ExternalLink,
+  GitCompare,
+  History,
+  Info,
+  LayoutDashboard,
+  LayoutGrid,
+  SlidersHorizontal,
+  Table as TableIcon,
+  Trash2,
+} from "lucide-react";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
-import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
+import {
+  BackButton,
+  LineNav,
+  ListPager,
+  ModuleBlock,
+  ModuleCard,
+  usePagedItems,
+} from "@/components/console/detail-layout";
 import { MarkdownFileView } from "@/components/console/markdown-file-view";
 import {
   AlertDialog,
@@ -32,57 +52,95 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
-import type { Interval, Week } from "@/lib/research-brief";
 import {
-  caliberFieldLabel,
+  type AdvancementMode,
+  advancementModeLabel,
+  type ContinuityMode,
+  continuityModeLabel,
+  type Interval,
+  type ResearchSeriesView,
+  resolveResearchSeriesView,
+  type SourceItem,
+  type Week,
+} from "@/lib/research-brief";
+import {
   changeLabel,
   diffKindTone,
   filterResearchDiffItems,
-  formatResearchDelta,
-  formatResearchReceipts,
   formatResearchValue,
-  hasResearchDiffDetails,
-  isLongResearchValue,
+  inferRecordTitle,
+  isHttpUrl,
   issueLabel,
   paginateResearchDiffItems,
-  type ResearchCaliberChange,
   type ResearchDiffItem,
   type ResearchDiffTone,
   type ResearchIssue,
   researchStatusLabel,
-  researchValueLines,
 } from "@/lib/research-diff";
 import { RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 
-import { ResearchAutomation } from "./automation";
+import { ResearchAutomation, ResearchScheduleStatus } from "./automation";
 import { ResearchCreator } from "./create";
+import { ResearchPeriodConfig } from "./period-config";
 
 const RESEARCH_LIST_PAGE_SIZE = 10;
 
 type Series = { id: number; title: string; baseline_version_id?: number; created_at?: string };
 type SeriesSummary = { periods: Period[]; versions: Version[] };
+type ResearchVersionData = {
+  headline?: string;
+  highlights?: string[];
+  collected_at?: string;
+  report_file?: string;
+  records?: Record<string, unknown>[];
+  next_period_notes?: string;
+  checks?: { source_id: string; checked_at: string; status: string; receipt_id?: number; reason?: string }[];
+  evidence?: { receipt_ids?: number[]; fact_ids?: number[] };
+};
 type Period = {
   id: number;
   period_no: number;
   task_status?: string;
   task_revision?: number;
-  frozen_input?: { weekly?: Week; interval?: Interval };
+  extra_requirements?: string;
+  frozen_input?: {
+    title?: string;
+    scope?: {
+      objective?: string;
+      deliverable_spec?: string;
+      methodology?: string;
+      record_key?: string;
+      continuity_mode?: ContinuityMode;
+      advancement_mode?: AdvancementMode;
+      sources?: SourceItem[];
+    };
+    extra_requirements?: string;
+    weekly?: Week;
+    interval?: Interval;
+  };
   exploration_id?: number;
   source_version_id?: number;
   previous_baseline_version_id?: number;
   status: string;
+  created_at?: string;
 };
 type Version = {
   id: number;
   period_id: number;
   revision: number;
   created_at: string;
+  data?: ResearchVersionData;
   report?: string;
   status: string;
   exploration_id?: number;
   baseline_blockers?: ResearchIssue[];
 };
 type Diff = {
+  from_headline?: string;
+  to_headline?: string;
+  from_collected_at?: string;
+  to_collected_at?: string;
+  record_key?: string;
   summary: Record<string, number>;
   items: ResearchDiffItem[];
   checks?: { source_id: string; checked_at: string; status: string; receipt_id?: number; reason?: string }[];
@@ -93,13 +151,51 @@ function ResearchView() {
   const params = useSearchParams();
   const router = useRouter();
   const urlProject = params.get("project");
+  const seriesId = !urlProject || urlProject === projectId ? Number(params.get("series") || 0) : 0;
   useEffect(() => {
     if (!projectId || !urlProject || urlProject === projectId) return;
     router.replace(`/research/?project=${encodeURIComponent(projectId)}`);
   }, [projectId, router, urlProject]);
   if (!projectId) return <EmptyDomain />;
-  return <ResearchPageInner key={`${projectId}-${params.toString()}`} projectId={projectId} />;
+  return <ResearchPageInner key={`${projectId}-${seriesId}`} projectId={projectId} seriesId={seriesId} />;
 }
+
+const TASK_STATUS_BADGE: Record<string, string> = {
+  open: "border-sky-300/80 bg-sky-100/80 text-sky-800 dark:border-sky-400/35 dark:bg-sky-500/20 dark:text-sky-200",
+  achieved:
+    "border-emerald-300/80 bg-emerald-100/80 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200",
+  paused:
+    "border-amber-300/80 bg-amber-100/80 text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200",
+  failed:
+    "border-rose-300/80 bg-rose-100/80 text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200",
+  cancelled:
+    "border-rose-300/80 bg-rose-100/80 text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200",
+};
+
+const VERSION_STATUS_BADGE: Record<string, string> = {
+  confirmed:
+    "border-emerald-300/80 bg-emerald-100/80 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200",
+  accepted: "border-sky-300/80 bg-sky-100/80 text-sky-800 dark:border-sky-400/35 dark:bg-sky-500/20 dark:text-sky-200",
+  validated: "border-sky-300/80 bg-sky-100/80 text-sky-800 dark:border-sky-400/35 dark:bg-sky-500/20 dark:text-sky-200",
+  draft:
+    "border-amber-300/80 bg-amber-100/80 text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200",
+  rejected:
+    "border-rose-300/80 bg-rose-100/80 text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200",
+  failed:
+    "border-rose-300/80 bg-rose-100/80 text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200",
+};
+
+const DIFF_TONE_BADGE: Record<ResearchDiffTone, string> = {
+  positive:
+    "border-emerald-300/80 bg-emerald-100/80 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200",
+  negative:
+    "border-rose-300/80 bg-rose-100/80 text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200",
+  changed:
+    "border-amber-300/80 bg-amber-100/80 text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200",
+  warning:
+    "border-orange-300/80 bg-orange-100/80 text-orange-800 dark:border-orange-400/35 dark:bg-orange-500/20 dark:text-orange-200",
+  neutral: "border-border/70 bg-muted/60 text-muted-foreground dark:bg-muted/30",
+};
 
 function taskStatusLabel(state: string, zh: boolean) {
   const labels: Record<string, [string, string]> = {
@@ -112,7 +208,7 @@ function taskStatusLabel(state: string, zh: boolean) {
   return labels[state]?.[zh ? 0 : 1] ?? state;
 }
 
-function ResearchPageInner({ projectId }: { projectId: string }) {
+function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesId: number }) {
   const params = useSearchParams();
   const router = useRouter();
   const zh = useLocale().locale === "zh";
@@ -134,17 +230,23 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const urlProject = params.get("project");
-  const seriesId = !urlProject || urlProject === projectId ? Number(params.get("series") || 0) : 0;
-  const view = params.get("view");
-  const mode = !seriesId
-    ? "list"
-    : view === "history"
-      ? "history"
-      : view === "results" || params.has("to") || params.has("from")
-        ? "results"
-        : "overview";
+  const paramFrom = params.get("from");
+  const paramTo = params.get("to");
+  const mode: "list" | ResearchSeriesView =
+    seriesId <= 0 ? "list" : resolveResearchSeriesView(params.get("view"), paramTo !== null || paramFrom !== null);
   const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (paramTo !== null) {
+      setTo(paramTo);
+      setError("");
+    }
+    if (paramFrom !== null) {
+      setFrom(paramFrom);
+    } else if (paramTo !== null) {
+      setFrom((prev) => (prev === paramTo ? "" : prev));
+    }
+  }, [paramFrom, paramTo]);
 
   const load = useCallback(async () => {
     if (seriesId <= 0) {
@@ -194,9 +296,11 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
     setFrom((prev) => (results.some((v) => String(v.id) === prev) ? prev : String(prior ?? "")));
     setLoaded(true);
   }, [projectId, seriesId, listPage]);
+
   useEffect(() => {
     void load().catch((e: unknown) => setError(e instanceof Error ? e.message : "error"));
   }, [load]);
+
   useEffect(() => {
     setDiff(undefined);
     setDetailItem(null);
@@ -214,33 +318,52 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
       });
     return () => controller.abort();
   }, [from, to, projectId, loaded]);
+
   useEffect(() => {
-    if (!current || current.baseline_version_id || creating || busy) return;
+    if (!current || creating || busy) return;
     const timer = setInterval(() => {
       if (!document.hidden)
         void load().catch(() => setError(zh ? "读取研究失败，请刷新" : "Refresh to reload research."));
     }, 30000);
     return () => clearInterval(timer);
   }, [current, creating, busy, load, zh]);
+
   const items = useMemo(() => filterResearchDiffItems(diff?.items ?? [], filter, kind), [diff, filter, kind]);
   const paged = useMemo(() => paginateResearchDiffItems(items, page), [items, page]);
   const historyPeriods = useMemo(() => periods.slice().reverse(), [periods]);
   const pagedHistory = usePagedItems(historyPeriods, `${seriesId}-${historyPeriods.length}`);
   const listPages = Math.max(1, Math.ceil(listTotal / RESEARCH_LIST_PAGE_SIZE) || 1);
   const base = `/research/?project=${projectId}&series=${current?.id}`;
+
+  function navigateView(next: ResearchSeriesView) {
+    if (next === "overview") router.push(base);
+    else router.push(`${base}&view=${next}`);
+  }
+
+  const navItems = [
+    { id: "overview", label: t("研究概况", "Overview"), icon: LayoutDashboard },
+    { id: "results", label: t("成果报告与记录", "Report & records"), icon: GitCompare },
+    { id: "config", label: t("研究配置与来源", "Scope & sources"), icon: SlidersHorizontal },
+    { id: "schedule", label: t("周期研究计划", "Recurring schedule"), icon: CalendarClock },
+    { id: "history", label: t("研究历史", "Research history"), icon: History },
+  ];
+
   const first = periods[0];
   const latestPeriod = periods.at(-1);
+  const latestVersion = versions.at(-1);
   const firstResult = versions.findLast((v) => v.period_id === first?.id && v.revision === first.task_revision);
   const selectedVersion = versions.find((v) => String(v.id) === to);
   const selectedPeriod = periods.find((p) => p.id === selectedVersion?.period_id);
+  const activeScope = latestPeriod?.frozen_input?.scope ?? first?.frozen_input?.scope;
   const confirmedCount = versions.filter((v) => v.status === "confirmed").length;
   const readyForReview =
     selectedPeriod?.task_status === "achieved" && selectedPeriod.task_revision === selectedVersion?.revision;
+
   function label(v: Version) {
     const no = periods.find((p) => p.id === v.period_id)?.period_no;
     const state =
       v.id === current?.baseline_version_id
-        ? t("对比基准", "Baseline")
+        ? t("当前基准", "Baseline")
         : v.status === "confirmed"
           ? t("已确认", "Confirmed")
           : researchStatusLabel(v.status, zh);
@@ -254,6 +377,7 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
       new Date(v.created_at).toLocaleDateString()
     );
   }
+
   const selector = "h-10 w-full min-w-0 rounded-lg border bg-background px-2 text-sm";
   const options = versions
     .slice()
@@ -264,6 +388,7 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
       </option>
     ));
   const canReject = selectedVersion && ["validated", "accepted"].includes(selectedVersion.status);
+
   async function accept() {
     if (!to) return;
     setBusy(true);
@@ -294,9 +419,7 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
       });
       await load();
     } catch {
-      setError(
-        t("对比基准或来源可能已变更，请刷新后核对最新成果。", "Check the latest baseline and source, then refresh."),
-      );
+      setError(t("基准或来源可能已变更，请刷新后核对最新成果。", "Check the latest baseline and refresh."));
     } finally {
       setBusy(false);
     }
@@ -337,15 +460,26 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
         </p>
       )}
       {!loaded && !error && <p role="status">{t("读取研究中…", "Loading research…")}</p>}
+
       {loaded && mode === "list" && (
         <>
-          {(listTotal === 0 || creating) && <ResearchCreator project={projectId} />}
+          {(listTotal === 0 || creating) && (
+            <ResearchCreator
+              project={projectId}
+              onCreated={(id) => {
+                setCreating(false);
+                router.push(`/research/?project=${projectId}&series=${id}`);
+              }}
+              onCancel={() => setCreating(false)}
+            />
+          )}
           {listTotal > 0 && (
             <ModuleCard tone="violet" title={t("研究任务", "Research series")}>
               <ul className="space-y-2">
                 {series.map((item) => {
                   const summary = summaries[item.id];
                   const last = summary?.periods.at(-1);
+                  const latestVer = summary?.versions.at(-1);
                   const meta: string[] = [];
                   if (summary) {
                     meta.push(t(`共 ${summary.periods.length} 期`, `${summary.periods.length} periods`));
@@ -354,11 +488,9 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                       if (last.task_status) meta.push(taskStatusLabel(last.task_status, zh));
                     }
                   }
-                  meta.push(
-                    item.baseline_version_id
-                      ? t(`对比基准 V${item.baseline_version_id}`, `Baseline V${item.baseline_version_id}`)
-                      : t("尚未设置对比基准", "No baseline yet"),
-                  );
+                  if (latestVer) {
+                    meta.push(`V${latestVer.id} ${researchStatusLabel(latestVer.status, zh)}`);
+                  }
                   if (item.created_at) {
                     meta.push(
                       t(
@@ -375,6 +507,9 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                       >
                         <div className="min-w-0 space-y-1">
                           <p className="wrap-anywhere font-medium text-sm">{item.title}</p>
+                          {latestVer?.data?.headline && (
+                            <p className="line-clamp-2 text-foreground/80 text-xs">{latestVer.data.headline}</p>
+                          )}
                           <p className="text-muted-foreground text-xs">{meta.join(" · ")}</p>
                         </div>
                         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
@@ -388,7 +523,8 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
           )}
         </>
       )}
-      {loaded && current && mode === "overview" && (
+
+      {loaded && current && mode !== "list" && (
         <>
           <div className="space-y-2">
             <BackButton href={`/research/?project=${projectId}`}>
@@ -404,6 +540,17 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
               />
             </div>
           </div>
+          <LineNav
+            label={t("连续研究二级菜单", "Research sections")}
+            items={navItems}
+            value={mode}
+            onChange={(id) => navigateView(id as ResearchSeriesView)}
+          />
+        </>
+      )}
+
+      {loaded && current && mode === "overview" && (
+        <>
           <ModuleCard tone="sky" title={t("研究概况", "Research overview")}>
             <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
               <ModuleBlock title={t("已执行期数", "Periods run")}>
@@ -430,9 +577,10 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                   <p className="text-muted-foreground">{t("暂无期次", "No periods yet")}</p>
                 )}
               </ModuleBlock>
-              <ModuleBlock title={t("对比基准", "Baseline")}>
-                <p className="font-medium">
-                  {current.baseline_version_id ? `V${current.baseline_version_id}` : t("未设置", "Not set")}
+              <ModuleBlock title={t("延续与推进", "Modes")}>
+                <p className="font-medium text-xs">
+                  {continuityModeLabel(activeScope?.continuity_mode, zh)} ·{" "}
+                  {advancementModeLabel(activeScope?.advancement_mode, zh)}
                 </p>
               </ModuleBlock>
               <ModuleBlock title={t("成果版本", "Result versions")}>
@@ -443,179 +591,269 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
               </ModuleBlock>
             </div>
           </ModuleCard>
-          {current.baseline_version_id ? (
-            <ModuleCard tone="emerald" title={t("当前对比基准", "Current baseline")}>
-              <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-                <p className="text-muted-foreground">
-                  {t(
-                    `当前对比基准为 V${current.baseline_version_id}，可在下方周期研究计划中立即执行或设置定时运行。`,
-                    `V${current.baseline_version_id} is your baseline. Run manually or set up recurring runs in the schedule below.`,
-                  )}
+
+          {latestVersion && latestVersion.status !== "draft" && (
+            <ModuleCard
+              tone="emerald"
+              title={t(`最新成果 · V${latestVersion.id}`, `Latest result · V${latestVersion.id}`)}
+              actions={
+                <Button asChild size="sm">
+                  <Link href={`${base}&view=results&to=${latestVersion.id}`}>
+                    {t("阅读完整报告与记录", "Read full report & records")}
+                  </Link>
+                </Button>
+              }
+            >
+              <div className="space-y-2 text-sm">
+                <p className="font-semibold leading-snug">
+                  {latestVersion.data?.headline || t("已完成本期研究", "Period complete")}
                 </p>
-                <Link
-                  href={`${base}&view=results&to=${current.baseline_version_id}`}
-                  className="shrink-0 font-medium underline"
-                >
-                  {t("查看基准成果", "View baseline")}
-                </Link>
+                {!!latestVersion.data?.highlights?.length && (
+                  <ul className="list-disc space-y-1 pl-5 text-muted-foreground text-xs">
+                    {latestVersion.data.highlights.slice(0, 5).map((h, i) => (
+                      <li key={i}>{h}</li>
+                    ))}
+                  </ul>
+                )}
+                {!!latestVersion.data?.records?.length && (
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      `包含 ${latestVersion.data.records.length} 条结构化记录`,
+                      `Includes ${latestVersion.data.records.length} structured records`,
+                    )}
+                  </p>
+                )}
               </div>
             </ModuleCard>
-          ) : (
-            first && (
-              <FirstPeriodStatus
-                project={projectId}
-                first={first}
-                result={firstResult}
-                review={() => {
-                  if (firstResult) router.push(`${base}&view=results&to=${firstResult.id}`);
-                }}
-              />
-            )
           )}
-          <ResearchAutomation
-            key={`${projectId}-${current.id}-${current.baseline_version_id ?? 0}`}
+
+          {!current.baseline_version_id && first && (
+            <FirstPeriodStatus
+              project={projectId}
+              first={first}
+              result={firstResult}
+              advancementMode={activeScope?.advancement_mode}
+              configHref={`${base}&view=config`}
+              review={() => {
+                if (firstResult) router.push(`${base}&view=results&to=${firstResult.id}`);
+              }}
+            />
+          )}
+
+          <ModuleCard
+            tone="indigo"
+            title={t("每一期情况", "Period status")}
+            actions={
+              <Link href={`${base}&view=history`} className="font-medium text-xs underline">
+                {t("查看研究历史", "View history")}
+              </Link>
+            }
+          >
+            {periods.length === 0 ? (
+              <p className="text-muted-foreground text-xs">{t("暂无期次", "No periods yet")}</p>
+            ) : (
+              <>
+                <ul className="space-y-2 text-sm">
+                  {pagedHistory.items.map((period) => {
+                    const periodVersions = versions.filter((item) => item.period_id === period.id);
+                    const latestVer = periodVersions.at(-1);
+                    const isBaseline = Boolean(latestVer && latestVer.id === current.baseline_version_id);
+                    const blockerCount = latestVer?.baseline_blockers?.length ?? 0;
+                    const resultHref = latestVer
+                      ? `${base}&view=results&to=${latestVer.id}` +
+                        (period.previous_baseline_version_id ? `&from=${period.previous_baseline_version_id}` : "")
+                      : "";
+                    return (
+                      <li
+                        key={period.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">
+                              {t(`第 ${period.period_no} 期`, `Period ${period.period_no}`)}
+                            </span>
+                            {period.task_status && (
+                              <Badge
+                                variant="outline"
+                                className={TASK_STATUS_BADGE[period.task_status] ?? DIFF_TONE_BADGE.neutral}
+                              >
+                                {taskStatusLabel(period.task_status, zh)}
+                              </Badge>
+                            )}
+                            {period.exploration_id && (
+                              <Link
+                                className="text-xs underline"
+                                href={`/tasks/?project=${projectId}&id=${period.exploration_id}`}
+                              >
+                                {t("任务", "Task")} #{period.exploration_id}
+                              </Link>
+                            )}
+                            {period.created_at && (
+                              <span className="text-muted-foreground text-xs tabular-nums">
+                                {new Date(period.created_at).toLocaleString(zh ? "zh-CN" : "en-GB")}
+                              </span>
+                            )}
+                          </div>
+                          {latestVer?.data?.headline && (
+                            <p className="line-clamp-1 text-muted-foreground text-xs">{latestVer.data.headline}</p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {latestVer ? (
+                            <>
+                              <span className="font-mono text-muted-foreground">V{latestVer.id}</span>
+                              <Badge
+                                variant="outline"
+                                className={
+                                  isBaseline
+                                    ? VERSION_STATUS_BADGE.confirmed
+                                    : (VERSION_STATUS_BADGE[latestVer.status] ?? DIFF_TONE_BADGE.neutral)
+                                }
+                              >
+                                {isBaseline ? t("当前基准", "Baseline") : researchStatusLabel(latestVer.status, zh)}
+                              </Badge>
+                              {blockerCount > 0 && (
+                                <Link
+                                  href={`${base}&view=config`}
+                                  className="font-medium text-amber-700 underline dark:text-amber-300"
+                                >
+                                  {t(`${blockerCount} 项阻塞`, `${blockerCount} blockers`)}
+                                </Link>
+                              )}
+                              <Link className="font-medium underline" href={resultHref}>
+                                {t("查看成果", "View result")}
+                              </Link>
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">{t("尚未提交成果", "No result yet")}</span>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <ListPager
+                  page={pagedHistory.page}
+                  pages={pagedHistory.pages}
+                  total={pagedHistory.total}
+                  onPage={pagedHistory.setPage}
+                />
+              </>
+            )}
+          </ModuleCard>
+
+          <ResearchScheduleStatus
             project={projectId}
             series={current.id}
             baseline={current.baseline_version_id}
             suggested={periods[0]?.frozen_input?.interval ?? periods[0]?.frozen_input?.weekly}
-            confirmed={versions.filter((v) => v.status === "confirmed").map((v) => ({ id: v.id, label: label(v) }))}
+            scheduleHref={`${base}&view=schedule`}
           />
-          <ModuleCard tone="violet" title={t("继续查看", "Continue")}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Link
-                href={`${base}&view=history`}
-                className="flex items-start gap-3 rounded-lg border border-background/70 bg-background/75 p-4 transition-colors hover:bg-background dark:border-white/10 dark:bg-background/40"
-              >
-                <History className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 space-y-1">
-                  <p className="font-medium text-sm">{t("研究历史", "Research history")}</p>
-                  <p className="text-muted-foreground text-xs">
-                    {t(
-                      `共 ${periods.length} 期，查看每期任务与成果版本`,
-                      `${periods.length} periods — browse tasks and result versions`,
-                    )}
-                  </p>
-                </div>
-                <ChevronRight className="ml-auto size-4 shrink-0 self-center text-muted-foreground" />
-              </Link>
-              {versions.length > 0 ? (
-                <Link
-                  href={`${base}&view=results`}
-                  className="flex items-start gap-3 rounded-lg border border-background/70 bg-background/75 p-4 transition-colors hover:bg-background dark:border-white/10 dark:bg-background/40"
-                >
-                  <GitCompare className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
-                  <div className="min-w-0 space-y-1">
-                    <p className="font-medium text-sm">{t("查看成果与对比变化", "Review and compare results")}</p>
-                    <p className="text-muted-foreground text-xs">
-                      {t(
-                        `${versions.length} 个成果版本，阅读报告、验收并对比两期差异`,
-                        `${versions.length} versions — read reports, accept and compare changes`,
-                      )}
-                    </p>
-                  </div>
-                  <ChevronRight className="ml-auto size-4 shrink-0 self-center text-muted-foreground" />
-                </Link>
-              ) : (
-                <div className="flex items-start gap-3 rounded-lg border p-4 opacity-60">
-                  <GitCompare className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
-                  <div className="min-w-0 space-y-1">
-                    <p className="font-medium text-sm">{t("查看成果与对比变化", "Review and compare results")}</p>
-                    <p className="text-muted-foreground text-xs">{t("暂无成果", "No results yet")}</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </ModuleCard>
         </>
       )}
-      {loaded && current && mode === "history" && (
-        <>
-          <div className="space-y-2">
-            <BackButton href={base}>{t(`返回 ${current.title}`, `Back to ${current.title}`)}</BackButton>
-            <h2 className="font-semibold text-xl">
-              {t("研究历史", "Research history")} · {periods.length}
-            </h2>
-          </div>
-          {periods.length === 0 ? (
-            <p className="text-muted-foreground text-sm">{t("暂无期次", "No periods yet")}</p>
-          ) : (
-            <ModuleCard tone="indigo" title={t("期次记录", "Period records")}>
-              <ol className="space-y-2 text-sm">
-                {pagedHistory.items.map((period) => {
-                  const periodVersions = versions.filter((item) => item.period_id === period.id);
-                  return (
-                    <li
-                      key={period.id}
-                      className="rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
-                    >
-                      <ModuleBlock title={`${t("第", "Period")} ${period.period_no}`}>
-                        {period.exploration_id ? (
-                          <p>
-                            <Link
-                              className="underline"
-                              href={`/tasks/?project=${projectId}&id=${period.exploration_id}`}
-                            >
-                              {t("任务", "Task")} #{period.exploration_id}
-                            </Link>
-                            {period.source_version_id
-                              ? ` · ${t("来源版本", "Source")} #${period.source_version_id}`
-                              : ""}
-                          </p>
-                        ) : (
-                          period.source_version_id && (
+
+      {loaded && current && mode === "config" && (
+        <ResearchPeriodConfig
+          key={`cfg-${current.id}-${periods.at(-1)?.id ?? 0}-${latestVersionRevisionKey(versions)}`}
+          project={projectId}
+          seriesId={current.id}
+          seriesTitle={current.title}
+          periods={periods}
+          versions={versions}
+          onUpdated={load}
+        />
+      )}
+
+      {loaded && current && mode === "schedule" && (
+        <ResearchAutomation
+          key={`${projectId}-${current.id}-${current.baseline_version_id ?? 0}`}
+          project={projectId}
+          series={current.id}
+          baseline={current.baseline_version_id}
+          suggested={periods[0]?.frozen_input?.interval ?? periods[0]?.frozen_input?.weekly}
+          confirmed={versions
+            .filter((v) => v.status === "confirmed" || v.status === "validated" || v.status === "accepted")
+            .map((v) => ({ id: v.id, label: label(v) }))}
+          onChanged={() => void load()}
+        />
+      )}
+
+      {loaded &&
+        current &&
+        mode === "history" &&
+        (periods.length === 0 ? (
+          <p className="text-muted-foreground text-sm">{t("暂无期次", "No periods yet")}</p>
+        ) : (
+          <ModuleCard tone="indigo" title={`${t("期次记录", "Period records")} · ${periods.length}`}>
+            <ol className="space-y-2 text-sm">
+              {pagedHistory.items.map((period) => {
+                const periodVersions = versions.filter((item) => item.period_id === period.id);
+                return (
+                  <li
+                    key={period.id}
+                    className="rounded-lg border border-background/70 bg-background/75 p-3 dark:border-white/10 dark:bg-background/40"
+                  >
+                    <ModuleBlock title={`${t("第", "Period")} ${period.period_no}`}>
+                      {period.exploration_id && (
+                        <p>
+                          <Link className="underline" href={`/tasks/?project=${projectId}&id=${period.exploration_id}`}>
+                            {t("任务", "Task")} #{period.exploration_id}
+                          </Link>
+                          {period.source_version_id
+                            ? ` · ${t("参考上期", "Previous")} V${period.source_version_id}`
+                            : ""}
+                        </p>
+                      )}
+                      {periodVersions.map((version) => {
+                        const resultHref =
+                          `${base}&view=results&to=${version.id}` +
+                          (period.previous_baseline_version_id ? `&from=${period.previous_baseline_version_id}` : "");
+                        return (
+                          <div key={version.id} className="space-y-0.5 text-xs">
                             <p>
-                              {t("来源版本", "Source")} #{period.source_version_id}
-                            </p>
-                          )
-                        )}
-                        {periodVersions.map((version) => {
-                          const resultHref =
-                            `${base}&view=results&to=${version.id}` +
-                            (period.previous_baseline_version_id ? `&from=${period.previous_baseline_version_id}` : "");
-                          return (
-                            <p key={version.id}>
-                              {t("成果版本", "Result")}{" "}
-                              <Link className="underline" href={resultHref}>
+                              <Link className="font-medium underline" href={resultHref}>
                                 V{version.id}
                               </Link>{" "}
-                              ·{" "}
-                              {version.id === current?.baseline_version_id
-                                ? t("对比基准", "Baseline")
-                                : version.status === "confirmed"
-                                  ? t("已确认", "Confirmed")
-                                  : researchStatusLabel(version.status, zh)}
-                              {!!version.baseline_blockers?.length &&
-                                ` · ${t("阻塞", "Blocked")}: ${version.baseline_blockers
+                              · {researchStatusLabel(version.status, zh)}
+                              {version.data?.headline ? ` · ${version.data.headline}` : ""}
+                            </p>
+                            {!!version.baseline_blockers?.length && (
+                              <p className="text-amber-700 dark:text-amber-300">
+                                {t("阻塞", "Blocked")}:{" "}
+                                {version.baseline_blockers
                                   .slice(0, 5)
                                   .map((item) => issueLabel(item, zh))
-                                  .join(" · ")}`}
-                            </p>
-                          );
-                        })}
-                      </ModuleBlock>
-                    </li>
-                  );
-                })}
-              </ol>
-              <ListPager
-                page={pagedHistory.page}
-                pages={pagedHistory.pages}
-                total={pagedHistory.total}
-                onPage={pagedHistory.setPage}
-              />
-            </ModuleCard>
-          )}
-        </>
-      )}
+                                  .join(" · ")}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </ModuleBlock>
+                  </li>
+                );
+              })}
+            </ol>
+            <ListPager
+              page={pagedHistory.page}
+              pages={pagedHistory.pages}
+              total={pagedHistory.total}
+              onPage={pagedHistory.setPage}
+            />
+          </ModuleCard>
+        ))}
+
       {loaded && current && mode === "results" && (
         <>
-          <div className="space-y-2">
-            <BackButton href={base}>{t(`返回 ${current.title}`, `Back to ${current.title}`)}</BackButton>
-          </div>
           {versions.length === 0 ? (
             <p className="text-muted-foreground text-sm">{t("暂无成果", "No results yet")}</p>
           ) : (
-            <ModuleCard id="research-results" tone="teal" title={t("查看成果与对比变化", "Review and compare results")}>
+            <ModuleCard
+              id="research-results"
+              tone="teal"
+              title={t("成果报告与结构化记录", "Report & structured records")}
+            >
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="min-w-0 space-y-1">
                   <span>{t("查看研究结果", "Result to review")}</span>
@@ -641,110 +879,114 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                   </label>
                 )}
               </div>
-              {from && from === to && (
-                <p>{t("请选择两个不同版本查看变化。", "Choose different versions to see changes.")}</p>
-              )}
-              {selectedVersion?.report && (
-                <ModuleBlock title={t("本期报告", "Period report")}>
-                  <details key={`report-${to}`}>
-                    <summary className="cursor-pointer font-medium">{t("阅读本期报告", "Read report")}</summary>
-                    <div className="mt-2">
-                      <MarkdownFileView
-                        path={t("本期报告.md", "report.md")}
-                        text={selectedVersion.report}
-                        partial={false}
-                      >
-                        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-sm">
-                          {selectedVersion.report}
-                        </pre>
-                      </MarkdownFileView>
+
+              {selectedVersion && (
+                <div className="space-y-3 rounded-xl border bg-background/85 p-4 dark:bg-background/40">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <h3 className="font-semibold text-base leading-snug">
+                        {selectedVersion.data?.headline || t("本期研究结果", "Period result")}
+                      </h3>
+                      {selectedVersion.data?.collected_at && (
+                        <p className="text-muted-foreground text-xs tabular-nums">
+                          {t("采集时间", "Collected at")}: {selectedVersion.data.collected_at}
+                        </p>
+                      )}
                     </div>
-                  </details>
-                </ModuleBlock>
-              )}
-              {canReject && !readyForReview && (
-                <p className="text-muted-foreground text-sm">
-                  {t(
-                    "验收和确认基准需要任务已达成，且成果属于当前修订。",
-                    "Review requires a completed task and a result from its current revision.",
+                    <Badge
+                      variant="outline"
+                      className={VERSION_STATUS_BADGE[selectedVersion.status] ?? DIFF_TONE_BADGE.neutral}
+                    >
+                      {researchStatusLabel(selectedVersion.status, zh)}
+                    </Badge>
+                  </div>
+                  {!!selectedVersion.data?.highlights?.length && (
+                    <ul className="list-disc space-y-1 pl-5 text-sm">
+                      {selectedVersion.data.highlights.map((h, i) => (
+                        <li key={i} className="wrap-anywhere">
+                          {h}
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {selectedVersion?.status === "validated" && (
-                  <Button disabled={busy || !readyForReview} onClick={accept}>
-                    {t("验收本期成果", "Accept this version")}
-                  </Button>
-                )}
-                {selectedVersion?.status === "accepted" && (
-                  <Button disabled={busy || !readyForReview} onClick={confirm}>
-                    {t("将本期设为对比基准", "Set as baseline")}
-                  </Button>
-                )}
-                {canReject && (
-                  <>
-                    <Button variant="outline" disabled={busy} onClick={() => reject(true)}>
-                      {t("要求返工", "Request rework")}
-                    </Button>
-                    <Button variant="ghost" disabled={busy} onClick={() => reject(false)}>
-                      {t("拒绝并保留原基准", "Reject and keep baseline")}
-                    </Button>
-                  </>
-                )}
-              </div>
-              {to && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/report`}>
-                    {t("下载 Markdown", "Download Markdown")}
-                  </a>
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    {to && (
+                      <>
+                        <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/report`}>
+                          {t("下载 Markdown 报告", "Download Markdown")}
+                        </a>
+                        <a className="underline" href={`/api/v1/projects/${projectId}/research/versions/${to}/data`}>
+                          {t("下载 JSON 数据", "Download JSON")}
+                        </a>
+                      </>
+                    )}
+                    {selectedVersion.status === "validated" && (
+                      <Button size="sm" disabled={busy || !readyForReview} onClick={() => void accept()}>
+                        {t("验收本期成果", "Accept")}
+                      </Button>
+                    )}
+                    {selectedVersion.status === "accepted" && (
+                      <Button size="sm" disabled={busy || !readyForReview} onClick={() => void confirm()}>
+                        {t("设为当前基准", "Set as baseline")}
+                      </Button>
+                    )}
+                    {canReject && (
+                      <>
+                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void reject(true)}>
+                          {t("要求返工", "Request rework")}
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void reject(false)}>
+                          {t("拒绝", "Reject")}
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
-            </ModuleCard>
-          )}
-          {diff && (
-            <ModuleCard tone="amber" title={t("对比变化", "Compared changes")}>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-100/80 px-2.5 py-1 font-semibold text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200">
-                  <span>{t("变化", "Changed")}</span>
-                  <span className="tabular-nums">{diff.summary.changed ?? 0}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-background/60 px-2.5 py-1 text-muted-foreground dark:bg-background/30">
-                  <span>{t("未核实", "Unverified")}</span>
-                  <span className="font-medium tabular-nums">{diff.summary.unverified ?? 0}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-background/60 px-2.5 py-1 text-muted-foreground dark:bg-background/30">
-                  <span>{t("已核实无变化", "Verified unchanged")}</span>
-                  <span className="font-medium tabular-nums">{diff.summary.unchanged ?? 0}</span>
-                </span>
-                {(diff.summary.caliber ?? 0) > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-100/80 px-2.5 py-1 font-semibold text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200">
-                    <span>{t("口径变化", "Caliber changed")}</span>
-                    <span className="tabular-nums">{diff.summary.caliber}</span>
-                  </span>
-                )}
-                {(diff.summary.added ?? 0) > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/80 bg-emerald-100/80 px-2.5 py-1 font-semibold text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200">
-                    <span>{t("新增", "Added")}</span>
-                    <span className="tabular-nums">{diff.summary.added}</span>
-                  </span>
-                )}
-                {(diff.summary.removed ?? 0) > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/80 bg-rose-100/80 px-2.5 py-1 font-semibold text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200">
-                    <span>{t("移除", "Removed")}</span>
-                    <span className="tabular-nums">{diff.summary.removed}</span>
-                  </span>
-                )}
-              </div>
-              {!!diff.checks?.length && (
+
+              {!!selectedVersion?.data?.records?.length && (
+                <GenericRecordsViewer
+                  records={selectedVersion.data.records}
+                  recordKey={selectedPeriod?.frozen_input?.scope?.record_key}
+                  zh={zh}
+                />
+              )}
+
+              {selectedVersion?.report && (
+                <ModuleBlock title={t("完整研究报告", "Full Markdown report")}>
+                  <div className="rounded-lg border bg-background/90 p-3 dark:bg-background/50">
+                    <MarkdownFileView
+                      path={selectedVersion.data?.report_file || t("本期报告.md", "report.md")}
+                      text={selectedVersion.report}
+                      partial={false}
+                    >
+                      <pre className="max-h-[40rem] overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-sm">
+                        {selectedVersion.report}
+                      </pre>
+                    </MarkdownFileView>
+                  </div>
+                </ModuleBlock>
+              )}
+
+              {selectedVersion?.data?.next_period_notes && (
+                <ModuleBlock title={t("留给下期的关注项", "Notes for next period")}>
+                  <p className="whitespace-pre-wrap break-words text-sm">{selectedVersion.data.next_period_notes}</p>
+                </ModuleBlock>
+              )}
+
+              {!!selectedVersion?.data?.checks?.length && (
                 <details className="group rounded-lg border border-border/60 bg-background/60 px-3 py-2 text-xs dark:bg-background/30">
                   <summary className="flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
                     <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
                     <span>
-                      {t(`来源核查记录（${diff.checks.length} 条）`, `Source checks (${diff.checks.length})`)}
+                      {t(
+                        `来源核查记录（${selectedVersion.data.checks.length} 条）`,
+                        `Source checks (${selectedVersion.data.checks.length})`,
+                      )}
                     </span>
                   </summary>
                   <ul className="mt-2.5 list-disc space-y-1 border-border/60 border-t pt-2 pl-5 text-muted-foreground">
-                    {diff.checks.map((check) => (
+                    {selectedVersion.data.checks.map((check) => (
                       <li key={`${check.source_id}-${check.checked_at}`} className="wrap-anywhere">
                         {check.source_id} · {check.checked_at} · {check.status}
                         {check.receipt_id ? ` · ${t("回执", "Receipt")} #${check.receipt_id}` : ""}
@@ -754,51 +996,85 @@ function ResearchPageInner({ projectId }: { projectId: string }) {
                   </ul>
                 </details>
               )}
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  className="min-w-0 flex-1"
-                  value={filter}
-                  onChange={(e) => {
-                    setFilter(e.target.value);
-                    setPage(0);
-                  }}
-                  placeholder={t("按研究对象或关注内容筛选", "Filter by subject or measure")}
-                />
-                <select
-                  aria-label={t("变化类型", "Change kind")}
-                  className={`${selector} sm:w-52 sm:shrink-0`}
-                  value={kind}
-                  onChange={(e) => {
-                    setKind(e.target.value);
-                    setPage(0);
-                  }}
-                >
-                  <option value="">{t("全部变化类型", "All change types")}</option>
-                  {Array.from(new Set(diff.items.map((v) => v.kind))).map((k) => (
-                    <option key={k} value={k}>
-                      {changeLabel(k, zh)}
-                    </option>
-                  ))}
-                </select>
+            </ModuleCard>
+          )}
+
+          {from && from !== to && diff && (
+            <ModuleCard tone="amber" title={t("跨期变化对比", "Version comparison")}>
+              {(diff.from_headline || diff.to_headline) && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-background/70 p-3 text-xs dark:bg-background/35">
+                  <span className="wrap-anywhere text-muted-foreground">{diff.from_headline || `V${from}`}</span>
+                  <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="wrap-anywhere font-medium text-foreground">{diff.to_headline || `V${to}`}</span>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/80 bg-emerald-100/80 px-2.5 py-1 font-semibold text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200">
+                  <span>{t("新增", "Added")}</span>
+                  <span className="tabular-nums">{diff.summary.added ?? 0}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-100/80 px-2.5 py-1 font-semibold text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200">
+                  <span>{t("有变化", "Changed")}</span>
+                  <span className="tabular-nums">{diff.summary.changed ?? 0}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-300/80 bg-rose-100/80 px-2.5 py-1 font-semibold text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200">
+                  <span>{t("移除", "Removed")}</span>
+                  <span className="tabular-nums">{diff.summary.removed ?? 0}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-background/60 px-2.5 py-1 text-muted-foreground dark:bg-background/30">
+                  <span>{t("无变化", "Unchanged")}</span>
+                  <span className="font-medium tabular-nums">{diff.summary.unchanged ?? 0}</span>
+                </span>
               </div>
-              {!items.length && <p>{t("没有匹配的差异项", "No matching differences")}</p>}
-              {!!items.length && (
+              {diff.items.length > 0 ? (
+                <>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      className="min-w-0 flex-1"
+                      value={filter}
+                      onChange={(e) => {
+                        setFilter(e.target.value);
+                        setPage(0);
+                      }}
+                      placeholder={t("按记录键、标题或字段筛选", "Filter by key, title or field")}
+                    />
+                    <select
+                      aria-label={t("变化类型", "Change kind")}
+                      className={`${selector} sm:w-44 sm:shrink-0`}
+                      value={kind}
+                      onChange={(e) => {
+                        setKind(e.target.value);
+                        setPage(0);
+                      }}
+                    >
+                      <option value="">{t("全部类型", "All kinds")}</option>
+                      {Array.from(new Set(diff.items.map((v) => v.kind))).map((k) => (
+                        <option key={k} value={k}>
+                          {changeLabel(k, zh)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-2.5">
+                    {paged.items.map((item) => (
+                      <ResearchDiffCard
+                        key={`${item.kind}-${item.key}`}
+                        item={item}
+                        zh={zh}
+                        onOpenDetail={() => setDetailItem(item)}
+                      />
+                    ))}
+                  </div>
+                  <ListPager page={paged.page} pages={paged.pages} total={paged.total} onPage={setPage} />
+                </>
+              ) : (
                 <p className="text-muted-foreground text-xs">
-                  {t(`共 ${items.length} 项`, `${items.length} items`)}
-                  {paged.pages > 1 ? ` · ${paged.page + 1} / ${paged.pages}` : ""}
+                  {t(
+                    "两期未提供可按键对比的 records 数组，请直接对照上方报告结论。",
+                    "No keyed records array to diff. Compare the reports above directly.",
+                  )}
                 </p>
               )}
-              <div className="space-y-2.5">
-                {paged.items.map((item) => (
-                  <ResearchDiffCard
-                    key={`${item.product_id}-${item.metric_id}-${item.kind}`}
-                    item={item}
-                    zh={zh}
-                    onOpenDetail={() => setDetailItem(item)}
-                  />
-                ))}
-              </div>
-              <ListPager page={paged.page} pages={paged.pages} total={paged.total} onPage={setPage} />
               <ResearchDiffDetailDialog
                 item={detailItem}
                 open={Boolean(detailItem)}
@@ -823,39 +1099,192 @@ export default function ResearchPage() {
   );
 }
 
-const DIFF_TONE_BADGE: Record<ResearchDiffTone, string> = {
-  positive:
-    "border-emerald-300/80 bg-emerald-100/80 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200",
-  negative:
-    "border-rose-300/80 bg-rose-100/80 text-rose-800 dark:border-rose-400/35 dark:bg-rose-500/20 dark:text-rose-200",
-  changed:
-    "border-amber-300/80 bg-amber-100/80 text-amber-900 dark:border-amber-400/35 dark:bg-amber-500/20 dark:text-amber-200",
-  warning:
-    "border-orange-300/80 bg-orange-100/80 text-orange-800 dark:border-orange-400/35 dark:bg-orange-500/20 dark:text-orange-200",
-  neutral: "border-border/70 bg-muted/60 text-muted-foreground dark:bg-muted/30",
-};
+function GenericValue({ value, zh }: { value: unknown; zh: boolean }) {
+  if (value == null || value === "") return <span className="text-muted-foreground">—</span>;
+  if (isHttpUrl(value)) {
+    return (
+      <a
+        href={value}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1 break-all font-medium text-primary underline underline-offset-2 hover:opacity-80"
+      >
+        <span>{value}</span>
+        <ExternalLink className="size-3 shrink-0" />
+      </a>
+    );
+  }
+  if (typeof value === "boolean") return <span>{value ? (zh ? "是" : "Yes") : zh ? "否" : "No"}</span>;
+  if (typeof value === "number" || typeof value === "string") {
+    return <span className="wrap-anywhere whitespace-pre-wrap">{String(value)}</span>;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return <span className="text-muted-foreground">[]</span>;
+    const allObjects = value.every((item) => item && typeof item === "object" && !Array.isArray(item));
+    if (allObjects) {
+      return (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(value as Record<string, unknown>[]).map((obj, idx) => (
+            <div key={idx} className="rounded-lg border bg-muted/30 p-2.5 text-xs">
+              <GenericObjectGrid obj={obj} zh={zh} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {value.map((item, idx) => (
+          <Badge key={idx} variant="secondary" className="wrap-anywhere font-normal">
+            <GenericValue value={item} zh={zh} />
+          </Badge>
+        ))}
+      </div>
+    );
+  }
+  if (typeof value === "object") {
+    return (
+      <div className="rounded-lg border bg-muted/25 p-2.5 text-xs">
+        <GenericObjectGrid obj={value as Record<string, unknown>} zh={zh} />
+      </div>
+    );
+  }
+  return <span className="wrap-anywhere">{formatResearchValue(value)}</span>;
+}
 
-const DIFF_TONE_BORDER: Record<ResearchDiffTone, string> = {
-  positive: "border-l-emerald-500/80",
-  negative: "border-l-rose-500/80",
-  changed: "border-l-amber-500/80",
-  warning: "border-l-orange-500/80",
-  neutral: "border-l-muted-foreground/35",
-};
-
-function ResearchDiffTitle({ item }: { item: ResearchDiffItem }) {
-  const productLabel = item.product_name ?? item.product_id;
-  const metricLabel = item.metric_id ? (item.metric_name ?? item.metric_id) : undefined;
+function GenericObjectGrid({ obj, zh }: { obj: Record<string, unknown>; zh: boolean }) {
+  const entries = Object.entries(obj).filter(([k]) => k !== "evidence");
   return (
-    <span className="wrap-anywhere min-w-0 font-semibold text-[15px] text-foreground leading-snug sm:text-base">
-      {productLabel}
-      {metricLabel && (
-        <>
-          <span className="mx-1.5 font-normal text-muted-foreground/70">/</span>
-          {metricLabel}
-        </>
-      )}
-    </span>
+    <dl className="grid gap-x-3 gap-y-1.5 sm:grid-cols-[minmax(90px,auto)_1fr]">
+      {entries.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="font-medium text-muted-foreground text-xs">{k}</dt>
+          <dd className="min-w-0 text-xs">
+            <GenericValue value={v} zh={zh} />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function GenericRecordsViewer({
+  records,
+  recordKey,
+  zh,
+}: {
+  records: Record<string, unknown>[];
+  recordKey?: string;
+  zh: boolean;
+}) {
+  const t = (a: string, b: string) => (zh ? a : b);
+  const [query, setQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter((rec) => JSON.stringify(rec).toLowerCase().includes(q));
+  }, [records, query]);
+  const paged = usePagedItems(filtered, `${records.length}-${query}`);
+  const tableColumns = useMemo(() => {
+    const cols: string[] = [];
+    for (const rec of records.slice(0, 10)) {
+      for (const k of Object.keys(rec)) {
+        if (k !== "evidence" && !cols.includes(k) && cols.length < 8) cols.push(k);
+      }
+    }
+    return cols;
+  }, [records]);
+
+  return (
+    <ModuleBlock title={t(`结构化记录（${records.length} 条）`, `Structured records (${records.length})`)}>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="min-w-[180px] flex-1"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("搜索记录中的任意字段、链接或关键词…", "Search any field, URL, or keyword…")}
+          />
+          <div className="flex rounded-md border p-0.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={viewMode === "cards" ? "secondary" : "ghost"}
+              className="h-7 px-2"
+              onClick={() => setViewMode("cards")}
+            >
+              <LayoutGrid className="size-3.5" />
+              {t("卡片", "Cards")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={viewMode === "table" ? "secondary" : "ghost"}
+              className="h-7 px-2"
+              onClick={() => setViewMode("table")}
+            >
+              <TableIcon className="size-3.5" />
+              {t("表格", "Table")}
+            </Button>
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <p className="text-muted-foreground text-xs">{t("没有匹配的记录", "No matching records")}</p>
+        ) : viewMode === "cards" ? (
+          <div className="space-y-3">
+            {paged.items.map((rec, idx) => {
+              const fallback =
+                recordKey && rec[recordKey] != null ? String(rec[recordKey]) : `#${paged.page * 10 + idx + 1}`;
+              const title = inferRecordTitle(rec, fallback);
+              return (
+                <article
+                  key={idx}
+                  className="space-y-2.5 rounded-xl border bg-background/90 p-4 shadow-xs dark:bg-background/45"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="wrap-anywhere font-semibold text-sm">{title}</h4>
+                    {recordKey && rec[recordKey] != null && (
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        {String(rec[recordKey])}
+                      </Badge>
+                    )}
+                  </div>
+                  <GenericObjectGrid obj={rec} zh={zh} />
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border bg-background/90">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b bg-muted/50">
+                <tr>
+                  {tableColumns.map((col) => (
+                    <th key={col} className="whitespace-nowrap px-3 py-2 font-medium text-muted-foreground">
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {paged.items.map((rec, idx) => (
+                  <tr key={idx}>
+                    {tableColumns.map((col) => (
+                      <td key={col} className="max-w-xs px-3 py-2 align-top">
+                        <GenericValue value={rec[col]} zh={zh} />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <ListPager page={paged.page} pages={paged.pages} total={paged.total} onPage={paged.setPage} />
+      </div>
+    </ModuleBlock>
   );
 }
 
@@ -870,176 +1299,40 @@ function ResearchDiffCard({
 }) {
   const t = (a: string, b: string) => (zh ? a : b);
   const tone = diffKindTone(item.kind);
-  const showDetail = hasResearchDiffDetails(item);
   return (
-    <article className="min-w-0 space-y-2.5 rounded-xl border border-background/70 bg-background/85 p-3.5 shadow-xs transition-colors sm:p-4 dark:border-white/10 dark:bg-background/45">
+    <article className="min-w-0 space-y-2 rounded-xl border border-background/70 bg-background/85 p-3.5 shadow-xs dark:border-white/10 dark:bg-background/45">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <ResearchDiffTitle item={item} />
-          <Badge variant="outline" className={DIFF_TONE_BADGE[tone]}>
-            {changeLabel(item.kind, zh)}
-          </Badge>
-        </div>
-        {showDetail && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 shrink-0 gap-1 px-2 text-muted-foreground text-xs hover:text-foreground"
-            onClick={onOpenDetail}
-          >
-            <Info className="size-3.5" />
-            {t("详情", "Details")}
-          </Button>
-        )}
-      </div>
-      {item.kind === "caliber" && (
-        <ResearchCaliberChanges changes={item.caliber_changes} reason={item.reason} zh={zh} />
-      )}
-      <ResearchDiffValues
-        oldValue={item.old_value}
-        newValue={item.new_value}
-        absolute={item.absolute}
-        percent={item.percent}
-        tone={tone}
-        zh={zh}
-      />
-    </article>
-  );
-}
-
-function ResearchCaliberChanges({
-  changes,
-  reason,
-  zh,
-}: {
-  changes?: ResearchCaliberChange[];
-  reason?: string;
-  zh: boolean;
-}) {
-  const t = (a: string, b: string) => (zh ? a : b);
-  if (changes?.length) {
-    return (
-      <div className="min-w-0 space-y-1.5 rounded-lg border border-amber-300/60 border-l-2 border-l-amber-500/80 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-400/25 dark:bg-amber-500/10">
-        <p className="font-medium text-amber-900 dark:text-amber-200">{t("口径变化明细", "Caliber changes")}</p>
-        <ul className="space-y-1">
-          {changes.map((change) => (
-            <li key={change.field} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-foreground">
-              <span className="font-medium text-amber-900/90 dark:text-amber-200/90">
-                {caliberFieldLabel(change.field, zh)}:
-              </span>
-              <span className="wrap-anywhere text-muted-foreground">{change.old || "—"}</span>
-              <ArrowRight className="size-3 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-              <span className="wrap-anywhere font-semibold text-foreground">{change.new || "—"}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
-  }
-  if (!reason) return null;
-  return (
-    <div className="min-w-0 rounded-lg border border-amber-300/60 border-l-2 border-l-amber-500/80 bg-amber-50/70 px-3 py-2 text-amber-900 text-xs dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
-      <p className="wrap-anywhere whitespace-pre-wrap">{reason}</p>
-    </div>
-  );
-}
-
-function ResearchDiffValues({
-  oldValue,
-  newValue,
-  absolute,
-  percent,
-  tone = "neutral",
-  expanded = false,
-  zh,
-}: {
-  oldValue: unknown;
-  newValue: unknown;
-  absolute?: string;
-  percent?: string;
-  tone?: ResearchDiffTone;
-  expanded?: boolean;
-  zh: boolean;
-}) {
-  const oldText = formatResearchValue(oldValue);
-  const newText = formatResearchValue(newValue);
-  const same = oldText === newText;
-  const long = isLongResearchValue(oldText) || isLongResearchValue(newText);
-  const deltaText = formatResearchDelta(absolute, percent);
-  const deltaBadge = deltaText ? (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-semibold text-xs tabular-nums ${DIFF_TONE_BADGE[tone]}`}
-    >
-      {deltaText}
-    </span>
-  ) : null;
-  const containerClass = `min-w-0 rounded-lg border-l-2 bg-muted/35 px-3.5 py-2.5 dark:bg-muted/25 ${DIFF_TONE_BORDER[tone]}`;
-
-  if (!long) {
-    return (
-      <div className={containerClass}>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-          {same ? (
-            <span className="wrap-anywhere font-medium text-[15px] text-foreground tabular-nums">{oldText}</span>
-          ) : (
-            <>
-              <span className="wrap-anywhere text-muted-foreground text-sm tabular-nums">{oldText}</span>
-              <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-              <span className="wrap-anywhere font-semibold text-base text-foreground tabular-nums">{newText}</span>
-            </>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="wrap-anywhere font-semibold text-sm">{item.title ?? item.key}</span>
+            <Badge variant="outline" className={DIFF_TONE_BADGE[tone]}>
+              {changeLabel(item.kind, zh)}
+            </Badge>
+          </div>
+          {item.title && item.title !== item.key && (
+            <p className="font-mono text-muted-foreground text-xs">{item.key}</p>
           )}
-          {deltaBadge}
         </div>
+        <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={onOpenDetail}>
+          <Info className="size-3.5" />
+          {t("详情", "Details")}
+        </Button>
       </div>
-    );
-  }
-  return (
-    <div className={`space-y-2 ${containerClass}`}>
-      {deltaBadge && <div>{deltaBadge}</div>}
-      {same ? (
-        <ResearchValueBlock text={oldText} expanded={expanded} />
-      ) : (
-        <div className="grid gap-2 sm:grid-cols-2">
-          <ResearchValueBlock label={zh ? "对照" : "Baseline"} text={oldText} muted expanded={expanded} />
-          <ResearchValueBlock label={zh ? "本期" : "Current"} text={newText} expanded={expanded} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ResearchValueBlock({
-  label,
-  text,
-  muted = false,
-  expanded = false,
-}: {
-  label?: string;
-  text: string;
-  muted?: boolean;
-  expanded?: boolean;
-}) {
-  const lines = researchValueLines(text);
-  const heightClass = expanded ? "max-h-64" : "max-h-36";
-  const textClass = muted ? "text-muted-foreground text-xs" : "text-foreground text-sm font-medium";
-  return (
-    <div
-      className={`min-w-0 rounded-md p-2 ${muted ? "bg-background/50 dark:bg-background/20" : "bg-background/85 shadow-2xs dark:bg-background/40"}`}
-    >
-      {label && <p className="mb-1 text-muted-foreground text-xs">{label}</p>}
-      {lines.length > 1 ? (
-        <ul className={`${heightClass} list-disc space-y-1 overflow-auto pl-5 ${textClass}`}>
-          {lines.map((line) => (
-            <li className="wrap-anywhere" key={line}>
-              {line}
+      {!!item.field_changes?.length && (
+        <ul className="space-y-1 rounded-lg bg-muted/35 p-2.5 text-xs">
+          {item.field_changes.slice(0, 6).map((fc) => (
+            <li key={fc.field} className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-muted-foreground">{fc.field}:</span>
+              <span className="wrap-anywhere text-muted-foreground">{formatResearchValue(fc.old_value)}</span>
+              <ArrowRight className="size-3 shrink-0 text-muted-foreground/70" />
+              <span className="wrap-anywhere font-medium text-foreground">
+                <GenericValue value={fc.new_value} zh={zh} />
+              </span>
             </li>
           ))}
         </ul>
-      ) : (
-        <p className={`wrap-anywhere ${heightClass} overflow-auto whitespace-pre-wrap ${textClass}`}>{text}</p>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -1057,102 +1350,29 @@ function ResearchDiffDetailDialog({
   const t = (a: string, b: string) => (zh ? a : b);
   if (!item) return null;
   const tone = diffKindTone(item.kind);
-  const idParts: string[] = [];
-  if (item.product_name && item.product_name !== item.product_id) {
-    idParts.push(`${t("对象 ID", "Subject ID")}: ${item.product_id}`);
-  }
-  if (item.metric_id && item.metric_name && item.metric_name !== item.metric_id) {
-    idParts.push(`${t("指标 ID", "Metric ID")}: ${item.metric_id}`);
-  }
-  const hasCollectedAt = Boolean(item.old_collected_at || item.new_collected_at);
-  const hasSources = Boolean(item.old_source || item.new_source);
-  const hasMeta =
-    hasCollectedAt ||
-    Boolean(item.new_status) ||
-    Boolean(item.reason) ||
-    hasSources ||
-    Boolean(item.old_receipts?.length) ||
-    Boolean(item.new_receipts?.length);
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl" dismissOnOutsideClick>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl" dismissOnOutsideClick>
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2 pr-8">
-            <DialogTitle className="min-w-0 leading-snug">
-              <ResearchDiffTitle item={item} />
-            </DialogTitle>
+            <DialogTitle className="min-w-0 leading-snug">{item.title || item.key}</DialogTitle>
             <Badge variant="outline" className={DIFF_TONE_BADGE[tone]}>
               {changeLabel(item.kind, zh)}
             </Badge>
           </div>
-          {idParts.length > 0 && <DialogDescription className="text-xs">{idParts.join(" · ")}</DialogDescription>}
+          <DialogDescription className="font-mono text-xs">{item.key}</DialogDescription>
         </DialogHeader>
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <h3 className="font-medium text-muted-foreground text-xs">{t("数值对比", "Value comparison")}</h3>
-            <ResearchDiffValues
-              oldValue={item.old_value}
-              newValue={item.new_value}
-              absolute={item.absolute}
-              percent={item.percent}
-              tone={tone}
-              expanded
-              zh={zh}
-            />
-          </div>
-          {!!item.caliber_changes?.length && <ResearchCaliberChanges changes={item.caliber_changes} zh={zh} />}
-          {hasMeta && (
-            <div className="space-y-2 border-border/60 border-t pt-3">
-              <h3 className="font-medium text-muted-foreground text-xs">
-                {t("核验与来源详情", "Verification and source details")}
-              </h3>
-              <dl className="grid gap-3 text-xs sm:grid-cols-2">
-                {hasCollectedAt && (
-                  <div className="space-y-0.5">
-                    <dt className="text-muted-foreground">{t("采集时间", "Collected at")}</dt>
-                    <dd className="wrap-anywhere text-foreground">
-                      {item.old_collected_at ?? "—"} → {item.new_collected_at ?? "—"}
-                    </dd>
-                  </div>
-                )}
-                {item.new_status && (
-                  <div className="space-y-0.5">
-                    <dt className="text-muted-foreground">{t("本期状态", "Current status")}</dt>
-                    <dd className="wrap-anywhere text-foreground">{changeLabel(item.new_status, zh)}</dd>
-                  </div>
-                )}
-                {item.reason && (
-                  <div className="space-y-0.5 sm:col-span-2">
-                    <dt className="text-muted-foreground">{t("变化说明", "Reason")}</dt>
-                    <dd className="wrap-anywhere whitespace-pre-wrap text-foreground">{item.reason}</dd>
-                  </div>
-                )}
-                {hasSources && (
-                  <div className="space-y-0.5 sm:col-span-2">
-                    <dt className="text-muted-foreground">{t("数据来源", "Source")}</dt>
-                    <dd className="wrap-anywhere text-foreground">
-                      {item.old_source ?? "—"} → {item.new_source ?? "—"}
-                    </dd>
-                  </div>
-                )}
-                {!!item.old_receipts?.length && (
-                  <div className="space-y-0.5">
-                    <dt className="text-muted-foreground">{t("上期回执", "Previous receipts")}</dt>
-                    <dd className="wrap-anywhere text-foreground tabular-nums">
-                      {formatResearchReceipts(item.old_receipts)}
-                    </dd>
-                  </div>
-                )}
-                {!!item.new_receipts?.length && (
-                  <div className="space-y-0.5">
-                    <dt className="text-muted-foreground">{t("本期回执", "Current receipts")}</dt>
-                    <dd className="wrap-anywhere text-foreground tabular-nums">
-                      {formatResearchReceipts(item.new_receipts)}
-                    </dd>
-                  </div>
-                )}
-              </dl>
+        <div className="grid gap-4 md:grid-cols-2">
+          {item.old_record && (
+            <div className="space-y-1.5 rounded-lg border p-3">
+              <h3 className="font-medium text-muted-foreground text-xs">{t("上期记录", "Previous record")}</h3>
+              <GenericObjectGrid obj={item.old_record} zh={zh} />
+            </div>
+          )}
+          {item.new_record && (
+            <div className="space-y-1.5 rounded-lg border p-3">
+              <h3 className="font-medium text-muted-foreground text-xs">{t("本期记录", "Current record")}</h3>
+              <GenericObjectGrid obj={item.new_record} zh={zh} />
             </div>
           )}
         </div>
@@ -1234,8 +1454,8 @@ function DeleteResearchSeries({
                   "Stop the following tasks before deleting this research series.",
                 )
               : t(
-                  "将永久删除该连续研究的期次、成果版本、对比记录和周期计划。已创建的任务会保留在任务列表中。此操作无法撤销。",
-                  "This permanently deletes the series, its periods, result versions, baseline history and schedule. Created tasks stay in the task list. This cannot be undone.",
+                  "将永久删除该连续研究的期次、成果版本、记录和周期计划。已创建的任务会保留在任务列表中。此操作无法撤销。",
+                  "This permanently deletes the series, its periods, result versions, and schedule. Created tasks stay in the task list. This cannot be undone.",
                 )}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -1268,31 +1488,43 @@ function DeleteResearchSeries({
   );
 }
 
+function latestVersionRevisionKey(versions: Version[]) {
+  const last = versions.at(-1);
+  return last ? `${last.id}-${last.status}` : "none";
+}
+
 function FirstPeriodStatus({
   project,
   first,
   result,
+  advancementMode,
+  configHref,
   review,
 }: {
   project: string;
   first: Period;
   result?: Version;
+  advancementMode?: string;
+  configHref: string;
   review: () => void;
 }) {
   const zh = useLocale().locale === "zh";
   const t = (a: string, b: string) => (zh ? a : b);
   const state = first.task_status ?? "";
   const blocked = result?.baseline_blockers ?? [];
-  const ready = state === "achieved" && (result?.status === "validated" || result?.status === "accepted");
-  const restart = ["cancelled", "failed", "achieved"].includes(state);
+  const isManual = advancementMode === "manual";
+  const ready = isManual && state === "achieved" && (result?.status === "validated" || result?.status === "accepted");
   const action = ready
     ? result?.status === "accepted"
       ? t("核对后将本期设为对比基准。", "Review and set the baseline.")
       : t("先验收本期成果，再将本期设为对比基准。", "Accept this result, then set it as the baseline.")
-    : state === "paused"
-      ? t("请先恢复任务。", "Resume the task first.")
-      : restart
-        ? t("请打开任务，检查执行记录后重启并补齐成果。", "Check the task history and restart to complete the result.")
+    : !isManual
+      ? t(
+          "自动推进模式：本期任务达成并通过校验后，将自动生效并激活后续周期计划。",
+          "Auto-advance mode: once period 1 validates and completes, it advances automatically and activates schedules.",
+        )
+      : state === "paused"
+        ? t("请先恢复任务。", "Resume the task first.")
         : t(
             "任务达成并通过校验后，才能验收并确认对比基准。",
             "Complete the task and validate the result before accepting and confirming the baseline.",
@@ -1310,8 +1542,8 @@ function FirstPeriodStatus({
         <div className="space-y-1 text-amber-800 dark:text-amber-300">
           <p>
             {t(
-              `有 ${blocked.length} 项校验问题。请让 Agent 对照本期研究范围和回执修正后重新提交。`,
-              `${blocked.length} validation issues. Ask the agent to correct the submission using this period’s scope and receipts.`,
+              `有 ${blocked.length} 项校验问题。可在「研究配置与来源」中调整来源类型/豁免并重校验，或让 Agent 修正后重新提交。`,
+              `${blocked.length} validation issues. Adjust source configuration or ask the agent to resubmit.`,
             )}
           </p>
           <ul className="list-disc pl-5">
@@ -1321,17 +1553,6 @@ function FirstPeriodStatus({
               </li>
             ))}
           </ul>
-          <details>
-            <summary className="cursor-pointer">{t("查看全部校验详情", "All validation details")}</summary>
-            <ul className="list-disc pl-5">
-              {blocked.map((i) => (
-                <li className="wrap-anywhere" key={`${i.path}-${i.code}-${i.message}`}>
-                  {issueLabel(i, zh)}
-                  {zh && !issueLabel(i, zh).includes(i.message) ? ` · ${i.message}` : ""}
-                </li>
-              ))}
-            </ul>
-          </details>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-4">
@@ -1343,6 +1564,11 @@ function FirstPeriodStatus({
         {first.exploration_id && (
           <Link className="underline" href={`/tasks/?project=${project}&id=${first.exploration_id}`}>
             {t("打开第一期任务", "Open first task")}
+          </Link>
+        )}
+        {blocked.length > 0 && (
+          <Link className="underline" href={configHref}>
+            {t("前往研究配置与来源", "Open scope & sources")}
           </Link>
         )}
       </div>

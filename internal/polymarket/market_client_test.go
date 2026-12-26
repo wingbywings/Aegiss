@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 func TestMarketClientEndpoints(t *testing.T) {
@@ -92,5 +94,34 @@ func TestMarketClientValidation(t *testing.T) {
 		if _, err := client.Call(ctx, tc.action, tc.params); err == nil {
 			t.Fatalf("expected validation error for %s(%v)", tc.action, tc.params)
 		}
+	}
+}
+
+func TestMarketClientReceiptCapture(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/markets/99" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "99"})
+			return
+		}
+		http.Error(w, "limited", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	client := &MarketClient{GammaURL: srv.URL, CLOBURL: srv.URL, DataURL: srv.URL, HTTPClient: srv.Client()}
+	var obs toolreceipt.Result
+	if _, err := client.Call(toolreceipt.Capture(context.Background(), &obs), "get_market", map[string]any{"market_id": "99"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if obs.HTTPStatus == nil || *obs.HTTPStatus != 200 || obs.Target == "" || obs.RequestTarget == "" || obs.Digest == "" || obs.Size == 0 {
+		t.Fatalf("incomplete receipt on 200: %+v", obs)
+	}
+
+	var failObs toolreceipt.Result
+	if _, err := client.Call(toolreceipt.Capture(context.Background(), &failObs), "get_market", map[string]any{"market_id": "404"}); err == nil {
+		t.Fatal("expected error on 429")
+	}
+	if failObs.HTTPStatus == nil || *failObs.HTTPStatus != 429 || failObs.Target == "" {
+		t.Fatalf("incomplete receipt on 429: %+v", failObs)
 	}
 }

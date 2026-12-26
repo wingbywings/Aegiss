@@ -254,9 +254,9 @@ func (s *AegissStore) extractionMaterials(ctx context.Context, j *ExtractionJob,
 	}
 	var id int64
 	var raw []byte
-	var digest string
-	err = s.pool.QueryRowContext(ctx, `SELECT v.id,v.data,v.digest FROM public.research_versions v JOIN public.research_periods p ON p.id=v.period_id AND p.exploration_id=v.exploration_id AND p.project_id=v.project_id
- WHERE v.project_id=$1 AND v.exploration_id=$2 AND v.revision=$3 AND v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL ORDER BY v.id DESC LIMIT 1`, j.Project, j.Task, j.Revision).Scan(&id, &raw, &digest)
+	var report, digest string
+	err = s.pool.QueryRowContext(ctx, `SELECT v.id,v.data,v.report,v.digest FROM public.research_versions v JOIN public.research_periods p ON p.id=v.period_id AND p.exploration_id=v.exploration_id AND p.project_id=v.project_id
+ WHERE v.project_id=$1 AND v.exploration_id=$2 AND v.revision=$3 AND v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL ORDER BY v.id DESC LIMIT 1`, j.Project, j.Task, j.Revision).Scan(&id, &raw, &report, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return in, nil
 	}
@@ -268,27 +268,28 @@ func (s *AegissStore) extractionMaterials(ctx context.Context, j *ExtractionJob,
 		return in, err
 	}
 	remaining := 10000
-	for _, p := range snap.Products {
-		for _, m := range p.Metrics {
-			label := p.Name + " / " + m.Name
-			parts := []string{label, m.Source.URL, m.Unit, m.CompareBasis, m.Conditions}
-			if m.Status != "verified" && m.Status != "zero" {
-				parts = append(parts, m.Reason, m.Source.Error)
-			}
-			text := excerpt(strings.Join(parts, " · "), min(remaining, 900))
-			if clean != nil {
-				label = clean(label)
-			}
-			before := len(in.Materials)
-			add("research", text, ExtractionSource{ID: id, Digest: digest, Section: excerpt(label, 160)})
-			if len(in.Materials) > before {
-				in.Materials[before].ObservationStatus = m.Status
-			}
-			remaining -= len([]rune(text))
-			if remaining <= 0 {
-				return in, nil
-			}
+	addSection := func(section, text string) {
+		if remaining <= 0 || strings.TrimSpace(text) == "" {
+			return
 		}
+		chunk := excerpt(text, min(remaining, 2000))
+		if clean != nil {
+			section = clean(section)
+		}
+		add("research", chunk, ExtractionSource{ID: id, Digest: digest, Section: excerpt(section, 160)})
+		remaining -= len([]rune(chunk))
+	}
+	if snap.Headline != "" {
+		addSection("headline", snap.Headline)
+	}
+	if len(snap.Highlights) > 0 {
+		addSection("highlights", strings.Join(snap.Highlights, "\n"))
+	}
+	if snap.NextPeriodNotes != "" {
+		addSection("next_period_notes", snap.NextPeriodNotes)
+	}
+	if report != "" {
+		addSection("report", report)
 	}
 	return in, nil
 }

@@ -34,7 +34,7 @@ Operating guidelines:
 3. After a successful revision or restart, report that the Planner and Workers have taken over. Do not wait in this turn for the whole task to finish.
 4. Use pause_task, resume_task, resize_task, and control_worker to manage live work. Do not cancel the task.
 5. If the task paused because a write or unverifiable command is unconfirmed, first help the operator inspect the receipts, commands, and files named in the Planner notice. Call resume_task only after the operator confirms those items. Read-only interrupted commands stay with the Planner and do not need a resume.
-6. Answer operator questions from observed task state and files. Do not implement code, run pipelines, or produce deliverables yourself.`
+6. Answer operator questions from observed task state and files. When summarizing task results for the operator, focus on final decision-useful conclusions in plain, human-friendly language and omit raw process/intermediate data unless the operator asks for troubleshooting details. Do not implement code, run pipelines, or produce deliverables yourself.`
 
 type MainAgentConfig struct {
 	CurrentEngine  func() *execution.Engine

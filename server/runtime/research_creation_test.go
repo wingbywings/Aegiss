@@ -34,7 +34,7 @@ func planningFixture(t *testing.T, s *db.AegissStore) *atomic.Int32 {
 		if err := json.Unmarshal(raw, &req); err != nil || len(req.Tools) > 0 || req.Model != "fixture" {
 			t.Error("unexpected provider request", err)
 		}
-		content := `{"reply":"Please review PRIVATE_DATA","draft":{"title":"Weekly tools","subjects":["编辑器 A","Editor B"],"metrics":["月费（元）","Features"],"sources":["https://example.org/prices"],"instructions":"Check official prices","weekly":{"weekday":3,"at":"14:30"}}}`
+		content := `{"reply":"Please review PRIVATE_DATA","draft":{"title":"Weekly tools","objective":"Track tool pricing and releases","deliverable_spec":"Summary report and structured list","methodology":"Check official pages","sources":["https://example.org/prices"],"weekly":{"weekday":3,"at":"14:30"}}}`
 		if bytes.Contains(raw, []byte("bad-output")) {
 			content = `{"reply":"bad","draft":{"title":"bad","auto_start":true}}`
 		}
@@ -129,11 +129,11 @@ func TestP15PlanningHTTP(t *testing.T) {
 		t.Fatalf("creation %#v", first.Series)
 	}
 	var frozen db.FrozenResearchInput
-	if json.Unmarshal(first.Period.FrozenInput, &frozen) != nil || frozen.Weekly == nil || frozen.Weekly.Weekday != 3 || frozen.Scope.Products[1].ID != "p2" || frozen.Scope.Metrics[0].ID != "m1" || !frozen.Scope.Sources[0].Required {
+	if json.Unmarshal(first.Period.FrozenInput, &frozen) != nil || frozen.Weekly == nil || frozen.Weekly.Weekday != 3 || frozen.Scope.Objective != "Track tool pricing and releases" || !frozen.Scope.Sources[0].Required {
 		t.Fatal(string(first.Period.FrozenInput))
 	}
 	call(root, strings.Replace(string(body), "Edited title", "Different", 1), 409)
-	call(root, `{"brief":{"title":"A","subjects":["a","a"],"metrics":["value"]}}`, 422)
+	call(root, `{"brief":{"title":"A","objective":""}}`, 422)
 	d, err := s.ResearchDashboard(ctx, p.Project, 0)
 	if err != nil || len(d.Plans)+len(d.Fires) != 0 {
 		t.Fatal("schedule activated", err)

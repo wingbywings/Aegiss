@@ -3,11 +3,25 @@
 import { useEffect, useState } from "react";
 
 import { useLocale } from "@/lib/locale";
+import { advancementModeLabel, continuityModeLabel } from "@/lib/research-brief";
 import { issueLabel, type ResearchIssue, researchStatusLabel } from "@/lib/research-diff";
 import { runtimeFetch } from "@/lib/runtime-api";
 
 type Preview = {
-  scope?: { products?: { id: string; name: string }[]; metrics?: { id: string; name: string }[] };
+  scope?: {
+    objective?: string;
+    deliverable_spec?: string;
+    continuity_mode?: string;
+    advancement_mode?: string;
+    record_key?: string;
+  };
+};
+
+type Version = {
+  id: number;
+  status: string;
+  data?: { headline?: string };
+  baseline_blockers?: ResearchIssue[];
 };
 
 export function ResearchTaskPanel({ project, task }: { project: string; task: number }) {
@@ -38,19 +52,19 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
       <h2 className="font-semibold">
         {t("连续研究", "Continuous research")} · {data.series?.title} · {t("第", "Period")} {data.period.period_no}
       </h2>
-      <p>
-        {t("来源版本", "Source version")} #{data.period.source_version_id ?? "—"} · {t("当前对比基准", "Baseline")} #
-        {data.series?.baseline_version_id ?? "—"}
+      <p className="text-muted-foreground text-xs">
+        {continuityModeLabel(scope?.continuity_mode, zh)} · {advancementModeLabel(scope?.advancement_mode, zh)}
+        {data.period.source_version_id ? ` · ${t("参考上期", "Previous")} V${data.period.source_version_id}` : ""}
       </p>
-      {scope && (
+      {scope?.objective && (
         <details>
-          <summary className="cursor-pointer">{t("本期研究范围", "Scope for this period")}</summary>
-          <p className="break-words">
-            {t("研究对象", "Subjects")} · {scope.products?.map((v) => v.name).join("、")}
-          </p>
-          <p className="break-words">
-            {t("关注内容", "Measures")} · {scope.metrics?.map((v) => v.name).join("、")}
-          </p>
+          <summary className="cursor-pointer">{t("本期研究目标与交付要求", "Objective & deliverables")}</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words text-xs">{scope.objective}</p>
+          {scope.deliverable_spec && (
+            <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground text-xs">
+              {scope.deliverable_spec}
+            </p>
+          )}
         </details>
       )}
       {!version && (
@@ -61,7 +75,8 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
       {version && (
         <>
           <p>
-            {t("本期成果", "This period")} #{version.id} · {researchStatusLabel(version.status, zh)}
+            {t("本期成果", "This period")} V{version.id} · {researchStatusLabel(version.status, zh)}
+            {version.data?.headline ? ` · ${version.data.headline}` : ""}
           </p>
           {!!version.baseline_blockers?.length && (
             <ul className="list-disc pl-5 text-destructive">
@@ -74,7 +89,7 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
             className="underline"
             href={`/research/?project=${project}&series=${data.series?.id}&to=${version.id}&from=${data.series?.baseline_version_id ?? ""}`}
           >
-            {t("查看成果、对比基准与周期计划", "View results, baseline and schedule")}
+            {t("查看报告、结构化记录与周期计划", "View report, records and schedule")}
           </a>
         </>
       )}
@@ -82,8 +97,6 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
     </section>
   );
 }
-
-type Version = { id: number; status: string; baseline_blockers?: ResearchIssue[] };
 
 export async function loadResearchVersion(project: string, id: number) {
   return runtimeFetch<Version>(`/api/v1/projects/${project}/research/versions/${id}`);

@@ -586,6 +586,16 @@ func (le *LiveEngine) Start(rootCtx context.Context, exp *db.Exploration) {
 	})
 }
 
+// StartResumed launches the runtime for a paused exploration that has no active
+// in-memory runtime (for example after a server restart), delivering a resume
+// trigger instead of a fresh start trigger.
+func (le *LiveEngine) StartResumed(rootCtx context.Context, exp *db.Exploration) {
+	le.startRuntime(rootCtx, exp, startOptions{
+		trigger: agentrt.TriggerEvent{Kind: "resume", Detail: "Operator resumed exploration"},
+		wakeNow: true,
+	})
+}
+
 func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration, opts startOptions) bool {
 	if le == nil || exp == nil || le.store == nil {
 		return false
@@ -860,6 +870,19 @@ func (le *LiveEngine) ResizeWorkers(ctx context.Context, id int64, limit int) er
 	le.bc.PublishStatus(expStreamKey(id), StreamStatus{})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: id})
 	return nil
+}
+
+func (le *LiveEngine) pauseForOperator(expID int64, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "waiting for operator input"
+	}
+	le.emitExpActivity(context.Background(), expID, db.Activity{
+		Worker:  "planner",
+		Kind:    "notice",
+		Summary: "Task paused for operator: " + reason,
+	})
+	return le.Pause(expID)
 }
 
 func (le *LiveEngine) Pause(expID int64) error {
@@ -1226,6 +1249,7 @@ func isHeartbeatOnly(batch []agentrt.TriggerEvent) bool {
 
 func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()) {
 	decomposed := false
+	idleHeartbeats := 0
 	todos := actool.NewTodoStore()
 	plannerMaxTurns, plannerMaxDur := plannerRunLimits()
 	for first := true; ; first = false {
@@ -1236,6 +1260,9 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 		batch := waitPlannerBatch(rt.ctx, rt.wakeCh, plannerHeartbeat)
 		if len(batch) == 0 {
 			return
+		}
+		if !isHeartbeatOnly(batch) {
+			idleHeartbeats = 0
 		}
 
 		rt.execMu.Lock()
@@ -1390,7 +1417,13 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 			SkipCompletionPrecheck: rt.holdAutoComplete.Load(),
 			KillWork:               func(id int64) error { return le.KillIntent(expID, id) },
 			SteerWork:              func(id int64, m string) error { return le.SteerIntent(expID, id, m) },
+			PauseTask:              func(reason string) error { return le.pauseForOperator(expID, reason) },
 		})
+
+		beforeNodeCount := 0
+		if nodes, nerr := le.store.ExplorationGraph(expID).ListNodes(execCtx); nerr == nil {
+			beforeNodeCount = len(nodes)
+		}
 
 		le.emitExpActivity(execCtx, expID, db.Activity{Kind: "round", Worker: "planner", Summary: fmt.Sprintf("Round %d · %s", exp.RoundNo+1, batch[0].Kind)})
 		goalMet, summary, _, planErr := planner.Plan(execCtx, exp, batch, func(a db.Activity) {
@@ -1424,6 +1457,29 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 		if isFinal {
 			rt.finalOnce.Do(func() { close(rt.finalDone) })
 			return
+		}
+		if isHeartbeatOnly(batch) {
+			if cur, cerr := le.store.GetExploration(rt.ctx, expID); cerr == nil && cur != nil && cur.Status == "open" {
+				if nodes, nerr := le.store.ExplorationGraph(expID).ListNodes(rt.ctx); nerr == nil {
+					hasActiveIntent := false
+					for _, n := range nodes {
+						if n.Kind == db.NodeKindIntent && (n.State == db.StateIntentOpen || n.State == db.StateIntentRunning) {
+							hasActiveIntent = true
+							break
+						}
+					}
+					if !hasActiveIntent && len(nodes) <= beforeNodeCount {
+						idleHeartbeats++
+						if idleHeartbeats >= 2 {
+							idleHeartbeats = 0
+							_ = le.pauseForOperator(expID, "No progress across consecutive idle heartbeats with no active workers; paused to avoid idle token usage.")
+							continue
+						}
+					} else {
+						idleHeartbeats = 0
+					}
+				}
+			}
 		}
 		le.wakeWorkers(rt)
 	}
