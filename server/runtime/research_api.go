@@ -26,6 +26,7 @@ func (a *aegissAPI) registerResearch(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+root+"research/draft", a.auth(a.draftResearch))
 	mux.HandleFunc("POST "+root+"research", a.auth(a.createResearch))
 	mux.HandleFunc("GET "+root+"research/{series}", a.auth(a.getResearch))
+	mux.HandleFunc("PATCH "+root+"research/{series}/turbo", a.auth(a.setResearchSeriesTurbo))
 	mux.HandleFunc("DELETE "+root+"research/{series}", a.auth(a.deleteResearch))
 	mux.HandleFunc("PATCH "+root+"research/{series}/periods/{period}", a.auth(a.updateResearchPeriodScope))
 	mux.HandleFunc("POST "+root+"research/{series}/periods/{period}/revalidate", a.auth(a.revalidateResearchPeriod))
@@ -697,6 +698,50 @@ func projectVersion(w http.ResponseWriter, r *http.Request) (int64, int64, bool)
 	return project, version, ok
 }
 
+func (a *aegissAPI) setResearchSeriesTurbo(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	seriesID, ok := aegissID(w, r, "series")
+	if !ok {
+		return
+	}
+	var req struct {
+		TurboMode *bool `json:"turbo_mode"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.TurboMode == nil {
+		aegissError(w, http.StatusUnprocessableEntity, "turbo_mode_required")
+		return
+	}
+	series, syncedTasks, err := a.store.SetResearchSeriesTurboMode(r.Context(), project, seriesID, *req.TurboMode)
+	if err != nil {
+		a.researchError(w, err)
+		return
+	}
+	summary := "Operator disabled series Turbo mode; future periods and active tasks follow default governance policies."
+	if *req.TurboMode {
+		summary = "Operator enabled series Turbo mode; authorized trading skills (tether-wdk, polymarket_trade, kalshi_trade) may execute autonomously within enabled tool permissions."
+	}
+	if a.live != nil {
+		for _, expID := range syncedTasks {
+			a.live.SyncTurboMode(expID, *req.TurboMode)
+			a.live.emitExpActivity(context.Background(), expID, db.Activity{
+				Worker:  "operator",
+				Kind:    "notice",
+				Summary: summary,
+			})
+			if exp, eerr := a.store.GetExploration(r.Context(), expID); eerr == nil && exp != nil && exp.Status == "open" {
+				a.live.Wake(expID, agentrt.TriggerEvent{Kind: "hint", Detail: summary})
+			}
+		}
+	}
+	aegissJSON(w, http.StatusOK, map[string]any{"series": series, "synced_tasks": syncedTasks})
+}
+
 func (a *aegissAPI) updateResearchPeriodScope(w http.ResponseWriter, r *http.Request) {
 	project, ok := aegissID(w, r, "project")
 	if !ok {
@@ -729,10 +774,21 @@ func (a *aegissAPI) updateResearchPeriodScope(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if period.ExplorationID != nil && a.live != nil {
+		if patch.TurboMode != nil {
+			a.live.SyncTurboMode(*period.ExplorationID, *patch.TurboMode)
+		}
 		if exp, eerr := a.store.GetExploration(r.Context(), *period.ExplorationID); eerr == nil && exp != nil && exp.Status == "open" {
+			detail := "Operator updated period research scope/sources; re-read research_context and resubmit."
+			if patch.TurboMode != nil {
+				if *patch.TurboMode {
+					detail += " Turbo mode is now enabled for this task."
+				} else {
+					detail += " Turbo mode is now disabled for this task."
+				}
+			}
 			a.live.Wake(*period.ExplorationID, agentrt.TriggerEvent{
 				Kind:   "hint",
-				Detail: "Operator updated period research scope/sources; re-read research_context and resubmit.",
+				Detail: detail,
 			})
 		}
 	}

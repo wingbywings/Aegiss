@@ -29,6 +29,7 @@ type expertArgs struct {
 	MaxWorkers   int      `json:"max_workers"`
 	DeadlineUnix int64    `json:"deadline_unix"`
 	AutoStart    *bool                 `json:"auto_start"`
+	TurboMode    bool                  `json:"turbo_mode"`
 	Dependencies []db.DependencyChoice `json:"dependencies"`
 	Name         string   `json:"name"`
 	Key          string   `json:"key"`
@@ -100,12 +101,13 @@ func (a *aegissAPI) expertTools(project, convID int64) []actool.CoreTool {
 		}))
 	}
 	add("list_tasks", "List the latest 200 tasks in this domain, with task_id, goal, progress and status.", true, map[string]any{})
-	add("spawn_task", "Create a ReAct task. Starts immediately unless auto_start=false. Optional deadline_unix in seconds. Optional dependencies attaches published domain library artifacts (import=true copies kind=\"file\" artifacts into the task workspace; import=false references non-file artifacts).", false, map[string]any{
+	add("spawn_task", "Create a ReAct task. Starts immediately unless auto_start=false. Optional turbo_mode=true unlocks autonomous authorized trading (tether-wdk, polymarket_trade, kalshi_trade within enabled tool permissions) — only set true when explicitly requested by the user. Optional deadline_unix in seconds. Optional dependencies attaches published domain library artifacts (import=true copies kind=\"file\" artifacts into the task workspace; import=false references non-file artifacts).", false, map[string]any{
 		"goal":          str,
 		"description":   str,
 		"max_workers":   workers,
 		"deadline_unix": integer,
 		"auto_start":    boolean,
+		"turbo_mode":    boolean,
 		"dependencies": map[string]any{
 			"type":     "array",
 			"maxItems": 16,
@@ -155,7 +157,7 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project, convID int64, na
 		}
 		out := make([]map[string]any, 0, len(tasks))
 		for _, t := range tasks {
-			out = append(out, map[string]any{"task_id": t.ID, "goal": t.Goal, "status": t.Status, "goals": t.Goals, "met": t.Met, "blocked": t.Blocked, "running": t.Running, "max_workers": t.MaxWorkers})
+			out = append(out, map[string]any{"task_id": t.ID, "goal": t.Goal, "status": t.Status, "goals": t.Goals, "met": t.Met, "blocked": t.Blocked, "running": t.Running, "max_workers": t.MaxWorkers, "turbo_mode": t.TurboMode})
 		}
 		return out, nil
 	case "spawn_task":
@@ -163,7 +165,7 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project, convID int64, na
 		if !boundedText(goal, 12000) || (in.Description != "" && !boundedText(in.Description, 24000)) || in.MaxWorkers < 0 || in.MaxWorkers > db.MaxExplorationWorkers || (in.DeadlineUnix != 0 && in.DeadlineUnix <= time.Now().Unix()) {
 			return nil, errors.New("invalid goal, description, worker count or deadline")
 		}
-		exp, err := a.launchExploration(ctx, explorationRequest{ProjectID: project, Goal: goal, Description: in.Description, MaxWorkers: in.MaxWorkers, DeadlineUnix: in.DeadlineUnix, AutoStart: in.AutoStart, Dependencies: in.Dependencies, OutputLocale: agentrt.RequestLocaleFrom(ctx)})
+		exp, err := a.launchExploration(ctx, explorationRequest{ProjectID: project, Goal: goal, Description: in.Description, MaxWorkers: in.MaxWorkers, DeadlineUnix: in.DeadlineUnix, AutoStart: in.AutoStart, TurboMode: in.TurboMode, Dependencies: in.Dependencies, OutputLocale: agentrt.RequestLocaleFrom(ctx)})
 		if err != nil {
 			return nil, err
 		}
@@ -298,7 +300,7 @@ func (a *aegissAPI) runExpertTool(ctx context.Context, project, convID int64, na
 }
 
 func expertTaskResult(t *db.Exploration) map[string]any {
-	res := map[string]any{"task_id": t.ID, "status": t.Status, "max_workers": t.MaxWorkers, "url": fmt.Sprintf("/tasks/?project=%d&id=%d", t.ProjectID, t.ID)}
+	res := map[string]any{"task_id": t.ID, "status": t.Status, "max_workers": t.MaxWorkers, "turbo_mode": t.TurboMode, "url": fmt.Sprintf("/tasks/?project=%d&id=%d", t.ProjectID, t.ID)}
 	if len(t.Dependencies) > 0 {
 		res["dependencies"] = t.Dependencies
 	}

@@ -18,8 +18,11 @@ type ResearchSeries struct {
 	Title             string    `json:"title"`
 	Template          string    `json:"template"`
 	BaselineVersionID *int64    `json:"baseline_version_id,omitempty"`
+	TurboMode         bool      `json:"turbo_mode"`
 	CreatedAt         time.Time `json:"created_at"`
 }
+
+const researchSeriesCols = `id,project_id,title,template,baseline_version_id,turbo_mode,created_at`
 
 type ResearchPeriod struct {
 	TaskStatus                string           `json:"task_status,omitempty"`
@@ -143,16 +146,15 @@ func (s *AegissStore) CreateResearch(ctx context.Context, in ResearchStart) (*Re
 		}
 	}
 	var series ResearchSeries
-	if err = tx.QueryRowContext(ctx, `INSERT INTO public.research_series(project_id,title,template) VALUES($1,$2,$3)
- RETURNING id,project_id,title,template,baseline_version_id,created_at`, in.ProjectID, strings.TrimSpace(in.Title), ResearchTemplateGeneral).
-		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt); err != nil {
+	if err = scanResearchSeries(tx.QueryRowContext(ctx, `INSERT INTO public.research_series(project_id,title,template,turbo_mode) VALUES($1,$2,$3,$4)
+ RETURNING `+researchSeriesCols, in.ProjectID, strings.TrimSpace(in.Title), ResearchTemplateGeneral, in.Scope.TurboMode).Scan, &series); err != nil {
 		return nil, nil, nil, err
 	}
 	goal := strings.TrimSpace(in.Goal)
 	if goal == "" {
 		goal = fmt.Sprintf("完成「%s」第 1 期研究：%s", series.Title, strings.TrimSpace(in.Scope.Objective))
 	}
-	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, in.Description, goal, in.MaxWorkers, in.Paused)
+	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, in.Description, goal, in.MaxWorkers, in.Paused, in.Scope.TurboMode)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -218,7 +220,7 @@ func (s *AegissStore) ContinueResearch(ctx context.Context, in ResearchContinue)
 		goal += "本期补充要求：" + in.ExtraRequirements
 	}
 	desc := "先读取 research_context，按 objective、deliverable_spec、methodology 和 sources 执行本期研究，最后用 research_submit 提交 general_v1 成果。主总结报告、headline 与 highlights 须省略所有过程数据（过程与技术明细如需留存可单独生成附件报告，衔接信息写入 next_period_notes），只保留最终判定有用的数据与结论，并用通俗易懂的自然语言表达。"
-	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, desc, goal, in.MaxWorkers, in.Paused)
+	exp, err := insertResearchExploration(ctx, tx, in.ProjectID, desc, goal, in.MaxWorkers, in.Paused, frozen.Scope.TurboMode)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -437,8 +439,7 @@ func (s *AegissStore) ConfirmResearchBaseline(ctx context.Context, project, seri
 	}
 	defer tx.Rollback()
 	var series ResearchSeries
-	if err = tx.QueryRowContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).
-		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt); err != nil {
+	if err = scanResearchSeries(tx.QueryRowContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).Scan, &series); err != nil {
 		return nil, err
 	}
 	if series.BaselineVersionID != nil && *series.BaselineVersionID == versionID {
@@ -527,8 +528,7 @@ func (s *AegissStore) RejectResearchBaseline(ctx context.Context, project, serie
 
 func (s *AegissStore) ResearchSeries(ctx context.Context, project, id int64) (*ResearchSeries, error) {
 	var series ResearchSeries
-	err := s.pool.QueryRowContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 AND id=$2`, project, id).
-		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt)
+	err := scanResearchSeries(s.pool.QueryRowContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE project_id=$1 AND id=$2`, project, id).Scan, &series)
 	return &series, err
 }
 
@@ -538,7 +538,7 @@ const (
 )
 
 func scanResearchSeries(scan func(...any) error, item *ResearchSeries) error {
-	return scan(&item.ID, &item.ProjectID, &item.Title, &item.Template, &item.BaselineVersionID, &item.CreatedAt)
+	return scan(&item.ID, &item.ProjectID, &item.Title, &item.Template, &item.BaselineVersionID, &item.TurboMode, &item.CreatedAt)
 }
 
 func collectResearchSeries(rows *sql.Rows) ([]ResearchSeries, error) {
@@ -555,7 +555,7 @@ func collectResearchSeries(rows *sql.Rows) ([]ResearchSeries, error) {
 }
 
 func (s *AegissStore) ListResearch(ctx context.Context, project int64) ([]ResearchSeries, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 ORDER BY id DESC`, project)
+	rows, err := s.pool.QueryContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE project_id=$1 ORDER BY id DESC`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -576,7 +576,7 @@ func (s *AegissStore) ListResearchPage(ctx context.Context, project int64, page,
 	if err := s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.research_series WHERE project_id=$1`, project).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.pool.QueryContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 ORDER BY id DESC LIMIT $2 OFFSET $3`, project, size, page*size)
+	rows, err := s.pool.QueryContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE project_id=$1 ORDER BY id DESC LIMIT $2 OFFSET $3`, project, size, page*size)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -925,7 +925,7 @@ func validateScope(scope ResearchScope) error {
 	return nil
 }
 
-func insertResearchExploration(ctx context.Context, tx *sql.Tx, project int64, description, goal string, workers int, paused bool) (*Exploration, error) {
+func insertResearchExploration(ctx context.Context, tx *sql.Tx, project int64, description, goal string, workers int, paused, turboMode bool) (*Exploration, error) {
 	if workers <= 0 {
 		workers = 3
 	}
@@ -937,9 +937,9 @@ func insertResearchExploration(ctx context.Context, tx *sql.Tx, project int64, d
 		status = "paused"
 	}
 	exp, err := scanExploration(tx.QueryRowContext(ctx, `
-		INSERT INTO public.explorations(project_id, description, goal, max_workers, deadline_unix, output_locale, status)
-		VALUES ($1, $2, $3, $4, 0, '', $5)
-		RETURNING `+expCols+`,0,0,0,0,0,0`, project, utf8Clean(description), utf8Clean(goal), workers, status))
+		INSERT INTO public.explorations(project_id, description, goal, max_workers, deadline_unix, output_locale, status, turbo_mode)
+		VALUES ($1, $2, $3, $4, 0, '', $5, $6)
+		RETURNING `+expCols+`,0,0,0,0,0,0`, project, utf8Clean(description), utf8Clean(goal), workers, status, turboMode))
 	if err != nil {
 		return nil, err
 	}
@@ -1075,8 +1075,7 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 	if in.SeriesID > 0 && in.SeriesID != version.SeriesID {
 		return FrozenResearchInput{}, nil, nil, ErrResearch
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 AND id=$2 FOR SHARE`, in.ProjectID, version.SeriesID).
-		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt); err != nil {
+	if err := scanResearchSeries(tx.QueryRowContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE project_id=$1 AND id=$2 FOR SHARE`, in.ProjectID, version.SeriesID).Scan, &series); err != nil {
 		return FrozenResearchInput{}, nil, nil, err
 	}
 	var periodNo int
@@ -1099,6 +1098,7 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 	if strings.TrimSpace(scope.Objective) == "" {
 		return FrozenResearchInput{}, nil, nil, ErrResearch
 	}
+	scope.TurboMode = series.TurboMode
 	deps, err := inheritedDependencies(ctx, tx, in.ProjectID, version.ID)
 	if err != nil {
 		return FrozenResearchInput{}, nil, nil, err
@@ -1134,8 +1134,7 @@ func freezeContinueInput(ctx context.Context, tx *sql.Tx, in ResearchContinue) (
 
 func freezeIndependentInput(ctx context.Context, tx *sql.Tx, project, seriesID int64, extra string) (FrozenResearchInput, *ResearchSeries, error) {
 	var series ResearchSeries
-	if err := tx.QueryRowContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).
-		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt); err != nil {
+	if err := scanResearchSeries(tx.QueryRowContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, seriesID).Scan, &series); err != nil {
 		return FrozenResearchInput{}, nil, err
 	}
 	var periodNo int
@@ -1152,6 +1151,7 @@ func freezeIndependentInput(ctx context.Context, tx *sql.Tx, project, seriesID i
 	}
 	scope := priorFrozen.Scope
 	scope.Sources = resetSourceWaivers(priorFrozen.Scope.Sources)
+	scope.TurboMode = series.TurboMode
 	return FrozenResearchInput{
 		SeriesID:          series.ID,
 		PeriodNo:          periodNo,
@@ -1179,8 +1179,7 @@ func lookupResearchRequest(ctx context.Context, tx *sql.Tx, project int64, key, 
 		return nil, nil, nil, ErrResearchConflict
 	}
 	series := ResearchSeries{}
-	_ = tx.QueryRowContext(ctx, `SELECT id,project_id,title,template,baseline_version_id,created_at FROM public.research_series WHERE id=$1`, period.SeriesID).
-		Scan(&series.ID, &series.ProjectID, &series.Title, &series.Template, &series.BaselineVersionID, &series.CreatedAt)
+	_ = scanResearchSeries(tx.QueryRowContext(ctx, `SELECT `+researchSeriesCols+` FROM public.research_series WHERE id=$1`, period.SeriesID).Scan, &series)
 	var exp *Exploration
 	if period.ExplorationID != nil {
 		exp, _ = scanExploration(tx.QueryRowContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE id=$1`, *period.ExplorationID))
@@ -1203,6 +1202,7 @@ type ResearchPeriodScopePatch struct {
 	RecordKey         *string             `json:"record_key,omitempty"`
 	ContinuityMode    *string             `json:"continuity_mode,omitempty"`
 	AdvancementMode   *string             `json:"advancement_mode,omitempty"`
+	TurboMode         *bool               `json:"turbo_mode,omitempty"`
 	Sources           []ResearchSourceRef `json:"sources,omitempty"`
 	HasSources        bool                `json:"-"`
 	ExtraRequirements *string             `json:"extra_requirements,omitempty"`
@@ -1264,6 +1264,9 @@ func (s *AegissStore) UpdateResearchPeriodScope(ctx context.Context, project, se
 	if patch.AdvancementMode != nil {
 		frozen.Scope.AdvancementMode = strings.TrimSpace(*patch.AdvancementMode)
 	}
+	if patch.TurboMode != nil {
+		frozen.Scope.TurboMode = *patch.TurboMode
+	}
 	if patch.HasSources || patch.Sources != nil {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		if operator == "" {
@@ -1320,6 +1323,16 @@ func (s *AegissStore) UpdateResearchPeriodScope(ctx context.Context, project, se
 		project, periodID, raw, digest, period.ExtraRequirements); err != nil {
 		return nil, err
 	}
+	if patch.TurboMode != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.research_series SET turbo_mode=$3 WHERE project_id=$1 AND id=$2`, project, seriesID, *patch.TurboMode); err != nil {
+			return nil, err
+		}
+		if period.ExplorationID != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET turbo_mode=$2, updated_at=now() WHERE id=$1 AND status IN ('open','paused')`, *period.ExplorationID, *patch.TurboMode); err != nil {
+				return nil, err
+			}
+		}
+	}
 	period.FrozenInput = raw
 	period.FrozenDigest = digest
 	if period.ExplorationID != nil {
@@ -1358,4 +1371,84 @@ func (s *AegissStore) RevalidateLatestResearchDraft(ctx context.Context, project
 	}
 	zeroRepair := int64(0)
 	return s.submitResearch(ctx, project, *v.ExplorationID, v.Data, &zeroRepair, true, v.Report)
+}
+
+// SetResearchSeriesTurboMode updates the series-level Turbo mode flag so it
+// applies to all future periods and scheduled runs, without altering historical
+// confirmed period snapshots. Any currently open or paused period tasks are
+// synced immediately.
+func (s *AegissStore) SetResearchSeriesTurboMode(ctx context.Context, project, seriesID int64, enabled bool) (*ResearchSeries, []int64, error) {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var series ResearchSeries
+	err = scanResearchSeries(tx.QueryRowContext(ctx, `
+		UPDATE public.research_series
+		SET turbo_mode = $3
+		WHERE project_id = $1 AND id = $2
+		RETURNING `+researchSeriesCols, project, seriesID, enabled).Scan, &series)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	type activePeriod struct {
+		periodID int64
+		expID    int64
+		frozen   []byte
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT p.id, p.exploration_id, p.frozen_input
+		FROM public.research_periods p
+		JOIN public.explorations e ON e.id = p.exploration_id
+		WHERE p.project_id = $1 AND p.series_id = $2 AND e.status IN ('open', 'paused')
+		FOR UPDATE OF p, e`, project, seriesID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var active []activePeriod
+	for rows.Next() {
+		var item activePeriod
+		if err = rows.Scan(&item.periodID, &item.expID, &item.frozen); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		active = append(active, item)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
+	rows.Close()
+
+	synced := make([]int64, 0, len(active))
+	for _, item := range active {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET turbo_mode = $2, updated_at = now() WHERE id = $1`, item.expID, enabled); err != nil {
+			return nil, nil, err
+		}
+		var confirmed bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.research_versions WHERE project_id=$1 AND period_id=$2 AND status='confirmed' AND withdrawn_at IS NULL)`, project, item.periodID).Scan(&confirmed); err != nil {
+			return nil, nil, err
+		}
+		if !confirmed {
+			var frozen FrozenResearchInput
+			if json.Unmarshal(item.frozen, &frozen) == nil {
+				frozen.Scope.TurboMode = enabled
+				if raw, merr := canonicalJSON(frozen); merr == nil {
+					digest := researchDigest(raw)
+					if _, err = tx.ExecContext(ctx, `UPDATE public.research_periods SET frozen_input=$3, frozen_digest=$4 WHERE project_id=$1 AND id=$2`, project, item.periodID, raw, digest); err != nil {
+						return nil, nil, err
+					}
+				}
+			}
+		}
+		synced = append(synced, item.expID)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return &series, synced, nil
 }

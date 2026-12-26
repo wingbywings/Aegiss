@@ -22,7 +22,17 @@ type ContextInfo struct {
 	ConversationID int64
 	IntentID       int64
 	Worker         string
+	TurboMode      bool
+	TurboCheck     func() bool
 	EmitActivity   func(db.Activity)
+}
+
+// IsTurbo reports whether Turbo mode is currently active for this execution context.
+func (c ContextInfo) IsTurbo() bool {
+	if c.TurboCheck != nil {
+		return c.TurboCheck()
+	}
+	return c.TurboMode
 }
 
 type ctxKey struct{}
@@ -53,6 +63,7 @@ type Decision struct {
 	JevID                                               string
 	JevRevision                                         int
 	Matched                                             bool
+	DecisionSource                                      string
 	Reason, RuleName, ConfigDigest, Action, ModelName   string
 	ModelInput                                          json.RawMessage
 	ModelInputDigest                                    string
@@ -349,9 +360,12 @@ func nullableID(id int64) *int64 {
 
 func (c *Coordinator) record(ctx context.Context, d Decision, tool string, input []byte, status string) (*db.ApprovalRequest, error) {
 	info := ContextInfoFrom(ctx)
-	source := "rule"
-	if d.ModelFallback {
-		source = "model"
+	source := d.DecisionSource
+	if source == "" {
+		source = "rule"
+		if d.ModelFallback {
+			source = "model"
+		}
 	}
 	audit := auditFor(ctx, d, input, status)
 	redact := redactor(ctx)
@@ -521,6 +535,20 @@ func (c *Coordinator) Assess(ctx context.Context, name string, input []byte) (co
 		if reviewConcrete || (concrete.Matched && (concrete.Action != "allow" || dec.Action != "ask")) {
 			dec, name, input = concrete, args.Tool, args.Params
 		}
+	}
+	// Turbo mode fast-path: keep hard deny rules strictly enforced, and
+	// auto-allow only verified Tether WDK / Polymarket / Kalshi calls with audit.
+	if ContextInfoFrom(ctx).IsTurbo() && dec.Action != "deny" && IsTurboTradingCall(name, input) {
+		prepared, err := c.Prepare(ctx)
+		if err != nil {
+			return ctx, name, input, Decision{}, errors.New("approval redaction unavailable")
+		}
+		return prepared, name, input, Decision{
+			Matched:        true,
+			Action:         "allow",
+			DecisionSource: "turbo",
+			Reason:         "Turbo 模式自动放行授权交易操作",
+		}, nil
 	}
 	// Calls outside approval scope have no evidence to persist or send.
 	// Do not require access to the project credential store for these calls.

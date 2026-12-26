@@ -19,6 +19,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Terminal,
+  Zap,
 } from "lucide-react";
 
 import { ApprovalFocus, ApprovalHistory, PendingApprovals } from "@/components/console/approval-records";
@@ -32,6 +33,7 @@ import { ResearchTaskPanel } from "@/components/console/research-continue";
 import { DependencyList } from "@/components/console/task-dependencies";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -54,6 +56,7 @@ import {
   getExplorationActivitySummary,
   getExplorationGraph,
   resizeExploration,
+  setExplorationTurbo,
 } from "@/lib/runtime-api";
 
 import { AcceptanceFields, acceptanceFrom, EvidenceDetails, ExecutionHistory, GoalCheckLabel } from "./acceptance";
@@ -193,6 +196,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   const [session, setSession] = useState("mainagent");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
+  const [turboBusy, setTurboBusy] = useState(false);
   const [workerError, setWorkerError] = useState("");
   const [goalError, setGoalError] = useState("");
   const [previewFile, setPreviewFile] = useState<DeduplicatedDelivery | null>(null);
@@ -320,6 +324,16 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {task.turbo_mode && (
+            <Badge
+              variant="secondary"
+              className="gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+              title={t("Turbo 模式已开启", "Turbo mode enabled")}
+            >
+              <Zap className="size-3" />
+              Turbo
+            </Badge>
+          )}
           <TaskStatus task={task} />
           <span className="text-muted-foreground text-xs">
             {task.met}/{task.goals} {t("目标", "goals")} · {task.running}/{task.max_workers} {copy.tasks.worker}
@@ -426,7 +440,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               <DependencyList items={task.dependencies} />
             </ModuleBlock>
             <ModuleBlock title={t("运行参数", "Runtime")}>
-              <div className="flex flex-wrap gap-4 text-muted-foreground text-xs">
+              <div className="flex flex-wrap items-center gap-4 text-muted-foreground text-xs">
                 <span>
                   {t("创建于", "Created")} {new Date(task.created_at).toLocaleString(locale)}
                 </span>
@@ -440,6 +454,51 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                 <span>
                   {t("修订", "Revision")} {task.revision ?? 1}
                 </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Zap className={task.turbo_mode ? "size-3.5 text-amber-600 dark:text-amber-400" : "size-3.5"} />
+                  <span>
+                    {t("Turbo 模式：", "Turbo mode: ")}
+                    <strong className={task.turbo_mode ? "text-amber-700 dark:text-amber-300" : "text-foreground"}>
+                      {task.turbo_mode ? t("已开启", "Enabled") : t("未开启", "Off")}
+                    </strong>
+                  </span>
+                </span>
+                {["open", "paused"].includes(task.status) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={task.turbo_mode ? "outline" : "secondary"}
+                    className="h-7 gap-1 px-2 text-xs"
+                    disabled={turboBusy}
+                    onClick={async () => {
+                      const next = !task.turbo_mode;
+                      if (
+                        next &&
+                        !window.confirm(
+                          t(
+                            "确认开启 Turbo 模式？开启后，在已勾选对应工具权限的前提下，Worker 可直接执行 Tether WDK、Polymarket、Kalshi 的交易操作而无需逐笔人工审批。",
+                            "Enable Turbo mode? Workers will be allowed to execute authorized Tether WDK, Polymarket, and Kalshi trades autonomously without per-trade approval.",
+                          ),
+                        )
+                      ) {
+                        return;
+                      }
+                      setWorkerError("");
+                      setTurboBusy(true);
+                      try {
+                        await setExplorationTurbo(id, next);
+                        await reload();
+                      } catch (e) {
+                        setWorkerError(String(e));
+                      } finally {
+                        setTurboBusy(false);
+                      }
+                    }}
+                  >
+                    <Zap className="size-3.5" />
+                    {task.turbo_mode ? t("关闭 Turbo", "Disable Turbo") : t("开启 Turbo", "Enable Turbo")}
+                  </Button>
+                )}
               </div>
             </ModuleBlock>
           </ModuleCard>

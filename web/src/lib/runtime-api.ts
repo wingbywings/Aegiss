@@ -156,6 +156,7 @@ export type Exploration = {
   max_workers: number;
   deadline_unix: number;
   output_locale?: string;
+  turbo_mode?: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -682,8 +683,13 @@ export function createExploration(payload: {
   deadline_unix?: number;
   auto_start?: boolean;
   output_locale?: string;
+  turbo_mode?: boolean;
 }) {
   return runtimeMutate<Exploration>("/api/v1/explorations", payload, "POST");
+}
+
+export function setExplorationTurbo(id: number, turboMode: boolean) {
+  return runtimeMutate<Exploration>(`/api/v1/explorations/${id}/turbo`, { turbo_mode: turboMode }, "PATCH");
 }
 
 export function resizeExploration(id: number, limit: number) {

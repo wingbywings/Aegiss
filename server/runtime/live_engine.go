@@ -94,6 +94,7 @@ type expRuntime struct {
 	draining         atomic.Bool
 	finalRound       atomic.Bool
 	holdAutoComplete atomic.Bool
+	turbo            atomic.Bool
 	finalDone        chan struct{}
 	finalOnce        sync.Once
 
@@ -621,6 +622,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		steerBox:    map[int64][]string{},
 	}
 	rt.holdAutoComplete.Store(opts.holdAutoComplete)
+	rt.turbo.Store(exp.TurboMode)
 	if rt.workerLimit <= 0 {
 		rt.workerLimit = 3
 	}
@@ -651,6 +653,7 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		return false
 	}
 	exp = current
+	rt.turbo.Store(exp.TurboMode)
 	if isResearch {
 		rt.periodLimit = make(chan struct{}, 1)
 	}
@@ -870,6 +873,49 @@ func (le *LiveEngine) ResizeWorkers(ctx context.Context, id int64, limit int) er
 	le.bc.PublishStatus(expStreamKey(id), StreamStatus{})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: id})
 	return nil
+}
+
+// SetTurboMode updates Turbo mode for an open or paused exploration, updates
+// the active runtime atomically for immediate PreToolUse enforcement, records
+// an operator notice, and wakes the planner when running.
+func (le *LiveEngine) SetTurboMode(ctx context.Context, expID int64, enabled bool) (*db.Exploration, error) {
+	if le == nil || le.store == nil {
+		return nil, errors.New("engine unavailable")
+	}
+	updated, err := le.store.SetExplorationTurboMode(ctx, expID, enabled)
+	if err != nil {
+		return nil, err
+	}
+	le.SyncTurboMode(expID, enabled)
+	summary := "Operator disabled Turbo mode; trading operations follow default governance policies."
+	if enabled {
+		summary = "Operator enabled Turbo mode; authorized trading skills (tether-wdk, polymarket_trade, kalshi_trade) may execute autonomously within enabled tool permissions."
+	}
+	le.emitExpActivity(context.Background(), expID, db.Activity{
+		Worker:  "operator",
+		Kind:    "notice",
+		Summary: summary,
+	})
+	if updated.Status == "open" {
+		le.Wake(expID, agentrt.TriggerEvent{Kind: "hint", Detail: summary})
+	}
+	return updated, nil
+}
+
+// SyncTurboMode mirrors a persisted Turbo mode change into the active runtime
+// and broadcasts a status refresh.
+func (le *LiveEngine) SyncTurboMode(expID int64, enabled bool) {
+	if le == nil {
+		return
+	}
+	le.mu.Lock()
+	rt := le.runtimes[expID]
+	le.mu.Unlock()
+	if rt != nil {
+		rt.turbo.Store(enabled)
+	}
+	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{})
+	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID})
 }
 
 func (le *LiveEngine) pauseForOperator(expID int64, reason string) error {
@@ -1327,6 +1373,7 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 		}
 
 		isFinal := rt.finalRound.Load()
+		exp.TurboMode = rt.turbo.Load()
 		execCtx := llmrec.WithAttribution(
 			intercept.WithContextInfo(
 				le.wrapSideCtx(agentrt.WithTaskClock(roundCtx, agentrt.TaskClock{
@@ -1337,6 +1384,8 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 					ProjectID:     exp.ProjectID,
 					ExplorationID: exp.ID,
 					Worker:        "planner",
+					TurboMode:     exp.TurboMode,
+					TurboCheck:    rt.turbo.Load,
 					EmitActivity: func(act db.Activity) {
 						le.emitExpActivity(context.Background(), expID, act)
 					},
@@ -1559,6 +1608,9 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 				break
 			}
 		}
+		turboNow := rt.turbo.Load()
+		expSnapshot := *exp
+		expSnapshot.TurboMode = turboNow
 		wCtx := le.meterPeriod(work, rt, exp.ID, false)
 		wCtx = llmrec.WithAttribution(
 			intercept.WithContextInfo(
@@ -1568,6 +1620,8 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 					ExplorationID: exp.ID,
 					IntentID:      intent.ID,
 					Worker:        workerName,
+					TurboMode:     turboNow,
+					TurboCheck:    rt.turbo.Load,
 					EmitActivity: func(act db.Activity) {
 						act.AttemptID = intent.AttemptID
 						le.emitExpActivity(context.Background(), exp.ID, act)
@@ -1576,8 +1630,8 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 			),
 			llmrec.Attribution{ProjectID: exp.ProjectID, Worker: workerName},
 		)
-		worker := le.workerExecutor(exp, intent, workerName, res, hook, workerMaxTurns, workerMaxDur)
-		summary, _, reason, runErr := worker.Execute(wCtx, exp, intent, workerName, func(a db.Activity) {
+		worker := le.workerExecutor(&expSnapshot, intent, workerName, res, hook, workerMaxTurns, workerMaxDur)
+		summary, _, reason, runErr := worker.Execute(wCtx, &expSnapshot, intent, workerName, func(a db.Activity) {
 			a.AttemptID = intent.AttemptID
 			le.emitExpActivity(context.Background(), exp.ID, a)
 		})

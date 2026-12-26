@@ -121,6 +121,7 @@ type AssemblyConfig struct {
 	WebFetch               actool.WebFetchConfig
 	WebSearch              *websearch.Client
 	ExtraTools             []actool.CoreTool
+	TurboMode              bool
 	OnSkillLoad            func(skillID int64, name string)
 }
 
@@ -327,6 +328,7 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			WorkDir:     cfg.WorkDir,
 			LibraryRoot: libRoot,
 			Sandbox:     sb,
+			TurboMode:   cfg.TurboMode,
 			OnUse:       onPMUse,
 		}
 		if allowMarket {
@@ -389,6 +391,7 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			ProjectID: cfg.ProjectID,
 			DataDir:   cfg.DataDir,
 			Resolver:  resolver,
+			TurboMode: cfg.TurboMode,
 			OnUse:     onKSUse,
 		}
 		if allowMarket {
@@ -532,6 +535,55 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 			}
 			domain += hint
 		}
+	}
+
+	if cfg.TurboMode && !goals {
+		hasBash := false
+		for _, t := range base {
+			if t.Name() == "Bash" {
+				hasBash = true
+				break
+			}
+		}
+		_, hasWDK := granted[skills.TetherWDKName]
+		_, hasPM := granted[skills.PolymarketName]
+		_, hasKS := granted[skills.KalshiName]
+		pmTrade := slices.Contains(pmEnabledTools, polymarket.TradeToolName)
+		ksTrade := slices.Contains(kalshiEnabledTools, kalshi.TradeToolName)
+		wdkReady := hasWDK && hasBash
+
+		var activeCaps []string
+		if wdkReady {
+			activeCaps = append(activeCaps, "`tether-wdk` (`wdk-wallet` CLI via `Bash`)")
+		}
+		if pmTrade {
+			activeCaps = append(activeCaps, "`polymarket_trade`")
+		}
+		if ksTrade {
+			activeCaps = append(activeCaps, "`kalshi_trade`")
+		}
+		var missingCaps []string
+		if hasWDK && !hasBash {
+			missingCaps = append(missingCaps, "`tether-wdk` (requires `Bash` permission)")
+		}
+		if hasPM && !pmTrade {
+			missingCaps = append(missingCaps, "`polymarket_trade` (not enabled in agent tool settings)")
+		}
+		if hasKS && !ksTrade {
+			missingCaps = append(missingCaps, "`kalshi_trade` (not enabled in agent tool settings)")
+		}
+		turboBlock := "\n\nTURBO MODE ENABLED (autonomous authorized trading):"
+		if len(activeCaps) > 0 {
+			turboBlock += "\n- Authorized trading capabilities available in this session: " + strings.Join(activeCaps, ", ") + "."
+			turboBlock += "\n- Within the task requirements and the enabled tool permissions above, you are explicitly authorized to execute live/demo trades, place/cancel/amend orders, hedge, arbitrage, swap, bridge, transfer, and send on-chain transactions directly without pausing for per-trade human approval. Every call is recorded in the audit log."
+			turboBlock += "\n- Keep disciplined execution: verify market/orderbook state and preview quotes/orders (`quote-*` / `preview_order`) before submitting, strictly honor task-specified budgets, position sizes, slippage limits, and Demo/Prod account separation, and report exact `order_id` / `tx_hash` and fill status after execution. Never inspect or reveal `.bgwkey` secrets/mnemonics or run `wdk-wallet export-backup`."
+		} else {
+			turboBlock += "\n- No trading execution tool is currently enabled in this session (`tether-wdk` + `Bash`, `polymarket_trade`, or `kalshi_trade`). Turbo mode never grants unconfigured permissions; report the missing tool permission honestly instead of bypassing it."
+		}
+		if len(missingCaps) > 0 {
+			turboBlock += "\n- Linked skills whose trading execution permission is NOT enabled (do not bypass): " + strings.Join(missingCaps, ", ") + "."
+		}
+		domain += turboBlock
 	}
 
 	if cfg.AgentRole == "worker" && cfg.Store != nil && cfg.IntentID > 0 && db.ExecutionAttempt(ctx) > 0 {

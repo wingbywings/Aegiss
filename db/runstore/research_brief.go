@@ -34,6 +34,7 @@ type ResearchBrief struct {
 	RecordKey       string                `json:"record_key,omitempty"`
 	ContinuityMode  string                `json:"continuity_mode,omitempty"`
 	AdvancementMode string                `json:"advancement_mode,omitempty"`
+	TurboMode       bool                  `json:"turbo_mode,omitempty"`
 	Sources         []string              `json:"sources,omitempty"`
 	SourceItems     []ResearchSourceInput `json:"source_items,omitempty"`
 	Weekly          *ResearchWeek         `json:"weekly,omitempty"`
@@ -184,6 +185,7 @@ func (b *ResearchBrief) Scope() (ResearchScope, error) {
 	scope.RecordKey = b.RecordKey
 	scope.ContinuityMode = b.ContinuityMode
 	scope.AdvancementMode = b.AdvancementMode
+	scope.TurboMode = b.TurboMode
 
 	validURL := func(v string) bool {
 		u, err := url.Parse(v)

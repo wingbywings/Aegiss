@@ -121,6 +121,7 @@ type Exploration struct {
 	MaxWorkers   int       `json:"max_workers"`
 	DeadlineUnix int64     `json:"deadline_unix"`
 	OutputLocale string    `json:"output_locale,omitempty"`
+	TurboMode    bool      `json:"turbo_mode"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -187,7 +188,7 @@ type StampOp struct {
 	Round int64
 }
 
-const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies`
+const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies, turbo_mode`
 const progressCols = `, (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal' AND state='met'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='running'),
@@ -200,7 +201,7 @@ func scanExploration(sc aegissScanner) (*Exploration, error) {
 	var e Exploration
 	var dependencies []byte
 	if err := sc.Scan(&e.ID, &e.ProjectID, &e.TaskID, &e.Description, &e.Goal, &e.Status, &e.RoundNo,
-		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies,
+		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies, &e.TurboMode,
 		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents, &e.ResearchPeriod); err != nil {
 		return nil, err
 	}
@@ -244,6 +245,12 @@ func (s *AegissStore) CreateExplorationWithFiles(ctx context.Context, projectID 
 // CreateExplorationWithFilesAndLocale persists the preferred output locale alongside
 // the exploration and optional initial files.
 func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch, outputLocale string, checks ...Acceptance) (*Exploration, error) {
+	return s.CreateExplorationWithFilesLocaleAndTurbo(ctx, projectID, taskID, description, goal, maxWorkers, deadlineUnix, paused, batch, outputLocale, false, checks...)
+}
+
+// CreateExplorationWithFilesLocaleAndTurbo persists the preferred output locale
+// and Turbo mode flag atomically alongside optional initial files.
+func (s *AegissStore) CreateExplorationWithFilesLocaleAndTurbo(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch, outputLocale string, turboMode bool, checks ...Acceptance) (*Exploration, error) {
 	if maxWorkers <= 0 {
 		maxWorkers = 3
 	}
@@ -261,10 +268,10 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 		status = "paused"
 	}
 	exp, err := scanExploration(tx.QueryRowContext(ctx, `
-		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, output_locale, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, output_locale, status, turbo_mode)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING `+expCols+`,0,0,0,0,0,0`,
-		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, outputLocale, status))
+		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, outputLocale, status, turboMode))
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +311,27 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 		return nil, err
 	}
 	return exp, nil
+}
+
+// SetExplorationTurboMode toggles Turbo mode for an open or paused exploration.
+// Returns ErrExplorationNotFound if missing, or ErrAegissStale if already ended.
+func (s *AegissStore) SetExplorationTurboMode(ctx context.Context, id int64, enabled bool) (*Exploration, error) {
+	e, err := scanExploration(s.pool.QueryRowContext(ctx, `
+		UPDATE public.explorations
+		SET turbo_mode = $2, updated_at = now()
+		WHERE id = $1 AND status IN ('open', 'paused')
+		RETURNING `+expCols+progressCols, id, enabled))
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if qerr := s.pool.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.explorations WHERE id=$1)`, id).Scan(&exists); qerr != nil {
+			return nil, qerr
+		}
+		if !exists {
+			return nil, ErrExplorationNotFound
+		}
+		return nil, ErrAegissStale
+	}
+	return e, err
 }
 
 // UpdateExplorationDetails revises the task goal and/or description while the

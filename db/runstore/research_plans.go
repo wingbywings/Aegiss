@@ -423,7 +423,7 @@ func (s *AegissStore) DispatchResearchWithInputs(ctx context.Context, project, i
 			return f, err
 		}
 	}
-	exp, err := insertResearchExploration(ctx, tx, project, "Read research_context, execute the research objective and deliverable_spec, collect fresh receipts, and submit using research_submit (general_v1). In the main summary report, headline, and highlights, omit all process/intermediate data (save process details in a separate workspace file or next_period_notes if needed), retain only final decision-useful data, and write in plain, human-friendly language.", goal, in.MaxWorkers, false)
+	exp, err := insertResearchExploration(ctx, tx, project, "Read research_context, execute the research objective and deliverable_spec, collect fresh receipts, and submit using research_submit (general_v1). In the main summary report, headline, and highlights, omit all process/intermediate data (save process details in a separate workspace file or next_period_notes if needed), retain only final decision-useful data, and write in plain, human-friendly language.", goal, in.MaxWorkers, false, frozen.Scope.TurboMode)
 	if err != nil {
 		return f, err
 	}

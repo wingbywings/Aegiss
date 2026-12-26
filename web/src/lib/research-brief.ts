@@ -100,6 +100,7 @@ export type Brief = {
   record_key?: string;
   continuity_mode?: ContinuityMode;
   advancement_mode?: AdvancementMode;
+  turbo_mode?: boolean;
   sources: string[];
   source_items?: SourceItem[];
   weekly?: Week | null;
@@ -115,6 +116,7 @@ export function emptyBrief(): Brief {
     record_key: "",
     continuity_mode: "carryover",
     advancement_mode: "auto",
+    turbo_mode: false,
     sources: [],
     source_items: [],
   };
@@ -148,6 +150,7 @@ export function normalizeBrief(b: Brief): Brief {
     record_key: b.record_key?.trim() || "",
     continuity_mode: b.continuity_mode === "independent" ? "independent" : "carryover",
     advancement_mode: b.advancement_mode === "manual" ? "manual" : "auto",
+    turbo_mode: Boolean(b.turbo_mode),
     sources: list(b.sources),
     ...(rawItems.length ? { source_items: rawItems } : { source_items: undefined }),
   };

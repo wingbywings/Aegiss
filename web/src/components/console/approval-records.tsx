@@ -73,7 +73,18 @@ export function ApprovalRecords({
                       ? "无领域"
                       : "No domain"}
                 </span>
-                <span>{req.decision_source}</span>
+                <span>
+                  {req.decision_source === "turbo" ? (
+                    <Badge
+                      variant="secondary"
+                      className="bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                    >
+                      {locale === "zh" ? "Turbo 自动放行" : "Turbo auto"}
+                    </Badge>
+                  ) : (
+                    req.decision_source
+                  )}
+                </span>
                 {req.exploration_id && (
                   <a
                     className="underline"
@@ -412,8 +423,10 @@ export function ApprovalHistory({
           onChange={(e) => change({ source: e.target.value })}
         >
           <option value="">{zh ? "全部来源" : "All sources"}</option>
-          {["rule", "manual", "model", "timeout", "canceled"].map((v) => (
-            <option key={v}>{v}</option>
+          {["rule", "manual", "model", "turbo", "timeout", "canceled"].map((v) => (
+            <option key={v} value={v}>
+              {v === "turbo" ? (zh ? "Turbo 自动放行" : "Turbo auto") : v}
+            </option>
           ))}
         </select>
         <label className="flex items-center gap-1 text-xs">

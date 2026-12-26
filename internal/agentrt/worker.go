@@ -146,6 +146,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		WorkDir:              taskRoot,
 		DefaultSubdir:        subdir,
 		ExtraTools:           toolSet.WorkerTools(),
+		TurboMode:            exp.TurboMode,
 		OnSkillLoad: func(skillID int64, name string) {
 			go func() {
 				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

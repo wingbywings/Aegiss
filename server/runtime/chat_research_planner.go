@@ -27,6 +27,7 @@ Your job is to help the user design and launch universal, template-free continuo
    - Optional structured record key (record_key: scalar key field matching ^[A-Za-z_][A-Za-z0-9._-]{0,63}$ for generic JSON collection diffing when each period produces an array of records, e.g. "pair_key"; leave empty for pure Markdown reports)
    - Continuity mode (continuity_mode: "carryover" default passes previous period headline/records/notes/report excerpt to the next period; "independent" runs each period fresh without carryover)
    - Advancement mode (advancement_mode: "auto" default automatically advances validated period results so schedules run smoothly without blocking on manual baseline confirmation; "manual" requires operator confirmation)
+   - Turbo mode (turbo_mode: boolean, default false; set true ONLY when the user explicitly requests autonomous trading/arbitrage execution via enabled tether-wdk, polymarket_trade, or kalshi_trade permissions)
    - Required public sources (source_items: each item {"kind":"webpage"|"tool"|"reference","url":"...","tool":"...","label":"...","required":true|false}; OR plain webpage URLs in sources; do NOT supply both). If data is collected via domain SDK/native tools or MCP (such as kalshi_market or polymarket_market), do NOT put that site's consumer portal homepage in required webpage sources (WAF checkpoints such as Cloudflare/Vercel often return 403/429); use kind="tool" or kind="reference" (required:false), and reserve webpage sources for static public docs/pages that truly need WebFetch.
    - Reused domain library artifacts, if any (dependencies)
    - Schedule and timezone (at most ONE of weekly {"weekday":1..7,"at":"HH:MM"} OR interval {"unit":"days","every":N,"at":"HH:MM"} / {"unit":"hours","every":N}; timezone; enable_when_ready)
@@ -50,6 +51,7 @@ type researchPlannerArgs struct {
 	RecordKey       string                   `json:"record_key"`
 	ContinuityMode  string                   `json:"continuity_mode"`
 	AdvancementMode string                   `json:"advancement_mode"`
+	TurboMode       bool                     `json:"turbo_mode"`
 	Sources         []string                 `json:"sources"`
 	SourceItems     []db.ResearchSourceInput `json:"source_items,omitempty"`
 	Weekly          *db.ResearchWeek         `json:"weekly"`
@@ -182,6 +184,10 @@ func (a *aegissAPI) researchPlannerTools(project, convID int64) []actool.CoreToo
 				"type":        "string",
 				"enum":        []string{db.ResearchAdvanceAuto, db.ResearchAdvanceManual},
 				"description": "auto (default) automatically advances validated results so recurring schedules proceed; manual requires operator confirmation.",
+			},
+			"turbo_mode": map[string]any{
+				"type":        "boolean",
+				"description": "Default false. Set true only when the user explicitly requests autonomous trading/arbitrage execution using enabled tether-wdk, polymarket_trade, or kalshi_trade permissions.",
 			},
 			"sources": map[string]any{
 				"type":        "array",
@@ -468,6 +474,7 @@ func (a *aegissAPI) runResearchPlannerTool(ctx context.Context, project, _ int64
 			RecordKey:       in.RecordKey,
 			ContinuityMode:  in.ContinuityMode,
 			AdvancementMode: in.AdvancementMode,
+			TurboMode:       in.TurboMode,
 			Sources:         in.Sources,
 			SourceItems:     in.SourceItems,
 			Weekly:          in.Weekly,
@@ -527,6 +534,7 @@ func (a *aegissAPI) runResearchPlannerTool(ctx context.Context, project, _ int64
 				"record_key":          brief.RecordKey,
 				"continuity_mode":     scope.EffectiveContinuity(),
 				"advancement_mode":    scope.EffectiveAdvancement(),
+				"turbo_mode":          scope.TurboMode,
 				"source_count":        len(scope.Sources),
 				"schedule_configured": hasCadence,
 				"enable_when_ready":   in.EnableWhenReady,
@@ -555,6 +563,7 @@ func (a *aegissAPI) runResearchPlannerTool(ctx context.Context, project, _ int64
 			RecordKey:       in.RecordKey,
 			ContinuityMode:  in.ContinuityMode,
 			AdvancementMode: in.AdvancementMode,
+			TurboMode:       in.TurboMode,
 			Sources:         in.Sources,
 			SourceItems:     in.SourceItems,
 			Weekly:          in.Weekly,
@@ -617,6 +626,7 @@ func (a *aegissAPI) runResearchPlannerTool(ctx context.Context, project, _ int64
 			"paused":              paused,
 			"continuity_mode":     scope.EffectiveContinuity(),
 			"advancement_mode":    scope.EffectiveAdvancement(),
+			"turbo_mode":          scope.TurboMode,
 			"schedule_configured": hasCadence,
 			"enable_when_ready":   in.EnableWhenReady,
 			"draft_timezone":      tz,

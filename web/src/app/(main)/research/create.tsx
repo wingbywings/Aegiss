@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 
-import { ArrowLeft, Check, ClipboardList, LoaderCircle, MessageSquare, PencilLine, Plus, X } from "lucide-react";
+import { ArrowLeft, Check, ClipboardList, LoaderCircle, MessageSquare, PencilLine, Plus, X, Zap } from "lucide-react";
 
 import { BackButton } from "@/components/console/detail-layout";
 import { choices, DependencyPicker, dependencyError, type Selected } from "@/components/console/task-dependencies";
@@ -546,6 +546,28 @@ export function ResearchCreator({
             )}
           </p>
 
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300/70 bg-amber-50/60 p-3 text-sm dark:border-amber-500/30 dark:bg-amber-500/10">
+            <input
+              type="checkbox"
+              className="mt-1 size-4 accent-amber-600"
+              checked={Boolean(draft.turbo_mode)}
+              disabled={busy}
+              onChange={(e) => update({ turbo_mode: e.target.checked })}
+            />
+            <span className="space-y-1">
+              <span className="flex items-center gap-1.5 font-medium text-amber-950 dark:text-amber-100">
+                <Zap className="size-4 text-amber-600 dark:text-amber-400" />
+                {t("Turbo 模式（自主交易 / 套利）", "Turbo mode (autonomous trading)")}
+              </span>
+              <span className="block text-muted-foreground text-xs leading-relaxed">
+                {t(
+                  "开启后，在已勾选对应工具权限的前提下，不限制模型使用 Tether WDK、Polymarket、Kalshi 的交易能力，后续期次与定时计划将自动继承该设置；硬安全红线仍生效，所有操作全量审计。",
+                  "When enabled, authorized Tether WDK, Polymarket, and Kalshi trading capabilities run autonomously without per-trade approval (only for tools already enabled in role settings). Inherited by future periods and scheduled runs. Hard deny rules stay active and all actions are audited.",
+                )}
+              </span>
+            </span>
+          </label>
+
           <DependencyPicker project={project} value={deps} onChange={setDeps} research disabled={busy} />
 
           <CadenceFields
@@ -603,6 +625,14 @@ export function ResearchCreator({
                   [
                     `${continuityModeLabel(brief.continuity_mode, zh)} · ${advancementModeLabel(brief.advancement_mode, zh)}` +
                       (brief.record_key ? ` · ${t("去重键", "Key")}: ${brief.record_key}` : ""),
+                  ],
+                ],
+                [
+                  t("Turbo 模式", "Turbo mode"),
+                  [
+                    brief.turbo_mode
+                      ? t("已开启（后续期次自动继承）", "Enabled (inherited by future periods)")
+                      : t("未开启", "Off"),
                   ],
                 ],
                 [

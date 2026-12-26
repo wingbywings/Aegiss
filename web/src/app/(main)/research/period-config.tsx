@@ -2,7 +2,17 @@
 
 import { useMemo, useState } from "react";
 
-import { AlertTriangle, CheckCircle2, LoaderCircle, PencilLine, Plus, RefreshCw, ShieldAlert, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  LoaderCircle,
+  PencilLine,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  X,
+  Zap,
+} from "lucide-react";
 
 import { ModuleBlock, ModuleCard } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +50,7 @@ export type FrozenResearchScope = {
   record_key?: string;
   continuity_mode?: ContinuityMode;
   advancement_mode?: AdvancementMode;
+  turbo_mode?: boolean;
   sources?: SourceItem[];
 };
 
@@ -69,6 +80,7 @@ export function ResearchPeriodConfig({
   project,
   seriesId,
   seriesTitle,
+  seriesTurboMode,
   periods,
   versions,
   onUpdated,
@@ -76,6 +88,7 @@ export function ResearchPeriodConfig({
   project: string;
   seriesId: number;
   seriesTitle: string;
+  seriesTurboMode?: boolean;
   periods: ResearchPeriodConfigPeriod[];
   versions: ResearchPeriodConfigVersion[];
   onUpdated: () => Promise<void> | void;
@@ -124,8 +137,10 @@ export function ResearchPeriodConfig({
   const [editRecordKey, setEditRecordKey] = useState("");
   const [editContinuity, setEditContinuity] = useState<ContinuityMode>("carryover");
   const [editAdvancement, setEditAdvancement] = useState<AdvancementMode>("auto");
+  const [editTurboMode, setEditTurboMode] = useState(false);
   const [editSources, setEditSources] = useState<SourceItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [turboBusy, setTurboBusy] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probes, setProbes] = useState<Record<string, SourceProbeResult>>({});
@@ -133,6 +148,47 @@ export function ResearchPeriodConfig({
   const [error, setError] = useState("");
 
   if (!activePeriod) return null;
+
+  const effectiveTurbo = seriesTurboMode ?? Boolean(scope?.turbo_mode);
+
+  async function toggleSeriesTurbo() {
+    if (turboBusy || busy) return;
+    const next = !effectiveTurbo;
+    if (
+      next &&
+      !window.confirm(
+        t(
+          "确认开启该连续研究系列的 Turbo 模式？开启后将同步至进行中/已暂停的当期任务，并由后续期次与定时计划自动继承；仍严格受已勾选工具权限与硬安全红线限制。",
+          "Enable Turbo mode for this continuous research series? It syncs to active/paused tasks immediately and applies to all future periods and scheduled runs within enabled tool permissions.",
+        ),
+      )
+    ) {
+      return;
+    }
+    setTurboBusy(true);
+    setError("");
+    setNotice(null);
+    try {
+      await runtimeMutate(`/api/v1/projects/${project}/research/${seriesId}/turbo`, { turbo_mode: next }, "PATCH");
+      setNotice({
+        ok: true,
+        text: next
+          ? t(
+              "已开启系列 Turbo 模式（已同步至进行中/已暂停任务，后续期次与定时计划自动继承）。",
+              "Series Turbo mode enabled (synced to active/paused tasks and inherited by future periods).",
+            )
+          : t(
+              "已关闭系列 Turbo 模式（已同步至进行中/已暂停任务，后续期次恢复默认审批策略）。",
+              "Series Turbo mode disabled (synced to active/paused tasks; future periods follow default policies).",
+            ),
+      });
+      await onUpdated();
+    } catch {
+      setError(t("切换 Turbo 模式失败，请稍后重试。", "Failed to toggle series Turbo mode."));
+    } finally {
+      setTurboBusy(false);
+    }
+  }
 
   function openEditor() {
     setEditTitle(frozen?.title || seriesTitle);
@@ -142,6 +198,7 @@ export function ResearchPeriodConfig({
     setEditRecordKey(scope?.record_key ?? "");
     setEditContinuity(scope?.continuity_mode === "independent" ? "independent" : "carryover");
     setEditAdvancement(scope?.advancement_mode === "manual" ? "manual" : "auto");
+    setEditTurboMode(Boolean(scope?.turbo_mode));
     setEditSources(
       sources.map((s) => ({
         ...s,
@@ -220,6 +277,7 @@ export function ResearchPeriodConfig({
           record_key: editRecordKey.trim(),
           continuity_mode: editContinuity,
           advancement_mode: editAdvancement,
+          turbo_mode: editTurboMode,
           sources: cleanedSources,
           extra_requirements: editMethodology.trim(),
         },
@@ -350,11 +408,15 @@ export function ResearchPeriodConfig({
               {t("重校验草稿", "Revalidate draft")}
             </Button>
           )}
-          {!hasConfirmed && (
+          {!hasConfirmed ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={openEditor}>
               <PencilLine />
               {t("编辑配置", "Edit scope")}
             </Button>
+          ) : (
+            <Badge variant="outline" className="text-muted-foreground text-xs">
+              {t("本期已确认 · 范围只读", "Confirmed · Scope locked")}
+            </Badge>
           )}
         </div>
       }
@@ -378,12 +440,44 @@ export function ResearchPeriodConfig({
         </p>
       )}
 
-      <div className="grid gap-3 text-sm sm:grid-cols-3">
+      <div className="grid gap-3 text-sm sm:grid-cols-4">
         <ModuleBlock title={t("延续模式", "Continuity")}>
           <p className="font-medium">{continuityModeLabel(scope?.continuity_mode, zh)}</p>
         </ModuleBlock>
         <ModuleBlock title={t("推进策略", "Advancement")}>
           <p className="font-medium">{advancementModeLabel(scope?.advancement_mode, zh)}</p>
+        </ModuleBlock>
+        <ModuleBlock title={t("Turbo 模式", "Turbo mode")}>
+          <div className="flex flex-wrap items-center gap-2 font-medium">
+            {effectiveTurbo ? (
+              <Badge
+                variant="secondary"
+                className="gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+              >
+                <Zap className="size-3" />
+                {t("已开启", "Enabled")}
+              </Badge>
+            ) : (
+              <span className="text-muted-foreground">{t("未开启", "Off")}</span>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveTurbo ? "outline" : "secondary"}
+              className="h-7 gap-1 px-2 text-xs"
+              disabled={turboBusy || busy}
+              onClick={() => void toggleSeriesTurbo()}
+            >
+              {turboBusy ? <LoaderCircle className="size-3.5 animate-spin" /> : <Zap className="size-3.5" />}
+              {effectiveTurbo ? t("关闭 Turbo", "Disable Turbo") : t("开启 Turbo", "Enable Turbo")}
+            </Button>
+          </div>
+          <p className="mt-1 text-muted-foreground text-xs">
+            {t(
+              "系列级开关：即时同步进行中/已暂停任务，并自动继承到后续所有期次。",
+              "Series-level switch: syncs to active/paused tasks and inherits into future periods.",
+            )}
+          </p>
         </ModuleBlock>
         <ModuleBlock title={t("结构化去重键", "Record key")}>
           <p className="font-mono text-xs">{scope?.record_key || t("未设置（自由报告）", "None (freeform)")}</p>
@@ -540,6 +634,28 @@ export function ResearchPeriodConfig({
                 />
               </label>
             </div>
+
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300/70 bg-amber-50/60 p-3 text-sm dark:border-amber-500/30 dark:bg-amber-500/10">
+              <input
+                type="checkbox"
+                className="mt-1 size-4 accent-amber-600"
+                checked={editTurboMode}
+                disabled={busy}
+                onChange={(e) => setEditTurboMode(e.target.checked)}
+              />
+              <span className="space-y-0.5">
+                <span className="flex items-center gap-1.5 font-medium text-amber-950 dark:text-amber-100">
+                  <Zap className="size-4 text-amber-600 dark:text-amber-400" />
+                  {t("Turbo 模式（自主交易 / 套利）", "Turbo mode (autonomous trading)")}
+                </span>
+                <span className="block text-muted-foreground text-xs">
+                  {t(
+                    "开启后将同步更新当期关联任务（若仍在运行或已暂停），并由后续期次继承。仍严格受已勾选工具权限与硬安全红线限制。",
+                    "Syncs immediately to the active/paused period task and inherits into future periods. Still limited to enabled tool permissions and hard deny rules.",
+                  )}
+                </span>
+              </span>
+            </label>
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">

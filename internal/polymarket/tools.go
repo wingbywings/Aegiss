@@ -21,6 +21,7 @@ type ToolConfig struct {
 	Sandbox      *sandbox.Manager
 	MarketClient *MarketClient
 	Runner       RunnerFunc
+	TurboMode    bool
 	Allowed      func(ctx context.Context) bool
 	OnUse        func()
 }
@@ -176,6 +177,12 @@ func summarizeTradeApproval(raw json.RawMessage) string {
 
 // NewTradeTool builds the approval-gated EOA trading & CTF write tool.
 func NewTradeTool(cfg ToolConfig) actool.CoreTool {
+	actionDesc := "交易或链上写操作（均需人工审批确认）"
+	toolDesc := "Polymarket 下单交易与链上操作工具（写操作，EOA .bgwkey，默认触发人工审批）。支持 setup_approvals、wrap_pusd、unwrap_pusd、place_limit_order、place_market_order、cancel_order、cancel_all_orders、split、merge、redeem。"
+	if cfg.TurboMode {
+		actionDesc = "交易或链上写操作（Turbo 模式已开启，在已授权权限内可直接执行并全量审计）"
+		toolDesc = "Polymarket 下单交易与链上操作工具（写操作，EOA .bgwkey；Turbo 模式已开启：在当前任务要求与已授权权限范围内可直接执行，无需等待人工逐笔确认，全量审计）。支持 setup_approvals、wrap_pusd、unwrap_pusd、place_limit_order、place_market_order、cancel_order、cancel_all_orders、split、merge、redeem。"
+	}
 	schema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -184,7 +191,7 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        TradeActions,
-				"description": "交易或链上写操作（均需人工审批确认）",
+				"description": actionDesc,
 			},
 			"wallet_alias": map[string]any{
 				"type":        "string",
@@ -199,8 +206,11 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        TradeToolName,
 		Schema:      schema,
-		Description: "Polymarket 下单交易与链上操作工具（写操作，EOA .bgwkey，默认触发人工审批）。支持 setup_approvals、wrap_pusd、unwrap_pusd、place_limit_order、place_market_order、cancel_order、cancel_all_orders、split、merge、redeem。",
+		Description: toolDesc,
 		Permissions: func(_ context.Context, raw json.RawMessage, _ permission.Context) permission.Decision {
+			if cfg.TurboMode {
+				return permission.Allowed()
+			}
 			return permission.AskUser(summarizeTradeApproval(raw))
 		},
 		Run: func(ctx context.Context, raw json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {

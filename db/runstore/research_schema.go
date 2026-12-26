@@ -62,6 +62,7 @@ type ResearchScope struct {
 	RecordKey       string              `json:"record_key,omitempty"`
 	ContinuityMode  string              `json:"continuity_mode,omitempty"`
 	AdvancementMode string              `json:"advancement_mode,omitempty"`
+	TurboMode       bool                `json:"turbo_mode,omitempty"`
 	Sources         []ResearchSourceRef `json:"sources,omitempty"`
 }
 

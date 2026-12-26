@@ -197,6 +197,7 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 		AgentRole:      "planner",
 		WorkDir:        workDir,
 		ExtraTools:     toolSet.PlannerTools(),
+		TurboMode:      exp.TurboMode,
 		OnSkillLoad: func(skillID int64, name string) {
 			go func() {
 				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -211,6 +212,9 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 	defer assembled.Cleanup()
 
 	sysText := plannerDefaultPrompt + fmt.Sprintf("\n\nWorkspace directory: %s\nCurrent time: %s\nTask Goal: %s\nDescription: %s", visibleDir, time.Now().Format(time.RFC3339), exp.Goal, exp.Description)
+	if exp.TurboMode {
+		sysText += "\n\nTurbo Mode is enabled for this task: authorized trading capabilities (`tether-wdk`, `polymarket_trade`, `kalshi_trade`, strictly limited to tools actually enabled for the worker role) are unlocked for autonomous execution without per-trade manual approval. Delegate requested trading, hedging, and arbitrage intents directly to Workers via create_intent."
+	}
 	if cons, _ := ts.ListConstraints(ctx); len(cons) > 0 {
 		var cb strings.Builder
 		cb.WriteString("\n\nOperational Constraints:")

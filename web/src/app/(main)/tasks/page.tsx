@@ -5,7 +5,7 @@ import { type FormEvent, Suspense, useCallback, useEffect, useRef, useState } fr
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowUpDown, ChevronRight, ListChecks, Plus, RefreshCw, Search } from "lucide-react";
+import { ArrowUpDown, ChevronRight, ListChecks, Plus, RefreshCw, Search, Zap } from "lucide-react";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
 import { DeleteResource } from "@/components/console/delete-resource";
@@ -38,6 +38,7 @@ function TaskIndex({ project }: { project: string }) {
   const { files: attachments, change: setAttachments, error: invalid } = useTaskAttachments();
   const [deps, setDeps] = useState<Selected[]>([]);
   const [saving, setSaving] = useState(false);
+  const [turboMode, setTurboMode] = useState(false);
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
   const serial = useRef(0);
@@ -64,7 +65,13 @@ function TaskIndex({ project }: { project: string }) {
     .filter(
       (x) =>
         (!filter || x.status === filter) &&
-        [x.goal, x.description, "#" + x.id, x.research_period ? "连续研究 continuous research" : ""]
+        [
+          x.goal,
+          x.description,
+          "#" + x.id,
+          x.research_period ? "连续研究 continuous research" : "",
+          x.turbo_mode ? "turbo" : "",
+        ]
           .join(" ")
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
@@ -89,6 +96,7 @@ function TaskIndex({ project }: { project: string }) {
           max_workers: Number(data.get("workers")),
           deadline_unix: minutes ? Math.floor(Date.now() / 1000) + minutes * 60 : 0,
           auto_start: true,
+          turbo_mode: turboMode,
           acceptance: acceptanceFrom(data),
         },
         attachments,
@@ -121,6 +129,7 @@ function TaskIndex({ project }: { project: string }) {
             onClick={() => {
               setAttachments([]);
               setDeps([]);
+              setTurboMode(false);
               setCreating(true);
               setFormError("");
             }}
@@ -206,10 +215,20 @@ function TaskIndex({ project }: { project: string }) {
                       {x.research_period && (
                         <Badge
                           variant="secondary"
-                          className="mb-1 bg-teal-100 text-teal-900 dark:bg-teal-950 dark:text-teal-200"
+                          className="mb-1 mr-1 bg-teal-100 text-teal-900 dark:bg-teal-950 dark:text-teal-200"
                           title={t(`第 ${x.research_period} 期`, `Period ${x.research_period}`)}
                         >
                           {t("连续研究", "Continuous research")}
+                        </Badge>
+                      )}
+                      {x.turbo_mode && (
+                        <Badge
+                          variant="secondary"
+                          className="mb-1 gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                          title={t("Turbo 模式已开启", "Turbo mode enabled")}
+                        >
+                          <Zap className="size-3" />
+                          Turbo
                         </Badge>
                       )}
                       <div className="line-clamp-2 wrap-anywhere font-medium">{x.goal}</div>
@@ -301,6 +320,28 @@ function TaskIndex({ project }: { project: string }) {
                 />
               </label>
               <DependencyPicker project={project} value={deps} onChange={setDeps} disabled={saving} />
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300/70 bg-amber-50/60 p-3 text-sm dark:border-amber-500/30 dark:bg-amber-500/10">
+                <input
+                  type="checkbox"
+                  name="turbo_mode"
+                  className="mt-1 size-4 accent-amber-600"
+                  checked={turboMode}
+                  disabled={saving}
+                  onChange={(e) => setTurboMode(e.target.checked)}
+                />
+                <span className="space-y-1">
+                  <span className="flex items-center gap-1.5 font-medium text-amber-950 dark:text-amber-100">
+                    <Zap className="size-4 text-amber-600 dark:text-amber-400" />
+                    {t("Turbo 模式（自主交易 / 套利）", "Turbo mode (autonomous trading)")}
+                  </span>
+                  <span className="block text-muted-foreground text-xs leading-relaxed">
+                    {t(
+                      "开启后，在已勾选对应工具权限的前提下，不限制模型使用 Tether WDK、Polymarket、Kalshi 的交易能力，Worker 可按任务要求直接执行交易、对冲与套利；硬安全红线仍生效，所有操作全量审计。",
+                      "When enabled, models are unrestricted when calling authorized Tether WDK, Polymarket, and Kalshi trading capabilities (only for tools already enabled in role settings). Workers can execute trades, hedges, and arbitrage per task instructions. Hard deny rules stay active and all actions are audited.",
+                    )}
+                  </span>
+                </span>
+              </label>
               <AcceptanceFields />
               <TaskFilePicker
                 error={invalid}

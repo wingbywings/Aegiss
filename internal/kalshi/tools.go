@@ -20,6 +20,7 @@ type ToolConfig struct {
 	DataDir   string
 	Client    *Client
 	Resolver  CredentialResolver
+	TurboMode bool
 	Allowed   func(ctx context.Context) bool
 	OnUse     func()
 }
@@ -363,6 +364,12 @@ func summarizeTradeApproval(ctx context.Context, cfg ToolConfig, raw json.RawMes
 
 // NewTradeTool builds the approval-gated V2 event-market trading tool.
 func NewTradeTool(cfg ToolConfig) actool.CoreTool {
+	actionDesc := "预测市场 V2 写操作（均强制人工审批）"
+	toolDesc := "Kalshi 预测市场 V2 下单交易与订单管理工具（写操作，需项目凭据库 kalshi.api_key，默认强制人工审批）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders。"
+	if cfg.TurboMode {
+		actionDesc = "预测市场 V2 写操作（Turbo 模式已开启，在已授权权限内可直接执行并全量审计）"
+		toolDesc = "Kalshi 预测市场 V2 下单交易与订单管理工具（写操作，需项目凭据库 kalshi.api_key；Turbo 模式已开启：在当前任务要求与已授权权限范围内可直接执行，无需等待人工逐笔确认，全量审计）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders。"
+	}
 	schema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -371,7 +378,7 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        TradeActions,
-				"description": "预测市场 V2 写操作（均强制人工审批）",
+				"description": actionDesc,
 			},
 			"account": map[string]any{
 				"type":        "string",
@@ -386,8 +393,11 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        TradeToolName,
 		Schema:      schema,
-		Description: "Kalshi 预测市场 V2 下单交易与订单管理工具（写操作，需项目凭据库 kalshi.api_key，默认强制人工审批）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders。",
+		Description: toolDesc,
 		Permissions: func(ctx context.Context, raw json.RawMessage, _ permission.Context) permission.Decision {
+			if cfg.TurboMode {
+				return permission.Allowed()
+			}
 			return permission.AskUser(summarizeTradeApproval(ctx, cfg, raw))
 		},
 		Run: func(ctx context.Context, raw json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {

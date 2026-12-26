@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from "react";
 
+import { Zap } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
 import { useLocale } from "@/lib/locale";
 import { advancementModeLabel, continuityModeLabel } from "@/lib/research-brief";
 import { issueLabel, type ResearchIssue, researchStatusLabel } from "@/lib/research-diff";
@@ -13,6 +16,7 @@ type Preview = {
     deliverable_spec?: string;
     continuity_mode?: string;
     advancement_mode?: string;
+    turbo_mode?: boolean;
     record_key?: string;
   };
 };
@@ -49,8 +53,19 @@ export function ResearchTaskPanel({ project, task }: { project: string; task: nu
   const scope = data.period.frozen_input?.scope;
   return (
     <section className="space-y-2 rounded-xl border border-violet-200/80 bg-violet-50/80 p-4 text-sm shadow-xs sm:p-5 dark:border-violet-400/25 dark:bg-violet-500/10">
-      <h2 className="font-semibold">
-        {t("连续研究", "Continuous research")} · {data.series?.title} · {t("第", "Period")} {data.period.period_no}
+      <h2 className="flex flex-wrap items-center gap-2 font-semibold">
+        <span>
+          {t("连续研究", "Continuous research")} · {data.series?.title} · {t("第", "Period")} {data.period.period_no}
+        </span>
+        {scope?.turbo_mode && (
+          <Badge
+            variant="secondary"
+            className="gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+          >
+            <Zap className="size-3" />
+            Turbo
+          </Badge>
+        )}
       </h2>
       <p className="text-muted-foreground text-xs">
         {continuityModeLabel(scope?.continuity_mode, zh)} · {advancementModeLabel(scope?.advancement_mode, zh)}

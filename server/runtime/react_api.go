@@ -38,6 +38,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/explorations/{id}", a.auth(a.getExploration))
 	mux.HandleFunc("PATCH /api/v1/explorations/{id}", a.auth(a.updateExploration))
 	mux.HandleFunc("PATCH /api/v1/explorations/{id}/workers", a.auth(a.resizeExploration))
+	mux.HandleFunc("PATCH /api/v1/explorations/{id}/turbo", a.auth(a.setExplorationTurbo))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals", a.auth(a.addExplorationGoal))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/graph", a.auth(a.getExplorationGraph))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/worker-history", a.auth(a.listWorkerHistory))
@@ -93,6 +94,7 @@ type explorationRequest struct {
 	DeadlineUnix int64  `json:"deadline_unix"`
 	AutoStart    *bool  `json:"auto_start"`
 	OutputLocale string `json:"output_locale,omitempty"`
+	TurboMode    bool   `json:"turbo_mode,omitempty"`
 }
 
 func requestLocale(r *http.Request) string {
@@ -148,7 +150,7 @@ func (a *aegissAPI) launchExploration(ctx context.Context, req explorationReques
 	if err := validateAcceptance(req.Acceptance); err != nil {
 		return nil, err
 	}
-	exp, err := a.store.CreateExplorationWithFilesAndLocale(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.Acceptance)
+	exp, err := a.store.CreateExplorationWithFilesLocaleAndTurbo(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.TurboMode, req.Acceptance)
 	b.finish(err == nil)
 	if err != nil {
 		return nil, err
@@ -249,6 +251,37 @@ func (a *aegissAPI) resizeExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	aegissJSON(w, 200, map[string]int{"max_workers": req.Max})
+}
+
+func (a *aegissAPI) setExplorationTurbo(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		TurboMode *bool `json:"turbo_mode"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.TurboMode == nil {
+		aegissError(w, http.StatusUnprocessableEntity, "turbo_mode_required")
+		return
+	}
+	updated, err := a.live.SetTurboMode(r.Context(), id, *req.TurboMode)
+	if errors.Is(err, db.ErrExplorationNotFound) {
+		aegissError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if errors.Is(err, db.ErrAegissStale) {
+		aegissError(w, http.StatusConflict, "active_exploration_required")
+		return
+	}
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, http.StatusOK, updated)
 }
 
 func (a *aegissAPI) addExplorationGoal(w http.ResponseWriter, r *http.Request) {

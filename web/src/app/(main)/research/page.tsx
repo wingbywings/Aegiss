@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   Table as TableIcon,
   Trash2,
+  Zap,
 } from "lucide-react";
 
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
@@ -85,7 +86,7 @@ import { ResearchPeriodConfig } from "./period-config";
 
 const RESEARCH_LIST_PAGE_SIZE = 10;
 
-type Series = { id: number; title: string; baseline_version_id?: number; created_at?: string };
+type Series = { id: number; title: string; baseline_version_id?: number; turbo_mode?: boolean; created_at?: string };
 type SeriesSummary = { periods: Period[]; versions: Version[] };
 type ResearchVersionData = {
   headline?: string;
@@ -112,6 +113,7 @@ type Period = {
       record_key?: string;
       continuity_mode?: ContinuityMode;
       advancement_mode?: AdvancementMode;
+      turbo_mode?: boolean;
       sources?: SourceItem[];
     };
     extra_requirements?: string;
@@ -506,7 +508,18 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
                         className="flex items-center justify-between gap-3 rounded-lg border p-3 transition-colors hover:bg-muted"
                       >
                         <div className="min-w-0 space-y-1">
-                          <p className="wrap-anywhere font-medium text-sm">{item.title}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="wrap-anywhere font-medium text-sm">{item.title}</p>
+                            {item.turbo_mode && (
+                              <Badge
+                                variant="secondary"
+                                className="gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                              >
+                                <Zap className="size-3" />
+                                Turbo
+                              </Badge>
+                            )}
+                          </div>
                           {latestVer?.data?.headline && (
                             <p className="line-clamp-2 text-foreground/80 text-xs">{latestVer.data.headline}</p>
                           )}
@@ -531,7 +544,18 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
               {t("返回连续研究列表", "Back to research series")}
             </BackButton>
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <h1 className="font-semibold text-xl">{current.title}</h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-semibold text-xl">{current.title}</h1>
+                {(current.turbo_mode ?? activeScope?.turbo_mode) && (
+                  <Badge
+                    variant="secondary"
+                    className="gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                  >
+                    <Zap className="size-3" />
+                    Turbo
+                  </Badge>
+                )}
+              </div>
               <DeleteResearchSeries
                 project={projectId}
                 series={current}
@@ -759,6 +783,7 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
           project={projectId}
           seriesId={current.id}
           seriesTitle={current.title}
+          seriesTurboMode={Boolean(current.turbo_mode ?? activeScope?.turbo_mode)}
           periods={periods}
           versions={versions}
           onUpdated={load}
