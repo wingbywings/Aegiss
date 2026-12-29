@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 WORKDIR /opt/aegiss-wdk
 COPY scripts/sandbox-wdk/package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
