@@ -125,3 +125,23 @@ func TestMarketClientReceiptCapture(t *testing.T) {
 		t.Fatalf("incomplete receipt on 429: %+v", failObs)
 	}
 }
+
+func TestOversizedMarketPagePreservesOffset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") == "4" {
+			w.Write(make([]byte, maxMarketResponseBytes+1))
+			return
+		}
+		if r.URL.Query().Get("limit") != "2" || r.URL.Query().Get("offset") != "6" {
+			t.Error(r.URL)
+		}
+		w.Write([]byte(`[{"id":"market-7"},{"id":"market-8"}]`))
+	}))
+	defer srv.Close()
+	c := NewMarketClient()
+	c.GammaURL = srv.URL
+	raw, err := c.Call(context.Background(), "search_markets", map[string]any{"limit": 4, "offset": 6})
+	if err != nil || !strings.Contains(string(raw), "market-7") {
+		t.Fatalf("%s %v", raw, err)
+	}
+}

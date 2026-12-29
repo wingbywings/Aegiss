@@ -486,7 +486,7 @@ export function ResearchCreator({
               value={draft.methodology}
               onChange={(e) => update({ methodology: e.target.value })}
               placeholder={t(
-                "例如：仅使用只读行情/订单簿工具；禁止交易写操作；剔除政治与体育类目；到期前 30 分钟内不出建仓建议。",
+                "例如：仅使用只读行情/订单簿工具；禁止交易写操作；剔除政治与体育类目。",
                 "Collection rules, filters, risk guardrails, verification requirements.",
               )}
             />

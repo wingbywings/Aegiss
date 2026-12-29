@@ -86,7 +86,7 @@ func TestP15DependenciesHTTP(t *testing.T) {
 
 	// A bad timezone fails after staging and installing. No files may survive.
 	researchPath := "/api/v1/projects/" + itoa(p.Project) + "/research"
-	research := fmt.Sprintf(`{"brief":{"title":"check","subjects":["one"],"metrics":["price"],"interval":{"unit":"hours","every":3}},"dependencies":%s,"draft_timezone":"bad/timezone","auto_start":false}`, deps)
+	research := fmt.Sprintf(`{"brief":{"title":"check","objective":"Check the price of item one","interval":{"unit":"hours","every":3}},"dependencies":%s,"draft_timezone":"bad/timezone","auto_start":false}`, deps)
 	request(researchPath, "application/json", bytes.NewBufferString(research), 422)
 	missing := filepath.Join(engine.DataDir, "explorations", itoa(exp.ID+1), exp.Dependencies[0].WorkspacePath)
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {

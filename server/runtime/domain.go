@@ -28,10 +28,13 @@ func (a *aegissAPI) syncDomainLibrary(ctx context.Context, project int64) {
 
 func (a *aegissAPI) registerDomains(mux *http.ServeMux) {
 	const root = "/api/v1/projects/{project}/"
+	mux.HandleFunc("POST "+root+"git/migrate/{mode}", a.auth(a.withWorkspace(a.artifactGit)))
+	a.registerGitViews(mux, root+"git/")
 	mux.HandleFunc("POST "+root+"files/upload", a.auth(a.withWorkspace(a.materialFile)))
 	mux.HandleFunc("GET "+root+"files/reference", a.auth(a.materialFile))
 	mux.HandleFunc("DELETE "+root+"files/reference", a.auth(a.materialFile))
 	for _, verb := range []string{"GET", "PUT"} {
+		mux.HandleFunc(verb+" "+root+"skill-policy", a.auth(a.skillPolicy))
 		mux.HandleFunc(verb+" "+root+"profile", a.auth(a.domainProfile))
 	}
 	mux.HandleFunc("DELETE "+root+"artifacts/{version}/reference", a.auth(a.withWorkspace(a.unpinArtifact)))
@@ -142,6 +145,10 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 		current, _, err := a.store.ReadDomainArtifact(ctx, project, 0, id, true)
 		if err != nil {
 			aegissStoreError(w, err)
+			return
+		}
+		if req.Kind != "" && (req.Kind == db.ArtifactWallet) != (current.Kind == db.ArtifactWallet) {
+			aegissError(w, 422, "wallet_kind_readonly")
 			return
 		}
 		summary := current.Summary

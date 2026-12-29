@@ -230,8 +230,9 @@ func TestKnowledgeRecallMigration(t *testing.T) {
  ALTER TABLE public.projects DROP COLUMN session_tools, DROP COLUMN session_tools_revision;
  DELETE FROM public.global_role_models WHERE role_key IN ('auto','assistant','goals','research_planner');
  ALTER TABLE public.global_role_models DROP COLUMN session_tools, DROP COLUMN tools_revision;
- `+approvalSchema53+`DELETE FROM public.schema_migrations WHERE version>=47`)
+ `+approvalSchema53)
 	check(err)
+	replayFixtureMigrations(t, ctx, pool, 47, 71)
 	upgraded, err := OpenAegiss(ctx, dsn)
 	check(err)
 	defer upgraded.Close()

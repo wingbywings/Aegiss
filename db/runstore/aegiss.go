@@ -153,6 +153,12 @@ func migrateAegiss(ctx context.Context, conn *sql.Conn, readSkill SkillUploadRea
 	if len(current) > len(files) {
 		return errors.New("database migration version newer than this build")
 	}
+	// Reject before applying even an intermediate migration to a legacy database.
+	if len(current) >= 69 && len(current) < 88 {
+		if err := guardLegacyResearch(ctx, conn); err != nil {
+			return err
+		}
+	}
 	for index, path := range files {
 		version, err := strconv.Atoi(strings.SplitN(filepath.Base(path), "_", 2)[0])
 		if err != nil || version != index+1 {
@@ -240,12 +246,41 @@ func applyAegissMigration(ctx context.Context, conn *sql.Conn, version int, chec
 	}
 }
 
+var errLegacyResearch = errors.New("migration 000088 would delete legacy continuous research data; upgrade stopped. Back up the database and migrate the research data separately before retrying")
+
+// All research_* tables introduced by migrations 69 and 70 have a direct
+// or transitive foreign key to research_series. Feedback can outlive a series.
+func guardLegacyResearch(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
+	var populated bool
+	if err := q.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM public.research_series)
+		    OR EXISTS(SELECT 1 FROM public.knowledge_feedback WHERE series_id IS NOT NULL OR period_id IS NOT NULL)`).Scan(&populated); err != nil {
+		return fmt.Errorf("check legacy research before migration 000088: %w", err)
+	}
+	if populated {
+		return errLegacyResearch
+	}
+	return nil
+}
+
 func applyAegissMigrationTx(ctx context.Context, conn *sql.Conn, version int, checksum, statement string, readSkill SkillUploadReader) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if version == 88 {
+		// Preflight is advisory: block writers and recheck in a separate
+		// statement so a concurrently committed insert is visible.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE public.research_series, public.knowledge_feedback IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		if err := guardLegacyResearch(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, statement); err != nil {
 		return err
 	}

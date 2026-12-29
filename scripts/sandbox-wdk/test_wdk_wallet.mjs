@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { verifyMessage } from 'ethers'
+import { sdkChain, validate, uint } from './policy.mjs'
 
 import {
   ENVELOPE_MAGIC,
@@ -64,38 +64,6 @@ test('sharded audit rollover creates multiple shards', () => {
   }
 })
 
-test('CLI init and sign-message work with both mnemonic and legacy key-only wallets', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wdk-cli-'))
-  const env = { ...process.env, AEGISS_WORKSPACE: tmp, AEGISS_LIBRARY: path.join(tmp, 'empty-lib') }
-  try {
-    const outPath = path.join(tmp, 'fresh.bgwkey')
-    const initOut = execFileSync(process.execPath, [CLI, 'init', '--alias', 'fresh', '--out', outPath], { env, encoding: 'utf8' })
-    const initJson = JSON.parse(initOut)
-    assert.match(initJson.evm_address, /^0x[0-9a-fA-F]{40}$/)
-    assert.equal(initJson.has_mnemonic, true)
-    assert.equal('mnemonic' in initJson, false)
-    assert.equal('evm_private_key' in initJson, false)
-
-    const signOut = execFileSync(process.execPath, [CLI, 'sign-message', '--wallet', outPath, '--message', 'hello aegiss'], { env, encoding: 'utf8' })
-    const signJson = JSON.parse(signOut)
-    assert.equal(verifyMessage('hello aegiss', signJson.signature).toLowerCase(), initJson.evm_address.toLowerCase())
-
-    // Legacy key-only envelope (Hardhat/Anvil #0 test vector)
-    const legacyPath = path.join(tmp, 'legacy.bgwkey')
-    fs.writeFileSync(legacyPath, encodeEnvelope({
-      version: 1,
-      alias: 'legacy',
-      evm_address: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
-      evm_private_key: '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
-    }))
-    const legacySignOut = execFileSync(process.execPath, [CLI, 'sign-message', '--wallet', legacyPath, '--message', 'legacy check'], { env, encoding: 'utf8' })
-    const legacySignJson = JSON.parse(legacySignOut)
-    assert.equal(verifyMessage('legacy check', legacySignJson.signature), '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266')
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
-  }
-})
-
 test('CLI executes normally when invoked through a symlink', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wdk-symlink-'))
   const env = { ...process.env, AEGISS_WORKSPACE: tmp, AEGISS_LIBRARY: path.join(tmp, 'empty-lib') }
@@ -110,4 +78,123 @@ test('CLI executes normally when invoked through a symlink', () => {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+const token = '0xdac17f958d2ee523a2206206994597c13d831ec7'
+
+test('validate routes before wallet discovery or RPC', () => {
+  const req = { mode: 'wdk_portfolio', action: 'quote-bridge', wallet_alias: 'mock' }
+  const params = { chain: 'eth', target_chain: 'arbitrum', amount: '1', token }
+  assert.equal(sdkChain('eth'), 'ethereum')
+  assert.equal(validate({ ...req, params })['target-chain'], 'arbitrum')
+  for (const change of [{ target_chain: 'eth' }, { target_chain: 'base' }, { target_chain: '' }, { token: 'native' }, { chain: 'base' }, { recipient: '0x1' }]) {
+    assert.throws(() => validate({ ...req, params: { ...params, ...change } }))
+  }
+})
+
+test('strict unit, fee, slippage and mode checks', () => {
+  for (const n of ['0', '-1', '1e3', '0x100', '01', ' 1', 1, '9'.repeat(78)]) assert.throws(() => uint(n))
+  const params = { chain: 'eth', token_in: 'native', token_out: token, amount: '1', min_out: '2', max_fee_wei: '123' }
+  const req = { mode: 'wdk_trade', action: 'swap', wallet_alias: 'mock', params }
+  assert.equal(validate(req)['min-out'], '2')
+  for (const change of [{ min_out: undefined }, { max_fee_wei: '0' }, { min_out: '0' }, { wallet: '/tmp/evil' }, { rpc: 'fake' }, { token_out: 'native' }]) {
+    assert.throws(() => validate({ ...req, params: { ...params, ...change } }))
+  }
+  for (const mode of ['wdk_market', 'wdk_portfolio', 'wdk_wallet']) assert.throws(() => validate({ ...req, mode }))
+})
+
+test('standalone CLI rejects signing, writes and secret export', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wdk-block-'))
+  try {
+    for (const action of ['init', 'transfer', 'swap', 'bridge', 'send-tx', 'sign-message', 'export-backup']) {
+      assert.throws(() => execFileSync(process.execPath, [CLI, action, '--alias', 'mock'], {
+        cwd: tmp, env: { AEGISS_WORKSPACE: tmp, AEGISS_LIBRARY: tmp }, stdio: 'pipe'
+      }), /Forbidden WDK action/)
+    }
+    assert.deepEqual(fs.readdirSync(tmp), [])
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('offline SDK quotes use read-only account, base units, minAmountOut and ethereum route', async t => {
+  const { JsonRpcProvider } = await import('ethers')
+  const { WalletAccountReadOnlyEvm } = await import('@tetherto/wdk-wallet-evm')
+  const { default: Velora } = await import('@tetherto/wdk-protocol-swap-velora-evm')
+  const { default: USDT0 } = await import('@tetherto/wdk-protocol-bridge-usdt0-evm')
+  const { runRequest } = await import('./wdk-wallet.mjs')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wdk-quotes-'))
+  const previous = { ...process.env }
+  const address = '0x1111111111111111111111111111111111111111'
+  t.after(() => {
+    process.env = previous
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+  process.env.AEGISS_LIBRARY = tmp
+  process.env.AEGISS_WORKSPACE = tmp
+  fs.mkdirSync(path.join(tmp, 'latest'))
+  fs.writeFileSync(path.join(tmp, 'latest', 'mock.bgwkey'), encodeEnvelope({ alias: 'mock', evm_address: address }))
+  t.mock.method(JsonRpcProvider.prototype, 'getNetwork', async () => ({ chainId: 42161n }))
+  t.mock.method(JsonRpcProvider.prototype, 'send', async () => { throw Error('Unexpected RPC') })
+  const input = { mode: 'wdk_portfolio', wallet_alias: 'mock' }
+  const params = { chain: 'arbitrum', amount: '23' }
+  const log = t.mock.method(console, 'log', () => {})
+  const swap = t.mock.method(Velora.prototype, 'quoteSwap', async function (opts) {
+    assert.ok(this._account instanceof WalletAccountReadOnlyEvm)
+    assert.equal(this._account.sendTransaction, undefined)
+    assert.equal(opts.minAmountOut, 5n)
+    assert.equal(opts.tokenInAmount, 23n)
+    return { tokenInAmount: 23n, tokenOutAmount: 10n, fee: 4n }
+  })
+  assert.equal(await runRequest({ ...input, action: 'quote-swap', params: { ...params, token_in: 'native', token_out: token, min_out: '5' } }), 0)
+  assert.equal(swap.mock.callCount(), 1)
+  const bridge = t.mock.method(USDT0.prototype, 'quoteBridge', async function (opts) {
+    assert.equal(this._account.sendTransaction, undefined)
+    assert.equal(opts.targetChain, 'ethereum')
+    assert.equal(opts.recipient, address)
+    assert.equal(opts.amount, 23n)
+    return { fee: 4n, bridgeFee: 5n, tokenFee: 0n }
+  })
+  assert.equal(await runRequest({ ...input, action: 'quote-bridge', params: { ...params, token: '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9', target_chain: 'eth' } }), 0)
+  assert.equal(bridge.mock.callCount(), 1)
+  assert.equal(log.mock.callCount(), 2)
+})
+
+test('swap policy rejects native vs placeholder identical asset bypass', async () => {
+  const { validate } = await import('./policy.mjs')
+  assert.throws(() => validate({
+    mode: 'wdk_trade',
+    action: 'swap',
+    wallet_alias: 'mock',
+    params: {
+      chain: 'eth',
+      token_in: 'native',
+      token_out: '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+      amount: '100',
+      min_out: '90',
+      max_fee_wei: '1000'
+    }
+  }), /Identical assets/)
+})
+
+test('runner.mjs emits structured JSON error preserving validation cause and redacting hex64', () => {
+  const runnerPath = path.join(path.dirname(CLI), 'runner.mjs')
+  const oddData = '0xe985e9c5000'
+  let stderr = ''
+  try {
+    execFileSync(process.execPath, [runnerPath], {
+      input: JSON.stringify({
+        mode: 'wdk_market',
+        action: 'call',
+        params: { chain: 'polygon', to: '0x006F54F7f9A22e0000CC2AB60031000000ae9fEF', data: oddData }
+      }),
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+    assert.fail('expected non-zero exit')
+  } catch (err) {
+    stderr = String(err.stderr || '')
+  }
+  const parsed = JSON.parse(stderr.trim())
+  assert.match(parsed.error, /Invalid data/)
 })

@@ -344,6 +344,12 @@ func TestMultiDeliveryPublishedReportFallbackAndArtifactProof(t *testing.T) {
 	sGoal, sIntent := p0Claim(t, ctx, sg)
 	ssc := WithExecution(ctx, sIntent.Revision, sIntent.AttemptID)
 	requireP0(t, os.WriteFile(filepath.Join(singleDir, "single.md"), []byte("single v1"), 0600))
+	// A single-report completion index requires a successful write receipt.
+	receipt, err := sg.BeginReceipt(ssc, sIntent.ID, "Write")
+	requireP0(t, err)
+	written := toolreceipt.Result{Target: "single.md"}
+	written.Data([]byte("single v1"))
+	requireP0(t, sg.FinishReceipt(ssc, receipt, "ok", written))
 	sf, err := sg.RecordWorkerFact(ssc, sIntent.ID, sIntent.Owner, map[string]any{"evidence": "single", "delivery": "single.md"})
 	requireP0(t, err)
 	requireP0(t, sg.SetIntentState(ssc, sIntent.ID, []string{"running"}, "done", ""))

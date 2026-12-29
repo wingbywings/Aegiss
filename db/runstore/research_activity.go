@@ -239,7 +239,7 @@ func (s *AegissStore) ResearchDashboard(ctx context.Context, project int64, befo
 	if err = rows.Err(); err != nil {
 		return d, err
 	}
-	if err = s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.research_inbox WHERE project_id=$1 AND read_at IS NULL AND category<>'summary'`, project).Scan(&d.Unread); err != nil {
+	if err = s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.research_inbox i JOIN public.research_fires f ON f.id=i.fire_id WHERE i.project_id=$1 AND f.plan_id IS NOT NULL AND i.read_at IS NULL AND i.category<>'summary'`, project).Scan(&d.Unread); err != nil {
 		return d, err
 	}
 	read := func(dest *[]json.RawMessage, q string, args ...any) error {
@@ -264,7 +264,7 @@ func (s *AegissStore) ResearchDashboard(ctx context.Context, project int64, befo
  CROSS JOIN LATERAL(SELECT count(*) AS calls,coalesce(sum(input_tokens+output_tokens),0) AS tokens,
  count(*) FILTER (WHERE state<>'settled') AS estimated,
  CASE WHEN bool_and(cost_micros IS NOT NULL AND state='settled') THEN sum(cost_micros) END AS cost_micros
- FROM public.research_call_charges WHERE fire_id=f.id)c WHERE f.project_id=$1 ORDER BY f.id DESC LIMIT 100)t`, project)
+ FROM public.research_call_charges WHERE fire_id=f.id)c WHERE f.project_id=$1 AND f.plan_id IS NOT NULL ORDER BY f.id DESC LIMIT 100)t`, project)
 	if err != nil {
 		return d, err
 	}

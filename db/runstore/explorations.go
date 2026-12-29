@@ -110,20 +110,21 @@ type Exploration struct {
 	ExhaustedIntents int              `json:"exhausted_intents"`
 	Blocked          int              `json:"blocked"` // Combined count for older clients.
 
-	ID           int64     `json:"id"`
-	ProjectID    int64     `json:"project_id"`
-	TaskID       *int64    `json:"task_id,omitempty"`
-	Description  string    `json:"description"`
-	Goal         string    `json:"goal"`
-	Status       string    `json:"status"`
-	RoundNo      int64     `json:"round_no"`
-	Summary      string    `json:"summary,omitempty"`
-	MaxWorkers   int       `json:"max_workers"`
-	DeadlineUnix int64     `json:"deadline_unix"`
-	OutputLocale string    `json:"output_locale,omitempty"`
-	TurboMode    bool      `json:"turbo_mode"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID               int64     `json:"id"`
+	ProjectID        int64     `json:"project_id"`
+	TaskID           *int64    `json:"task_id,omitempty"`
+	Description      string    `json:"description"`
+	Goal             string    `json:"goal"`
+	Status           string    `json:"status"`
+	RoundNo          int64     `json:"round_no"`
+	Summary          string    `json:"summary,omitempty"`
+	MaxWorkers       int       `json:"max_workers"`
+	DeadlineUnix     int64     `json:"deadline_unix"`
+	OutputLocale     string    `json:"output_locale,omitempty"`
+	TurboMode        bool      `json:"turbo_mode"`
+	RestrictedWrites bool      `json:"restricted_writes,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type ExplorationNode struct {
@@ -188,7 +189,7 @@ type StampOp struct {
 	Round int64
 }
 
-const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies, turbo_mode`
+const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies, turbo_mode, restricted_writes`
 const progressCols = `, (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal' AND state='met'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='running'),
@@ -201,7 +202,7 @@ func scanExploration(sc aegissScanner) (*Exploration, error) {
 	var e Exploration
 	var dependencies []byte
 	if err := sc.Scan(&e.ID, &e.ProjectID, &e.TaskID, &e.Description, &e.Goal, &e.Status, &e.RoundNo,
-		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies, &e.TurboMode,
+		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies, &e.TurboMode, &e.RestrictedWrites,
 		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents, &e.ResearchPeriod); err != nil {
 		return nil, err
 	}
@@ -251,6 +252,27 @@ func (s *AegissStore) CreateExplorationWithFilesAndLocale(ctx context.Context, p
 // CreateExplorationWithFilesLocaleAndTurbo persists the preferred output locale
 // and Turbo mode flag atomically alongside optional initial files.
 func (s *AegissStore) CreateExplorationWithFilesLocaleAndTurbo(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch, outputLocale string, turboMode bool, checks ...Acceptance) (*Exploration, error) {
+	return s.CreateExplorationWithPolicy(ctx, projectID, taskID, description, goal, maxWorkers, deadlineUnix, paused, batch, outputLocale, turboMode, false, checks...)
+}
+
+func (s *AegissStore) CreateExplorationWithPolicy(ctx context.Context, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch, outputLocale string, turboMode, restrictedWrites bool, checks ...Acceptance) (*Exploration, error) {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	exp, err := createExplorationTx(ctx, tx, projectID, taskID, description, goal, maxWorkers, deadlineUnix, paused, batch, outputLocale, turboMode, restrictedWrites, checks...)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return exp, nil
+}
+
+// The caller owns the transaction, including any staged dependency copies.
+func createExplorationTx(ctx context.Context, tx *sql.Tx, projectID int64, taskID *int64, description, goal string, maxWorkers int, deadlineUnix int64, paused bool, batch *TaskFileBatch, outputLocale string, turboMode, restrictedWrites bool, checks ...Acceptance) (*Exploration, error) {
 	if maxWorkers <= 0 {
 		maxWorkers = 3
 	}
@@ -258,20 +280,15 @@ func (s *AegissStore) CreateExplorationWithFilesLocaleAndTurbo(ctx context.Conte
 		maxWorkers = MaxExplorationWorkers
 	}
 	outputLocale = normalizeExplorationLocale(outputLocale)
-	tx, err := s.pool.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
 	status := "open"
 	if paused {
 		status = "paused"
 	}
 	exp, err := scanExploration(tx.QueryRowContext(ctx, `
-		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, output_locale, status, turbo_mode)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO public.explorations(project_id, task_id, description, goal, max_workers, deadline_unix, output_locale, status, turbo_mode, restricted_writes)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,$10)
 		RETURNING `+expCols+`,0,0,0,0,0,0`,
-		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, outputLocale, status, turboMode))
+		projectID, taskID, utf8Clean(description), utf8Clean(goal), maxWorkers, deadlineUnix, outputLocale, status, turboMode, restrictedWrites))
 	if err != nil {
 		return nil, err
 	}
@@ -307,9 +324,6 @@ func (s *AegissStore) CreateExplorationWithFilesLocaleAndTurbo(ctx context.Conte
 	if err = freezeRequirements(ctx, tx, exp.ID, true); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return exp, nil
 }
 
@@ -319,7 +333,7 @@ func (s *AegissStore) SetExplorationTurboMode(ctx context.Context, id int64, ena
 	e, err := scanExploration(s.pool.QueryRowContext(ctx, `
 		UPDATE public.explorations
 		SET turbo_mode = $2, updated_at = now()
-		WHERE id = $1 AND status IN ('open', 'paused')
+		WHERE id = $1 AND status IN ('open', 'paused') AND (NOT $2 OR NOT restricted_writes)
 		RETURNING `+expCols+progressCols, id, enabled))
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
@@ -516,16 +530,23 @@ func (s *AegissStore) ResizeExploration(ctx context.Context, id int64, workers i
 	if workers < 1 || workers > MaxExplorationWorkers {
 		return errors.New("invalid worker limit")
 	}
-	result, err := s.pool.ExecContext(ctx, `UPDATE public.explorations SET max_workers=$2,updated_at=now()
-        WHERE id=$1 AND status IN ('open','paused')
-        AND NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=$1 AND (config->'limits'->>'workers')::int<$2)`, id, workers)
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = checkPeriodEdit(ctx, tx, id, workers, false); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE public.explorations SET max_workers=$2,updated_at=now()
+ WHERE id=$1 AND status IN ('open','paused')`, id, workers)
 	if err != nil {
 		return err
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
 		return ErrAegissStale
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ExplorationGraph returns a store handle scoped to one exploration.

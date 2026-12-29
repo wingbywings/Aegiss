@@ -215,6 +215,7 @@ func (s *AegissStore) SwitchResearchPlan(ctx context.Context, project, id, revis
 }
 
 type ResearchFire struct {
+	Replay bool   `json:"replay,omitempty"`
 	ID     int64  `json:"id"`
 	Task   int64  `json:"exploration_id,omitempty"`
 	State  string `json:"state"`

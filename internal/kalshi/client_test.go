@@ -307,3 +307,165 @@ func TestMarketToolReceiptCapture(t *testing.T) {
 		t.Fatalf("incomplete receipt on 404: %+v", failObs)
 	}
 }
+
+func TestV2RequiredFieldsAndBatchReconciliation(t *testing.T) {
+	params := map[string]any{"ticker": "TEST-1", "side": "bid", "price": 0.4, "count": 2, "expiration_time": 1800000000, "client_order_id": "stable"}
+	norm, err := normalizeOrderParams(params, true)
+	if err != nil || norm.Payload["time_in_force"] != "good_till_canceled" || norm.Payload["self_trade_prevention_type"] != "taker_at_cross" || norm.Payload["expiration_time"] != int64(1800000000) || norm.Payload["client_order_id"] != "stable" {
+		t.Fatalf("%+v %v", norm, err)
+	}
+	params["time_in_force"] = "immediate_or_cancel"
+	if _, err := normalizeOrderParams(params, true); err == nil {
+		t.Fatal("IOC with expiration")
+	}
+	if err := batchError(json.RawMessage(`{"orders":[{"order_id":"a"},{"client_order_id":"b","error":{"code":"timeout"}}]}`), nil, 2); err == nil || !strings.Contains(err.Error(), "client_order_id=b") {
+		t.Fatal(err)
+	}
+	if err := batchError(json.RawMessage(`{"orders":[{"order_id":"a"}]}`), nil, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLargeReadShrinksPage(t *testing.T) {
+	c := testClientWithServers(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") == "2" {
+			w.Write(make([]byte, maxResponseBytes+1))
+			return
+		}
+		if r.URL.Query().Get("limit") != "1" || r.URL.Query().Get("cursor") != "next" {
+			t.Error(r.URL)
+		}
+		w.Write([]byte(`{"markets":[{"ticker":"TEST"}],"cursor":"end"}`))
+	}, nil, nil, nil)
+	got, err := c.CallMarket(context.Background(), EnvProd, "search_markets", map[string]any{"limit": 2, "cursor": "next"})
+	if err != nil || !strings.Contains(string(got), "TEST") {
+		t.Fatalf("%s %v", got, err)
+	}
+}
+
+func TestTransferShardAndValidation(t *testing.T) {
+	var gotPath, gotMethod string
+	var gotBody map[string]any
+	c := testClientWithServers(t,
+		nil, nil, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			gotMethod = r.Method
+			gotPath = r.URL.Path
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		},
+	)
+	cred := testCred(t, EnvDemo)
+	raw, transferID, err := c.CallTrade(context.Background(), cred, "transfer_shard", map[string]any{
+		"source_exchange_shard":      0,
+		"destination_exchange_shard": 2,
+		"amount_usd":                 1.25,
+	})
+	if err != nil {
+		t.Fatalf("transfer_shard failed: %v %s", err, raw)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/trade-api/v2/portfolio/intra_exchange_instance_transfer" {
+		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
+	}
+	if gotBody["amount"] != float64(12500) {
+		t.Fatalf("expected amount=12500 centicents, got %#v", gotBody["amount"])
+	}
+	if gotBody["source_exchange_shard"] != float64(0) || gotBody["destination_exchange_shard"] != float64(2) {
+		t.Fatalf("unexpected shards: %+v", gotBody)
+	}
+	if transferID == "" || gotBody["client_transfer_id"] != transferID {
+		t.Fatalf("expected auto-generated client_transfer_id, got id=%q body=%+v", transferID, gotBody)
+	}
+
+	invalidCases := []map[string]any{
+		{"source_exchange_shard": 0, "destination_exchange_shard": 0, "amount_usd": 1},
+		{"source_exchange_shard": -1, "destination_exchange_shard": 2, "amount_usd": 1},
+		{"source_exchange_shard": 0, "destination_exchange_shard": 2, "amount_usd": 1, "amount_centicents": 10000},
+		{"source_exchange_shard": 0, "destination_exchange_shard": 2, "amount_usd": 0},
+		{"source_exchange_shard": 0, "destination_exchange_shard": 2},
+	}
+	for i, tc := range invalidCases {
+		if _, _, err := c.CallTrade(context.Background(), cred, "transfer_shard", tc); err == nil {
+			t.Fatalf("case %d expected error for %+v", i, tc)
+		}
+	}
+}
+
+func TestPreviewOrderShardAwareness(t *testing.T) {
+	shard2Balance := "0.0000"
+	c := testClientWithServers(t,
+		nil, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/trade-api/v2/markets/KXBTCD-1/orderbook":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"orderbook_fp": map[string]any{
+						"no_dollars": [][2]string{{"0.4500", "5.00"}},
+					},
+				})
+			case "/trade-api/v2/markets/KXBTCD-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"market": map[string]any{
+						"ticker":         "KXBTCD-1",
+						"exchange_index": 2,
+						"status":         "active",
+					},
+				})
+			case "/trade-api/v2/portfolio/balance":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"balance":         1001,
+					"balance_dollars": "10.0115",
+					"balance_breakdown": []map[string]any{
+						{"exchange_index": 0, "balance": "10.0115"},
+						{"exchange_index": 2, "balance": shard2Balance},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		},
+		nil,
+	)
+	cred := testCred(t, EnvDemo)
+	prevRaw, err := c.CallPortfolio(context.Background(), cred, "preview_order", map[string]any{
+		"ticker":  "KXBTCD-1",
+		"outcome": "yes",
+		"action":  "buy",
+		"price":   0.50,
+		"count":   2,
+	})
+	if err != nil {
+		t.Fatalf("preview_order failed: %v", err)
+	}
+	var prev map[string]any
+	_ = json.Unmarshal(prevRaw, &prev)
+	if prev["market_exchange_index"] != float64(2) || prev["market_status"] != "active" {
+		t.Fatalf("missing market metadata: %+v", prev)
+	}
+	if prev["shard_balance_usd"] != float64(0) || prev["total_balance_usd"] != 10.0115 {
+		t.Fatalf("unexpected balances: %+v", prev)
+	}
+	if prev["sufficient_balance"] != false || prev["sufficient_shard_balance"] != false || prev["needs_shard_transfer"] != true {
+		t.Fatalf("expected shard transfer required: %+v", prev)
+	}
+	if hint, _ := prev["shard_transfer_hint"].(string); !strings.Contains(hint, "transfer_shard") {
+		t.Fatalf("expected transfer_shard hint, got %+v", prev["shard_transfer_hint"])
+	}
+
+	shard2Balance = "5.0000"
+	prevRaw2, err := c.CallPortfolio(context.Background(), cred, "preview_order", map[string]any{
+		"ticker":  "KXBTCD-1",
+		"outcome": "yes",
+		"action":  "buy",
+		"price":   0.50,
+		"count":   2,
+	})
+	if err != nil {
+		t.Fatalf("preview_order (funded) failed: %v", err)
+	}
+	var prev2 map[string]any
+	_ = json.Unmarshal(prevRaw2, &prev2)
+	if prev2["sufficient_balance"] != true || prev2["sufficient_shard_balance"] != true || prev2["needs_shard_transfer"] != false {
+		t.Fatalf("expected shard balance sufficient: %+v", prev2)
+	}
+}

@@ -157,6 +157,9 @@ export type Exploration = {
   deadline_unix: number;
   output_locale?: string;
   turbo_mode?: boolean;
+  restricted_writes?: boolean;
+  enabled_trade_tools?: string[];
+  trade_writes_block_reason?: string;
   created_at: string;
   updated_at: string;
 };
@@ -684,6 +687,7 @@ export function createExploration(payload: {
   auto_start?: boolean;
   output_locale?: string;
   turbo_mode?: boolean;
+  restricted_writes?: boolean;
 }) {
   return runtimeMutate<Exploration>("/api/v1/explorations", payload, "POST");
 }
@@ -702,6 +706,12 @@ export function addExplorationGoal(id: number, summary: string, acceptance?: Acc
 
 export function getExploration(id: number) {
   return runtimeFetch<Exploration>(`/api/v1/explorations/${id}`);
+}
+
+export function getWorkerTradeTools(projectId: number | string) {
+  return runtimeFetch<{ enabled_trade_tools: string[] }>(`/api/v1/projects/${projectId}/worker-trade-tools`, {
+    cache: "no-store",
+  });
 }
 
 export function getExplorationGraph(id: number) {

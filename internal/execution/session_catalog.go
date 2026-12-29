@@ -5,6 +5,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/kalshi"
 	"github.com/wingbywings/Aegiss/internal/polymarket"
+	"github.com/wingbywings/Aegiss/internal/wdk"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"github.com/wingbywings/Aegiss/internal/websearch"
 	"github.com/wingbywings/Aegiss/skills"
@@ -26,7 +27,7 @@ type SessionToolChoice struct {
 // SkillToolDefaultOff reports skill-gated tools that stay disabled when the
 // agent follows defaults (even after linking the required skill).
 func SkillToolDefaultOff(name string) bool {
-	return polymarket.IsDefaultOff(name) || kalshi.IsDefaultOff(name)
+	return polymarket.IsDefaultOff(name) || kalshi.IsDefaultOff(name) || wdk.IsDefaultOff(name)
 }
 
 // MainAgentDefaultOff reports workspace tools that stay available for explicit
@@ -57,11 +58,14 @@ func SessionToolAllowed(selection db.SessionTools, role, name string) bool {
 
 func hostToolNames(tools []actool.CoreTool) map[string]bool {
 	names := map[string]bool{
-		"playwright_cli": true, "Skill": true, "TodoWrite": true, "Compress": true, "domain_library": true, knowledgeToolName: true,
+		"playwright_cli": true, "Skill": true, "TodoWrite": true, "Compress": true, "domain_library": true, proposeTool: true, knowledgeToolName: true,
 		"research_context": true, "research_submit": true, "research_status": true, "knowledge_cite": true,
 		polymarket.MarketToolName: true, polymarket.PortfolioToolName: true, polymarket.TradeToolName: true,
 		kalshi.MarketToolName: true, kalshi.PortfolioToolName: true, kalshi.TradeToolName: true,
 		websearch.ToolName: true, actool.SearchExtraToolsName: true, actool.ExecuteExtraToolName: true,
+	}
+	for name := range nativeSkills {
+		names[name] = true
 	}
 	for _, t := range tools {
 		names[t.Name()] = true
@@ -123,6 +127,11 @@ func SessionToolCatalog(role string, roles []RoleTools, enabledSkills map[string
 	add("workspace", base...)
 	cfg := AssemblyConfig{}
 	add("domain", cfg.libraryTool(), cfg.knowledgeTool())
+	add("domain", cfg.proposalTool())
+	out[len(out)-1].SupportedBy = []string{"planner", "worker"}
+	if role != "worker" && role != "planner" {
+		out[len(out)-1].Unavailable = "role"
+	}
 	compress := SessionToolChoice{Key: "Compress", Name: "Compress", Group: "workspace", Unavailable: common}
 	out = append(out, compress)
 	// Skill-gated layered Polymarket tools (require linking the built-in polymarket skill first).
@@ -159,6 +168,23 @@ func SessionToolCatalog(role string, roles []RoleTools, enabledSkills map[string
 			Unavailable:   unavailable,
 			DefaultOff:    meta.DefaultOff,
 			RequiredSkill: skills.KalshiName,
+		})
+	}
+	for _, meta := range wdk.CatalogMeta() {
+		unavailable := ""
+		if role == "goals" || role == "memory" {
+			unavailable = "role"
+		} else if !enabledSkills[skills.TetherWDKName] {
+			unavailable = "skill"
+		}
+		out = append(out, SessionToolChoice{
+			Key:           meta.Name,
+			Name:          meta.Name,
+			Group:         "skill",
+			Description:   meta.Description,
+			Unavailable:   unavailable,
+			DefaultOff:    meta.DefaultOff,
+			RequiredSkill: skills.TetherWDKName,
 		})
 	}
 	// These two entry points appear as a pair when a deferred tool is loaded.

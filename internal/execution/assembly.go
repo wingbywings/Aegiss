@@ -6,25 +6,24 @@ import (
 	"errors"
 	"io"
 	"log"
-	"os"
+	"sync"
+
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/credential"
-	"github.com/wingbywings/Aegiss/internal/kalshi"
-	"github.com/wingbywings/Aegiss/internal/polymarket"
+
 	"github.com/wingbywings/Aegiss/internal/resource"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
 	"github.com/wingbywings/Aegiss/internal/webfetch"
 	"github.com/wingbywings/Aegiss/internal/websearch"
-	"github.com/wingbywings/Aegiss/skills"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -141,12 +140,18 @@ type SessionToolset struct {
 	Cleanup       func()
 }
 
+var projectSnapshotLocks [64]sync.Mutex
+
 // SyncProjectLibraryMirror rebuilds the host-side read-only mirror for a
 // domain's active library artifacts from PostgreSQL.
 func SyncProjectLibraryMirror(ctx context.Context, store *db.AegissStore, dataDir string, projectID int64) (string, error) {
 	if store == nil || strings.TrimSpace(dataDir) == "" || projectID <= 0 {
 		return "", nil
 	}
+	// Serialize snapshot acquisition too. A stale reader must never reinstall a withdrawn wallet.
+	mu := &projectSnapshotLocks[projectID%int64(len(projectSnapshotLocks))]
+	mu.Lock()
+	defer mu.Unlock()
 	blobs, err := store.ActiveDomainArtifactsForMirror(ctx, projectID)
 	if err != nil {
 		return "", err
@@ -187,14 +192,10 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 	goals := cfg.AgentRole == "goals"
 	libRoot := ""
 	if !goals && cfg.Store != nil && cfg.ProjectID > 0 && strings.TrimSpace(cfg.DataDir) != "" && selection.Allows("domain_library") {
-		libRoot = sandbox.LibraryMirrorRoot(cfg.DataDir, cfg.ProjectID)
-		if _, statErr := os.Stat(filepath.Join(libRoot, "INDEX.json")); statErr != nil {
-			if synced, serr := SyncProjectLibraryMirror(ctx, cfg.Store, cfg.DataDir, cfg.ProjectID); serr != nil {
-				log.Printf("[library] mirror sync failed for project %d: %v", cfg.ProjectID, serr)
-				libRoot = ""
-			} else {
-				libRoot = synced
-			}
+		var err error
+		libRoot, err = SyncProjectLibraryMirror(ctx, cfg.Store, cfg.DataDir, cfg.ProjectID)
+		if err != nil {
+			return nil, err
 		}
 	}
 	domain, err := cfg.domainContext(ctx, selection, libRoot)
@@ -252,6 +253,9 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 	if !goals && cfg.Store != nil && cfg.ProjectID > 0 {
 		if selection.Allows("domain_library") {
 			base = append(base, cfg.libraryTool())
+			if cfg.TaskID > 0 && (cfg.AgentRole == "planner" || cfg.AgentRole == "worker") && cfg.DataDir != "" && selection.Allows(proposeTool) {
+				base = append(base, cfg.proposalTool())
+			}
 		}
 		if cfg.TaskID > 0 {
 			base = append(base, cfg.researchTools()...)
@@ -287,132 +291,11 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		closers = append(closers, browser)
 	}
 
-	var pmEnabledTools []string
-	if pmSkill, hasPM := granted[skills.PolymarketName]; hasPM && !goals {
-		allowMarket := SessionToolAllowed(selection, cfg.AgentRole, polymarket.MarketToolName)
-		allowPortfolio := SessionToolAllowed(selection, cfg.AgentRole, polymarket.PortfolioToolName)
-		allowTrade := SessionToolAllowed(selection, cfg.AgentRole, polymarket.TradeToolName)
-		if (allowPortfolio || allowTrade) && libRoot == "" && cfg.Store != nil && cfg.ProjectID > 0 && strings.TrimSpace(cfg.DataDir) != "" {
-			if synced, serr := SyncProjectLibraryMirror(ctx, cfg.Store, cfg.DataDir, cfg.ProjectID); serr != nil {
-				log.Printf("[polymarket] library mirror sync failed for project %d: %v", cfg.ProjectID, serr)
-			} else {
-				libRoot = synced
-			}
-		}
-		var pmOnce sync.Once
-		onPMUse := func() {
-			pmOnce.Do(func() {
-				if cfg.OnSkillLoad != nil && pmSkill.ID > 0 {
-					cfg.OnSkillLoad(pmSkill.ID, skills.PolymarketName)
-				}
-			})
-		}
-		liveAllowed := func(toolName string) func(context.Context) bool {
-			return func(rCtx context.Context) bool {
-				if cfg.Store == nil {
-					return true
-				}
-				if !cfg.Store.AgentHasEnabledSkill(rCtx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID, skills.PolymarketName) {
-					return false
-				}
-				liveSel, serr := cfg.Store.EffectiveSessionTools(rCtx, cfg.ProjectID, cfg.AgentRole)
-				if serr != nil {
-					return false
-				}
-				return SessionToolAllowed(liveSel, cfg.AgentRole, toolName)
-			}
-		}
-		basePMCfg := polymarket.ToolConfig{
-			ProjectID:   cfg.ProjectID,
-			DataDir:     cfg.DataDir,
-			WorkDir:     cfg.WorkDir,
-			LibraryRoot: libRoot,
-			Sandbox:     sb,
-			TurboMode:   cfg.TurboMode,
-			OnUse:       onPMUse,
-		}
-		if allowMarket {
-			c := basePMCfg
-			c.Allowed = liveAllowed(polymarket.MarketToolName)
-			base = append(base, polymarket.NewMarketTool(c))
-			pmEnabledTools = append(pmEnabledTools, polymarket.MarketToolName)
-		}
-		if allowPortfolio {
-			c := basePMCfg
-			c.Allowed = liveAllowed(polymarket.PortfolioToolName)
-			base = append(base, polymarket.NewPortfolioTool(c))
-			pmEnabledTools = append(pmEnabledTools, polymarket.PortfolioToolName)
-		}
-		if allowTrade {
-			c := basePMCfg
-			c.Allowed = liveAllowed(polymarket.TradeToolName)
-			base = append(base, polymarket.NewTradeTool(c))
-			pmEnabledTools = append(pmEnabledTools, polymarket.TradeToolName)
-		}
+	base, nativeHint, err := cfg.nativeSkillTools(ctx, base, granted, selection, sb, libRoot != "")
+	if err != nil {
+		return nil, err
 	}
-
-	var kalshiEnabledTools []string
-	if ksSkill, hasKS := granted[skills.KalshiName]; hasKS && !goals {
-		allowMarket := SessionToolAllowed(selection, cfg.AgentRole, kalshi.MarketToolName)
-		allowPortfolio := SessionToolAllowed(selection, cfg.AgentRole, kalshi.PortfolioToolName)
-		allowTrade := SessionToolAllowed(selection, cfg.AgentRole, kalshi.TradeToolName)
-		var ksOnce sync.Once
-		onKSUse := func() {
-			ksOnce.Do(func() {
-				if cfg.OnSkillLoad != nil && ksSkill.ID > 0 {
-					cfg.OnSkillLoad(ksSkill.ID, skills.KalshiName)
-				}
-			})
-		}
-		liveKSAllowed := func(toolName string) func(context.Context) bool {
-			return func(rCtx context.Context) bool {
-				if cfg.Store == nil {
-					return true
-				}
-				if !cfg.Store.AgentHasEnabledSkill(rCtx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID, skills.KalshiName) {
-					return false
-				}
-				liveSel, serr := cfg.Store.EffectiveSessionTools(rCtx, cfg.ProjectID, cfg.AgentRole)
-				if serr != nil {
-					return false
-				}
-				return SessionToolAllowed(liveSel, cfg.AgentRole, toolName)
-			}
-		}
-		vault := cfg.Vault
-		if vault == nil && cfg.CurrentEngine != nil {
-			vault = cfg.CurrentEngine().MCPVault
-		}
-		var resolver kalshi.CredentialResolver
-		if cfg.Store != nil && vault != nil && cfg.ProjectID > 0 {
-			resolver = &storeKalshiResolver{store: cfg.Store, vault: vault}
-		}
-		baseKSCfg := kalshi.ToolConfig{
-			ProjectID: cfg.ProjectID,
-			DataDir:   cfg.DataDir,
-			Resolver:  resolver,
-			TurboMode: cfg.TurboMode,
-			OnUse:     onKSUse,
-		}
-		if allowMarket {
-			c := baseKSCfg
-			c.Allowed = liveKSAllowed(kalshi.MarketToolName)
-			base = append(base, kalshi.NewMarketTool(c))
-			kalshiEnabledTools = append(kalshiEnabledTools, kalshi.MarketToolName)
-		}
-		if allowPortfolio {
-			c := baseKSCfg
-			c.Allowed = liveKSAllowed(kalshi.PortfolioToolName)
-			base = append(base, kalshi.NewPortfolioTool(c))
-			kalshiEnabledTools = append(kalshiEnabledTools, kalshi.PortfolioToolName)
-		}
-		if allowTrade {
-			c := baseKSCfg
-			c.Allowed = liveKSAllowed(kalshi.TradeToolName)
-			base = append(base, kalshi.NewTradeTool(c))
-			kalshiEnabledTools = append(kalshiEnabledTools, kalshi.TradeToolName)
-		}
-	}
+	domain += nativeHint
 	serverTools := map[string][]string{}
 	if cfg.Store != nil {
 		servers, err := cfg.Store.AgentMCPServers(ctx, cfg.ProjectID, cfg.AgentRole, cfg.ConversationID)
@@ -491,18 +374,11 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		}
 		base = append(base, &boundSkillTool{CoreTool: reg.Tool(), cfg: cfg, granted: granted})
 		var skillLines []string
-		hasWDKSkill := false
-		hasWalletSkill := false
+
 		for _, item := range granted {
 			name := item.Manifest.Name
 			if name == "" {
 				continue
-			}
-			if name == "tether-wdk" {
-				hasWDKSkill = true
-			}
-			if name == "bitget-wallet" {
-				hasWalletSkill = true
 			}
 			s := parseSkillFromGuidance(item.Manifest, "")
 			line := "- `" + name + "`"
@@ -514,76 +390,8 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		if len(skillLines) > 0 {
 			slices.Sort(skillLines)
 			hint := "\n\nAuthorized skills (call `Skill({\"name\":\"<skill_name>\"})` first whenever the task matches a skill's scope instead of writing ad-hoc scripts):\n" + strings.Join(skillLines, "\n")
-			if hasWDKSkill {
-				hint += "\nPriority rule (strict): for any EVM cryptocurrency wallet, balance, transfer, contract call, Velora swap, USDt0 bridge, message signing, `.bgwkey`, or on-chain task, you MUST invoke `Skill({\"name\":\"tether-wdk\"})` and execute via the `wdk-wallet` CLI FIRST. Do NOT bypass `tether-wdk` with ad-hoc scripts, direct RPC calls, or alternative wallet skills upfront; only fall back to another approach or skill if `tether-wdk`/`wdk-wallet` is invalid, unsupported for that specific operation, or returns an execution failure, and explicitly state the failure reason before falling back."
-			} else if hasWalletSkill {
-				hint += "\nPriority rule: for any cryptocurrency wallet, balance, token price, security check, swap, transfer, `.bgwkey`, or on-chain task, invoke `Skill({\"name\":\"bitget-wallet\"})` and use the `bgw-wallet` CLI first."
-			}
-			if _, hasPM := granted[skills.PolymarketName]; hasPM {
-				if len(pmEnabledTools) > 0 {
-					hint += "\nPolymarket layered tools enabled in this session: `" + strings.Join(pmEnabledTools, "`, `") + "`. Use only these tools for Polymarket tasks."
-				} else {
-					hint += "\nPolymarket skill is linked, but no Polymarket tools (`polymarket_market`, `polymarket_portfolio`, `polymarket_trade`) are enabled in this agent's tool configuration."
-				}
-			}
-			if _, hasKS := granted[skills.KalshiName]; hasKS {
-				if len(kalshiEnabledTools) > 0 {
-					hint += "\nKalshi layered tools enabled in this session: `" + strings.Join(kalshiEnabledTools, "`, `") + "`. Use only these tools for Kalshi tasks."
-				} else {
-					hint += "\nKalshi skill is linked, but no Kalshi tools (`kalshi_market`, `kalshi_portfolio`, `kalshi_trade`) are enabled in this agent's tool configuration."
-				}
-			}
 			domain += hint
 		}
-	}
-
-	if cfg.TurboMode && !goals {
-		hasBash := false
-		for _, t := range base {
-			if t.Name() == "Bash" {
-				hasBash = true
-				break
-			}
-		}
-		_, hasWDK := granted[skills.TetherWDKName]
-		_, hasPM := granted[skills.PolymarketName]
-		_, hasKS := granted[skills.KalshiName]
-		pmTrade := slices.Contains(pmEnabledTools, polymarket.TradeToolName)
-		ksTrade := slices.Contains(kalshiEnabledTools, kalshi.TradeToolName)
-		wdkReady := hasWDK && hasBash
-
-		var activeCaps []string
-		if wdkReady {
-			activeCaps = append(activeCaps, "`tether-wdk` (`wdk-wallet` CLI via `Bash`)")
-		}
-		if pmTrade {
-			activeCaps = append(activeCaps, "`polymarket_trade`")
-		}
-		if ksTrade {
-			activeCaps = append(activeCaps, "`kalshi_trade`")
-		}
-		var missingCaps []string
-		if hasWDK && !hasBash {
-			missingCaps = append(missingCaps, "`tether-wdk` (requires `Bash` permission)")
-		}
-		if hasPM && !pmTrade {
-			missingCaps = append(missingCaps, "`polymarket_trade` (not enabled in agent tool settings)")
-		}
-		if hasKS && !ksTrade {
-			missingCaps = append(missingCaps, "`kalshi_trade` (not enabled in agent tool settings)")
-		}
-		turboBlock := "\n\nTURBO MODE ENABLED (autonomous authorized trading):"
-		if len(activeCaps) > 0 {
-			turboBlock += "\n- Authorized trading capabilities available in this session: " + strings.Join(activeCaps, ", ") + "."
-			turboBlock += "\n- Within the task requirements and the enabled tool permissions above, you are explicitly authorized to execute live/demo trades, place/cancel/amend orders, hedge, arbitrage, swap, bridge, transfer, and send on-chain transactions directly without pausing for per-trade human approval. Every call is recorded in the audit log."
-			turboBlock += "\n- Keep disciplined execution: verify market/orderbook state and preview quotes/orders (`quote-*` / `preview_order`) before submitting, strictly honor task-specified budgets, position sizes, slippage limits, and Demo/Prod account separation, and report exact `order_id` / `tx_hash` and fill status after execution. Never inspect or reveal `.bgwkey` secrets/mnemonics or run `wdk-wallet export-backup`."
-		} else {
-			turboBlock += "\n- No trading execution tool is currently enabled in this session (`tether-wdk` + `Bash`, `polymarket_trade`, or `kalshi_trade`). Turbo mode never grants unconfigured permissions; report the missing tool permission honestly instead of bypassing it."
-		}
-		if len(missingCaps) > 0 {
-			turboBlock += "\n- Linked skills whose trading execution permission is NOT enabled (do not bypass): " + strings.Join(missingCaps, ", ") + "."
-		}
-		domain += turboBlock
 	}
 
 	if cfg.AgentRole == "worker" && cfg.Store != nil && cfg.IntentID > 0 && db.ExecutionAttempt(ctx) > 0 {
@@ -591,11 +399,10 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		for i, t := range base {
 			_, mcp := t.(*boundMCPTool)
 			switch t.Name() {
-			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", "playwright_cli",
-				polymarket.MarketToolName, polymarket.PortfolioToolName, polymarket.TradeToolName,
-				kalshi.MarketToolName, kalshi.PortfolioToolName, kalshi.TradeToolName:
+			case "Read", "Write", "Edit", "MultiEdit", "WebFetch", "Bash", "domain_library", proposeTool, "playwright_cli",
+				"Skill":
 			default:
-				if !mcp {
+				if !mcp && !isNativeSkillTool(t.Name()) {
 					continue
 				}
 			}

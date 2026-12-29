@@ -492,7 +492,11 @@ func TestDomainLibraryRead(t *testing.T) {
 	}
 
 	// Non-task roles (e.g. research_planner) must not advertise source_task in domain_library schema.
-	chatCfg := AssemblyConfig{Store: s, ProjectID: a.ID, TaskID: 0, AgentRole: "research_planner", WorkDir: t.TempDir()}
+	conversation, err := s.CreateConversation(ctx, &a.ID, "research_planner", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatCfg := AssemblyConfig{Store: s, ProjectID: a.ID, ConversationID: conversation.ID, AgentRole: "research_planner", WorkDir: t.TempDir()}
 	chatTools, err := AssembleSessionTools(ctx, chatCfg)
 	if err != nil {
 		t.Fatal(err)

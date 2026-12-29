@@ -313,7 +313,10 @@ func TestM3OutcomesAndRestore(t *testing.T) {
 			t.Fatal("missing structured result")
 		}
 		snap := m2Snapshot(i+2, 1, receipts, nil)
-		if i == 1 {
+		if i == 0 {
+			// A period number in the generated headline counts as a change.
+			snap.Headline = m2Snapshot(1, 1, nil, nil).Headline
+		} else {
 			snap.Headline = "Updated period finding"
 			snap.Records = []map[string]any{{"pair_key": "BTC|48000", "price": 20}}
 		}

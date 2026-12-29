@@ -15,7 +15,7 @@ func TestRetireEvaluatorsFrom62(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	_, err = pool.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version>=63;
+	_, err = pool.ExecContext(ctx, `
  INSERT INTO projects(name) VALUES ('archive');
  INSERT INTO experiment_datasets(project_id,kind,digest,content) VALUES(1,'development','a','{}'),(1,'holdout','b','{}');
  INSERT INTO experiments(project_id,development_id,holdout_id,title,template,hypothesis,protocol,verifier) VALUES(1,1,2,'test','quant','test','{}','image');
@@ -58,6 +58,7 @@ func TestRetireEvaluatorsFrom62(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 63, 63)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

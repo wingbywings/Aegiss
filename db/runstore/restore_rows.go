@@ -235,6 +235,16 @@ func quarantineRestoredWork(ctx context.Context, tx *sql.Tx, catalog RecoveryCat
 	if _, err := tx.ExecContext(ctx, hold, catalog.InstanceID, backupID); err != nil {
 		return err
 	}
+	if slices.Contains(catalog.Tables, "domain_extensions") {
+		if _, err := tx.ExecContext(ctx, `UPDATE public.domain_extensions SET enabled=false,token_hash=NULL,revision=revision+1`); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(catalog.Tables, "workbench_triggers") {
+		if _, err := tx.ExecContext(ctx, `UPDATE public.workbench_triggers SET enabled=false,next_slot=NULL,revision=revision+1`); err != nil {
+			return err
+		}
+	}
 	if slices.Contains(catalog.Tables, "research_plans") {
 		if _, err := tx.ExecContext(ctx, `UPDATE public.research_plans SET enabled=false, revision=revision+1;
  UPDATE public.research_fires SET state='skipped',reason='restored' WHERE state='waiting';

@@ -7,6 +7,7 @@ import (
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/credential"
 	"github.com/wingbywings/Aegiss/internal/kalshi"
+	"github.com/wingbywings/Aegiss/internal/polymarket"
 )
 
 func (a *aegissAPI) credentials(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +54,14 @@ func (a *aegissAPI) credentials(w http.ResponseWriter, r *http.Request) {
 		}
 		parsed.Clear()
 	}
+	if input.Purpose == polymarket.RelayerCredentialPurpose {
+		parsed, err := polymarket.ParseRelayerCredentialPayload(value)
+		if err != nil {
+			aegissError(w, http.StatusUnprocessableEntity, "invalid_polymarket_credential")
+			return
+		}
+		parsed.Clear()
+	}
 	item, err := a.store.CreateCredential(r.Context(), a.vault, project, input.Name, input.Purpose, value, key)
 	if err != nil {
 		credentialError(w, err)
@@ -91,6 +100,14 @@ func (a *aegissAPI) rotateCredential(w http.ResponseWriter, r *http.Request) {
 		parsed, perr := kalshi.ParseCredentialPayload(value)
 		if perr != nil {
 			aegissError(w, http.StatusUnprocessableEntity, "invalid_kalshi_credential")
+			return
+		}
+		parsed.Clear()
+	}
+	if existing.Purpose == polymarket.RelayerCredentialPurpose {
+		parsed, perr := polymarket.ParseRelayerCredentialPayload(value)
+		if perr != nil {
+			aegissError(w, http.StatusUnprocessableEntity, "invalid_polymarket_credential")
 			return
 		}
 		parsed.Clear()

@@ -47,6 +47,23 @@ var recoveryTables = strings.Fields(`accounts agent_messages agent_proposals age
 
 // The v37 recovery build excludes later migrations and their tables.
 func init() {
+	if _, err := fs.Stat(migrations, "migrations/000097_extension_execution.sql"); err == nil {
+		if _, err := fs.Stat(migrations, "migrations/000099_remove_extension_execution.sql"); errors.Is(err, fs.ErrNotExist) {
+			recoveryTables = append(recoveryTables, "extension_policies", "extension_runs")
+		}
+	}
+	if _, err := fs.Stat(migrations, "migrations/000096_extension_events.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "domain_extensions", "extension_events")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000095_workbench_triggers.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "workbench_triggers")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000093_git_proposals.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "git_proposals")
+	}
+	if _, err := fs.Stat(migrations, "migrations/000092_artifact_history.sql"); err == nil {
+		recoveryTables = append(recoveryTables, "domain_artifact_history")
+	}
 	if _, err := fs.Stat(migrations, "migrations/000081_knowledge_extraction.sql"); err == nil {
 		recoveryTables = append(recoveryTables, "knowledge_extractions")
 	}
@@ -324,6 +341,8 @@ func recoveryProjection(table string, project bool) (selection, where string) {
 	case "managed_runners":
 		selection += ` || jsonb_build_object('token_hash','\x'||encode(sha256(gen_random_uuid()::text::bytea),'hex'),
 		  'revoked_at',coalesce(t.revoked_at,clock_timestamp()))`
+	case "domain_extensions":
+		selection += ` || jsonb_build_object('enabled',false,'token_hash',NULL)`
 	case "run_control_operations":
 		selection += ` || jsonb_build_object('binding_digest',NULL,'expires_at',NULL,'decided_by',NULL,'decided_at',NULL)`
 		where += ` AND t.state='applied'`

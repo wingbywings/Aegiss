@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/norma/permission"
@@ -16,13 +17,14 @@ import (
 
 // ToolConfig configures one or more layered Kalshi native tools for a session.
 type ToolConfig struct {
-	ProjectID int64
-	DataDir   string
-	Client    *Client
-	Resolver  CredentialResolver
-	TurboMode bool
-	Allowed   func(ctx context.Context) bool
-	OnUse     func()
+	ProjectID  int64
+	DataDir    string
+	Client     *Client
+	Resolver   CredentialResolver
+	TurboCheck func() bool
+	TurboMode  bool
+	Allowed    func(ctx context.Context) bool
+	OnUse      func()
 }
 
 type toolInput struct {
@@ -30,6 +32,13 @@ type toolInput struct {
 	Env     string         `json:"env,omitempty"`
 	Account string         `json:"account,omitempty"`
 	Params  map[string]any `json:"params,omitempty"`
+}
+
+func (c ToolConfig) turboEnabled() bool {
+	if c.TurboCheck != nil {
+		return c.TurboCheck()
+	}
+	return c.TurboMode
 }
 
 func (c ToolConfig) checkAllowed(ctx context.Context) bool {
@@ -351,6 +360,45 @@ func summarizeTradeApproval(ctx context.Context, cfg ToolConfig, raw json.RawMes
 			return "Approve " + strings.Join(parts, " ") + "?"
 		}
 	}
+	if in.Action == "batch_place_orders" {
+		if rawOrders, ok := in.Params["orders"].([]any); ok {
+			var totalCost float64
+			tickers := make([]string, 0, len(rawOrders))
+			seen := map[string]bool{}
+			for _, item := range rawOrders {
+				if m, ok := item.(map[string]any); ok {
+					if norm, err := normalizeOrderParams(m, false); err == nil {
+						totalCost += norm.MaxCostDollars
+						if !seen[norm.Ticker] && len(tickers) < 5 {
+							seen[norm.Ticker] = true
+							tickers = append(tickers, norm.Ticker)
+						}
+					}
+				}
+			}
+			parts = append(parts, fmt.Sprintf("orders=%d", len(rawOrders)), fmt.Sprintf("total_max_cost=$%.2f", totalCost))
+			if len(tickers) > 0 {
+				parts = append(parts, "tickers="+strings.Join(tickers, ","))
+			}
+			return "Approve " + strings.Join(parts, " ") + "?"
+		}
+	}
+	if in.Action == "transfer_shard" {
+		if norm, err := normalizeTransferShardParams(in.Params, false); err == nil {
+			parts = append(parts,
+				fmt.Sprintf("shard=%d->%d", norm.SourceExchangeShard, norm.DestinationExchangeShard),
+				fmt.Sprintf("sub=%d->%d", norm.SourceSubaccount, norm.DestinationSubaccount),
+				fmt.Sprintf("amount=$%.2f (%d centicents)", norm.AmountUSD, norm.AmountCenticents),
+			)
+			return "Approve " + strings.Join(parts, " ") + "?"
+		}
+	}
+	if in.Action == "batch_cancel_orders" {
+		if rawIDs, ok := in.Params["ids"].([]any); ok {
+			parts = append(parts, fmt.Sprintf("ids=%d", len(rawIDs)))
+			return "Approve " + strings.Join(parts, " ") + "?"
+		}
+	}
 	for _, key := range []string{"ticker", "order_id", "side", "outcome", "action", "price", "count", "reduce_by", "reduce_to"} {
 		if v := stringParam(in.Params, key); v != "" {
 			if len(v) > 28 {
@@ -365,10 +413,21 @@ func summarizeTradeApproval(ctx context.Context, cfg ToolConfig, raw json.RawMes
 // NewTradeTool builds the approval-gated V2 event-market trading tool.
 func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 	actionDesc := "预测市场 V2 写操作（均强制人工审批）"
-	toolDesc := "Kalshi 预测市场 V2 下单交易与订单管理工具（写操作，需项目凭据库 kalshi.api_key，默认强制人工审批）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders。"
-	if cfg.TurboMode {
+	toolDesc := "Kalshi 预测市场 V2 下单交易、订单管理与跨分片资金划转工具（写操作，需项目凭据库 kalshi.api_key，默认强制人工审批）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders、transfer_shard。"
+	var usedTurbo atomic.Bool
+	usedTurbo.Store(cfg.TurboMode)
+	checkWrite := func(ctx context.Context) error {
+		if usedTurbo.Load() && !cfg.turboEnabled() {
+			return errors.New("Turbo permission revoked. Start a new session for manual approval.")
+		}
+		if !cfg.checkAllowed(ctx) {
+			return errors.New("Kalshi trade tool permission revoked or skill disabled.")
+		}
+		return ctx.Err()
+	}
+	if cfg.turboEnabled() {
 		actionDesc = "预测市场 V2 写操作（Turbo 模式已开启，在已授权权限内可直接执行并全量审计）"
-		toolDesc = "Kalshi 预测市场 V2 下单交易与订单管理工具（写操作，需项目凭据库 kalshi.api_key；Turbo 模式已开启：在当前任务要求与已授权权限范围内可直接执行，无需等待人工逐笔确认，全量审计）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders。"
+		toolDesc = "Kalshi 预测市场 V2 下单交易、订单管理与跨分片资金划转工具（写操作，需项目凭据库 kalshi.api_key；Turbo 模式已开启：在当前任务要求与已授权权限范围内可直接执行，无需等待人工逐笔确认，全量审计）。支持 place_order、batch_place_orders、amend_order、decrease_order、cancel_order、batch_cancel_orders、cancel_all_orders、transfer_shard。"
 	}
 	schema := map[string]any{
 		"type":                 "object",
@@ -386,7 +445,7 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 			},
 			"params": map[string]any{
 				"type":        "object",
-				"description": "动作参数（如 ticker/side/outcome/action/price/count/time_in_force/post_only/reduce_only/order_id/reduce_by/reduce_to/orders/ids）",
+				"description": "动作参数（订单：ticker/side/outcome/action/price/count/client_order_id/time_in_force/self_trade_prevention_type/expiration_time/post_only/reduce_only/order_id/reduce_by/reduce_to/orders/ids/exchange_index/market_ticker；划转 transfer_shard：source_exchange_shard/destination_exchange_shard/source_subaccount/destination_subaccount/amount_usd/amount_centicents/client_transfer_id）",
 			},
 		},
 	}
@@ -395,14 +454,15 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 		Schema:      schema,
 		Description: toolDesc,
 		Permissions: func(ctx context.Context, raw json.RawMessage, _ permission.Context) permission.Decision {
-			if cfg.TurboMode {
+			if cfg.turboEnabled() {
+				usedTurbo.Store(true)
 				return permission.Allowed()
 			}
 			return permission.AskUser(summarizeTradeApproval(ctx, cfg, raw))
 		},
 		Run: func(ctx context.Context, raw json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
-			if !cfg.checkAllowed(ctx) {
-				return actool.Errorf("Kalshi trade tool permission revoked or skill disabled."), nil
+			if err := checkWrite(ctx); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			var in toolInput
 			if err := json.Unmarshal(raw, &in); err != nil {
@@ -424,6 +484,10 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 			masked := MaskAPIKeyID(cred.APIKeyID)
 			rawKey := cred.APIKeyID
 
+			if err := checkWrite(ctx); err != nil {
+				cfg.appendAudit(in.Action, acc.Name, masked, cred.Env, in.Params, "error", "", err.Error(), time.Since(started).Milliseconds(), rawKey)
+				return actool.Errorf(err.Error()), nil
+			}
 			data, orderID, err := cfg.client().CallTrade(ctx, cred, in.Action, in.Params)
 			dur := time.Since(started).Milliseconds()
 			if err != nil {

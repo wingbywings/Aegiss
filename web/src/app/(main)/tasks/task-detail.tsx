@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import {
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   ChevronRight,
@@ -56,10 +58,12 @@ import {
   getExplorationActivitySummary,
   getExplorationGraph,
   resizeExploration,
+  runtimeFetch,
   setExplorationTurbo,
 } from "@/lib/runtime-api";
 
 import { AcceptanceFields, acceptanceFrom, EvidenceDetails, ExecutionHistory, GoalCheckLabel } from "./acceptance";
+import { ExecutionHistory as RepeatHistory, tasksURL, type UnifiedTask } from "./execution-history";
 import { showExternalAgents } from "./m4-ui";
 import { NativeJobs } from "./native-jobs";
 import { PriceComparison } from "./price-comparison";
@@ -180,6 +184,26 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
   );
   const params = useSearchParams();
   const base = `/tasks/?project=${project}`;
+  const [history, setHistory] = useState<UnifiedTask>();
+  const [historyError, setHistoryError] = useState("");
+  async function showHistory() {
+    setHistoryError("");
+    try {
+      const list = await runtimeFetch<{ tasks: UnifiedTask[] }>(tasksURL(project), { cache: "no-store" });
+      const root = params.get("root") || String(id);
+      const item = list.tasks.find(
+        (x) => x.kind === "react" && (x.key === "react:" + root || x.latest_execution?.exploration_id === id),
+      );
+      if (item) {
+        setHistory(item);
+        return;
+      }
+    } catch {
+      setHistoryError(t("读取失败，请重试", "Unable to load. Retry."));
+      return;
+    }
+    setHistoryError(t("请从原任务列表打开重复与历史", "Open Repeat & history from the original task list"));
+  }
   const tabs = [
     ["sessions", t("会话", "Sessions"), MessagesSquare],
     ["overview", t("概览", "Overview"), LayoutDashboard],
@@ -324,6 +348,20 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!task.research_period && (
+            <Button size="sm" variant="outline" onClick={showHistory}>
+              {t("重复与历史", "Repeat & history")}
+            </Button>
+          )}
+          {historyError && <span role="alert">{historyError}</span>}
+          {history && (
+            <RepeatHistory
+              task={history}
+              project={project}
+              onClose={() => setHistory(undefined)}
+              onRefresh={() => void showHistory()}
+            />
+          )}
           {task.turbo_mode && (
             <Badge
               variant="secondary"
@@ -463,7 +501,10 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                     </strong>
                   </span>
                 </span>
-                {["open", "paused"].includes(task.status) && (
+                {task.restricted_writes && (
+                  <Badge variant="secondary">{t("限制交易写入", "Trading writes restricted")}</Badge>
+                )}
+                {(!task.restricted_writes || task.turbo_mode) && ["open", "paused"].includes(task.status) && (
                   <Button
                     type="button"
                     size="sm"
@@ -472,13 +513,26 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                     disabled={turboBusy}
                     onClick={async () => {
                       const next = !task.turbo_mode;
+                      const noTradeTools =
+                        Array.isArray(task.enabled_trade_tools) && task.enabled_trade_tools.length === 0;
+                      const policyBlocked = task.trade_writes_block_reason === "read_only_directive";
                       if (
                         next &&
                         !window.confirm(
-                          t(
-                            "确认开启 Turbo 模式？开启后，在已勾选对应工具权限的前提下，Worker 可直接执行 Tether WDK、Polymarket、Kalshi 的交易操作而无需逐笔人工审批。",
-                            "Enable Turbo mode? Workers will be allowed to execute authorized Tether WDK, Polymarket, and Kalshi trades autonomously without per-trade approval.",
-                          ),
+                          policyBlocked
+                            ? t(
+                                "确认开启 Turbo 模式？注意：当前任务的目标或描述命中了只读/禁止交易策略，Worker 的交易写工具仍会被拦截。请修改任务文案避免无条件禁止表述，或新建实盘交易任务。",
+                                "Enable Turbo mode? Warning: this task's goal or description matches a read-only/no-trading policy, so Worker trading write tools will remain blocked until the wording is updated or a new trading task is created.",
+                              )
+                            : noTradeTools
+                              ? t(
+                                  "确认开启 Turbo 模式？注意：当前 Worker 尚未启用任何交易写工具（polymarket_trade / kalshi_trade / wdk_trade / wdk_wallet），开启后仍无法执行下单或链上授权，请先前往系统设置启用。",
+                                  "Enable Turbo mode? Warning: no trading write tools are currently enabled for Worker (polymarket_trade / kalshi_trade / wdk_trade / wdk_wallet). Orders and on-chain approvals will remain blocked until enabled in Settings.",
+                                )
+                              : t(
+                                  "确认开启 Turbo 模式？开启后，在已勾选对应工具权限的前提下，Worker 可直接执行 Tether WDK、Polymarket、Kalshi 的交易操作而无需逐笔人工审批。",
+                                  "Enable Turbo mode? Workers will be allowed to execute authorized Tether WDK, Polymarket, and Kalshi trades autonomously without per-trade approval.",
+                                ),
                         )
                       ) {
                         return;
@@ -500,6 +554,33 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                   </Button>
                 )}
               </div>
+              {task.turbo_mode && task.trade_writes_block_reason === "read_only_directive" && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/70 bg-amber-100/70 p-3 text-amber-950 text-xs dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <p>
+                    {t(
+                      "已开启 Turbo 模式，但当前任务的目标或描述命中了只读/禁止交易策略（read_only_directive），Worker 的交易写工具已被拦截。请检查任务文案，或新建实盘交易任务。",
+                      "Turbo mode is enabled, but this task's goal or description matches a read-only/no-trading policy (read_only_directive), so Worker trading write tools are blocked. Review the task wording or create a new trading task.",
+                    )}
+                  </p>
+                </div>
+              )}
+              {task.turbo_mode && Array.isArray(task.enabled_trade_tools) && task.enabled_trade_tools.length === 0 && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/70 bg-amber-100/70 p-3 text-amber-950 text-xs dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-1">
+                    <p>
+                      {t(
+                        "已开启 Turbo 模式，但当前 Worker 未启用任何交易写工具（polymarket_trade / kalshi_trade / wdk_trade / wdk_wallet），无法执行下单或链上授权。",
+                        "Turbo mode is enabled, but no trading write tools are active for Worker (polymarket_trade / kalshi_trade / wdk_trade / wdk_wallet). Orders and on-chain approvals cannot execute.",
+                      )}
+                    </p>
+                    <Link href="/settings" className="font-medium underline underline-offset-2">
+                      {t("前往系统设置启用 Worker 交易工具", "Open Settings to enable Worker trading tools")}
+                    </Link>
+                  </div>
+                </div>
+              )}
             </ModuleBlock>
           </ModuleCard>
           {!task.research_period && (

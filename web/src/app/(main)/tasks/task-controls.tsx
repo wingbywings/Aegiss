@@ -34,6 +34,7 @@ const labels: Record<string, string> = {
   abandoned: "已放弃",
   confirmed: "已确认",
   deleted: "已删除",
+  archived: "已归档",
 };
 export function stateLabel(state: string, locale: string) {
   if (locale === "zh") return labels[state] ?? state;

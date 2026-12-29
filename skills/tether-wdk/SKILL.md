@@ -1,76 +1,40 @@
 ---
 name: tether-wdk
-description: Operate self-custodial EVM wallets via the sandbox wdk-wallet CLI powered by Tether WDK SDK (Ethereum, Base, Arbitrum, Optimism, Polygon, BSC). Supports wallet creation (.bgwkey), native & ERC-20 balance queries, quote-first transfers, Velora DEX swaps, USDt0 cross-chain bridges, contract calls, EIP-191 message signing, tx receipt lookup, and sharded audit logs. No API key required. Requires the WDK sandbox image (aegiss-sandbox-wdk:local).
-when_to_use: Use whenever the task involves EVM cryptocurrency wallets, checking ETH/BNB/POL/ERC-20 balances, sending transfers, Velora DEX swaps, USDt0 cross-chain bridges, smart contract calls, message signing, creating or inspecting .bgwkey domain library wallets, or on-chain EVM operations (EVM 钱包、Tether WDK、查余额、转账、兑换、Swap、跨链桥、调用合约、消息签名、创建钱包、链上操作).
+description: 通过 WDK 原生工具查询 EVM 链、钱包、余额和报价，按授权转账、兑换、跨链、签名或发送交易。
+when_to_use: 涉及 Ethereum、Base、Arbitrum、Optimism、Polygon、BSC 上的 EVM 地址、代币、Velora、USDT0、EIP-191 消息或交易状态时使用。
 ---
 
-# Tether WDK (Aegiss EVM 钱包沙箱版)
+# Tether WDK
 
-本技能通过沙箱内置的封装命令 `wdk-wallet` 调用 **Tether WDK SDK**（直连标准 JSON-RPC，**免 API Key**、无中心化网关 403 限制），支持 **Ethereum (`eth`) / Base (`base`) / Arbitrum (`arbitrum`) / Optimism (`optimism`) / Polygon (`polygon`) / BNB Smart Chain (`bsc`)**。
+使用已启用的原生工具。按操作选择工具，缺少权限时向用户说明所需能力。钱包由用户在钱包管理界面创建或导入。仅使用钱包别名和公开地址。禁止读取、解码、复制、导出或向用户索取密钥、助记词和钱包文件。禁止使用 Bash、临时脚本、其他工具绕过授权。独立 WDK 沙箱缺失时停止。
 
-## 关键约束（必须严格遵守）
+每个请求传入 `action` 和 `params` 对象。钱包别名放在顶层 `wallet_alias`。所有参数值均为字符串。链名为 `eth`、`base`、`arbitrum`、`optimism`、`polygon`、`bsc`。涉及网络时显式传入 `chain`。金额一律使用最小单位的十进制整数字符串。先核实代币合约及精度。原生币用 `native`。
 
-0. **严格优先调用与失败回退策略**
-   - 所有涉及 EVM 钱包、查余额、转账、合约调用、Velora Swap、USD₮0 跨链桥、消息签名、`.bgwkey` 或链上操作时，**必须优先使用 `tether-wdk` 技能与 `wdk-wallet` CLI 执行**。
-   - **禁止**在未尝试 `wdk-wallet` 前绕过本技能直接写临时脚本、直连 RPC 或改用其他钱包技能。
-   - 仅当 `wdk-wallet` 无效、不支持该特定操作或执行返回明确失败时，才允许回退到其他方案/技能，并在回复中说明 `wdk-wallet` 的失败原因。
-1. **禁止直接接触助记词或私钥**
-   - 严禁使用 `Read`、`cat`、`xxd`、`strings`、`node`、`python3` 等任何方式直接读取、解码或打印 `.bgwkey` 文件原文。
-   - 严禁调用 `wdk-wallet export-backup`（该子命令仅供宿主机人工离线备份）。
-   - 所有签名、转账、合约调用与查询必须通过 `wdk-wallet` CLI 执行（内存解密签名，不落盘临时私钥文件）。
-2. **领域共享钱包路径**
-   - 优先使用领域成果库只读挂载的钱包：`/library/latest/*.bgwkey`（`wdk-wallet` 默认自动发现）。
-   - 新创建的钱包保存在当前任务工作区：`/workspace/<alias>.bgwkey`。创建后只向用户报告公开的 EVM 收款地址和文件路径，**提示用户人工确认后在工作区「文件」页发布到领域成果库**以便全领域共享。
-   - 兼容历史仅含 `evm_private_key` 的 `.bgwkey` 钱包；新创建的钱包均包含标准 12 词 BIP-39 助记词。
-3. **先报价/模拟，再执行（Quote First）**
-   - 转账前先运行 `wdk-wallet quote-transfer` 查看预估 Gas 与费用；
-   - Swap 前先运行 `wdk-wallet quote-swap` 检查预期输出与价格影响；
-   - USD₮0 跨链前先运行 `wdk-wallet quote-bridge` 查看跨链手续费与目标链金额。
-4. **全量操作审计**
-   - `wdk-wallet` 每次执行都会自动将脱敏记录写入分片审计日志 `/workspace/.wallet-audit/audit-YYYY-MM-DD-NNN.jsonl`（单分片上限 2 MiB，超限自动切分）。
-   - 可在 Web 端「成果库 → 钱包操作审计日志」查看完整记录，或用 `wdk-wallet audit-tail --limit 20` 查看最近记录。
-5. **自定义 RPC 覆写**
-   - 默认使用 PublicNode 公共 RPC；如需切换节点，可通过环境变量 `WDK_RPC_ETH`、`WDK_RPC_BASE`、`WDK_RPC_ARBITRUM`、`WDK_RPC_OPTIMISM`、`WDK_RPC_POLYGON`、`WDK_RPC_BSC` 覆盖。
+## wdk_market
 
-## 常用命令速查
+- `chains` 返回支持的链。
+- `balance` 传 `chain, address` 和可选 `token`。
+- `tx-status` 传 `chain, hash`。返回 pending 时继续查同一哈希。
+- `call` 传 `chain, to, data`，其中 data 是 0x 开头的十六进制 calldata。
 
-```bash
-# 查看可用钱包（自动扫描 /library/latest 与 /workspace）
-wdk-wallet list
+## wdk_portfolio
 
-# 创建全新 BIP-39 EVM 研究钱包（仅输出公开地址，不输出助记词/私钥）
-wdk-wallet init --alias wdk-evm-1 --note "EVM research wallet" --out /workspace/wdk-evm-1.bgwkey
+- 用 `list` 列出公开元数据，然后用 `address` 和 `balance` 核对别名、地址和余额。多个钱包时明确传入别名。
+- `quote-transfer` 传 `chain, to, amount`，可选 `token`。
+- `quote-swap` 传 `chain, token_in, token_out, amount`，可选 `to, min_out`。报价中的输出以目标代币最小单位计。
+- `quote-bridge` 传 `chain, target_chain, token, amount`，可选 `recipient`。仅支持 eth、arbitrum、optimism、polygon 之间不同链的 USDT0 路由。token 为源链 USDT 合约。目标收款人默认本钱包。
+- ERC-20 兑换和跨链可能要求已有授权。若未启用 `wdk_wallet` 或未获授权，报价失败时报告原因；若任务明确授权且已启用 `wdk_wallet`，可通过 `wdk_wallet` 的 `send-tx` 提交最小必要授权后重试。
 
-# 查看钱包公开地址
-wdk-wallet address --alias wdk-evm-1
+## wdk_trade
 
-# 查询原生币或 ERC-20 余额（免 API Key，直连 RPC）
-wdk-wallet balance --chain eth --alias wdk-evm-1
-wdk-wallet balance --chain base --address 0x... --token 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
+先用相同钱包和参数获取报价，核对收款人、链、币种、金额及费用预算。仅在用户授权范围内执行。每笔都显式传钱包别名与 `max_fee_wei`（原生币最小单位）。普通模式需要审批，极速模式仍需有效授权。
 
-# 转账（先报价再执行；--raw-amount 表示直接传最小单位 wei / token base units）
-wdk-wallet quote-transfer --chain base --alias wdk-evm-1 --to 0x... --amount 0.001
-wdk-wallet transfer --chain base --alias wdk-evm-1 --to 0x... --amount 0.001
-wdk-wallet transfer --chain base --alias wdk-evm-1 --to 0x... --token 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 --amount 1.5
+- `transfer` 使用 quote-transfer 的参数。
+- `swap` 使用 quote-swap 的参数，另需正整数 `min_out`。按用户指定的最低到账量或获准滑点计算，向上取整。缺少约束时向用户确认。
+- `bridge` 使用 quote-bridge 的参数，另需 `max_token_fee: "0"`。费用上限须涵盖 gas 和跨链费。兑换与跨链的费用必须严格低于上限。
 
-# Velora DEX Swap（amount 为最小单位整数）
-wdk-wallet quote-swap --chain base --alias wdk-evm-1 --token-in 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE --token-out 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 --amount 1000000000000000
-wdk-wallet swap --chain base --alias wdk-evm-1 --token-in 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE --token-out 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 --amount 1000000000000000
+## wdk_wallet
 
-# USD₮0 跨链桥（LayerZero）
-wdk-wallet quote-bridge --chain arbitrum --target-chain optimism --alias wdk-evm-1 --token 0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9 --amount 1000000 --recipient 0x...
-wdk-wallet bridge --chain arbitrum --target-chain optimism --alias wdk-evm-1 --token 0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9 --amount 1000000 --recipient 0x...
+普通模式下每次操作需要人工审批；Turbo 模式下可在当前任务明确授权范围内自主执行（如 ERC-20 `approve`、合约交互或消息签名），撤权后停止执行并重新确认。明确提供钱包别名。用 `sign-message` 传 `message` 进行 EIP-191 签名，展示完整原文及其用途。用 `send-tx` 传 `chain, to, data, value, max_fee_wei`。提交前解释调用目标、参数、原生币支出与授权影响。
 
-# 智能合约只读调用 / 发送交易 / EIP-191 消息签名 / 查询回执
-wdk-wallet call --chain eth --to 0x... --data 0x...
-wdk-wallet send-tx --chain base --alias wdk-evm-1 --to 0x... --data 0x... --value 0
-wdk-wallet sign-message --alias wdk-evm-1 --message "hello aegiss"
-wdk-wallet tx-status --chain base --hash 0x...
-
-# 查看最近审计日志
-wdk-wallet audit-tail --limit 20
-```
-
-## 支持链标识
-
-`eth` (1) · `base` (8453) · `arbitrum` (42161) · `optimism` (10) · `polygon` (137) · `bsc` (56)
+交易广播后记录返回的 tx_hash，用 wdk_market 查询状态。超时或返回不确定时先核实链上状态，禁止盲目重试。跨链源交易确认后还需单独核实目标链到账。

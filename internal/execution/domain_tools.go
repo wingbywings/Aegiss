@@ -487,12 +487,12 @@ func (c AssemblyConfig) libraryTool() actool.CoreTool {
 				if !ok {
 					meta = wallet.PublicMeta{Alias: a.Name}
 				}
-				libPath := "/library/latest/" + filepath.Base(a.Path)
+
 				out, _ := json.Marshal(map[string]any{
-					"version":      a,
-					"wallet":       meta,
-					"library_path": libPath,
-					"note":         "Wallet private keys are protected. Never read or decode .bgwkey directly; use the bgw-wallet CLI in Bash.",
+					"version": a,
+					"wallet":  meta,
+
+					"note": "Only public wallet metadata is available here. Use an authorized signing tool for wallet operations.",
 				})
 				return actool.Text(string(out)), nil
 			}

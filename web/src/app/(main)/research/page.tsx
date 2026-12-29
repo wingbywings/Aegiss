@@ -332,7 +332,13 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
 
   const items = useMemo(() => filterResearchDiffItems(diff?.items ?? [], filter, kind), [diff, filter, kind]);
   const paged = useMemo(() => paginateResearchDiffItems(items, page), [items, page]);
-  const historyPeriods = useMemo(() => periods.slice().reverse(), [periods]);
+  const requestedPeriod = Number(params.get("period"));
+  const overviewPeriods = useMemo(() => periods.slice().reverse(), [periods]);
+  const historyPeriods = useMemo(
+    () =>
+      overviewPeriods.filter((period) => mode !== "history" || !requestedPeriod || period.id === requestedPeriod),
+    [overviewPeriods, mode, requestedPeriod],
+  );
   const pagedHistory = usePagedItems(historyPeriods, `${seriesId}-${historyPeriods.length}`);
   const listPages = Math.max(1, Math.ceil(listTotal / RESEARCH_LIST_PAGE_SIZE) || 1);
   const base = `/research/?project=${projectId}&series=${current?.id}`;
@@ -540,9 +546,7 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
       {loaded && current && mode !== "list" && (
         <>
           <div className="space-y-2">
-            <BackButton href={`/research/?project=${projectId}`}>
-              {t("返回连续研究列表", "Back to research series")}
-            </BackButton>
+            <BackButton href={`/tasks/?project=${projectId}`}>{t("返回任务列表", "Back to tasks")}</BackButton>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-semibold text-xl">{current.title}</h1>
@@ -560,7 +564,7 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
                 project={projectId}
                 series={current}
                 periods={periods}
-                onDeleted={() => router.push(`/research/?project=${projectId}`)}
+                onDeleted={() => router.push(`/tasks/?project=${projectId}`)}
               />
             </div>
           </div>
@@ -678,7 +682,7 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
             ) : (
               <>
                 <ul className="space-y-2 text-sm">
-                  {pagedHistory.items.map((period) => {
+                  {overviewPeriods.slice(0, 20).map((period) => {
                     const periodVersions = versions.filter((item) => item.period_id === period.id);
                     const latestVer = periodVersions.at(-1);
                     const isBaseline = Boolean(latestVer && latestVer.id === current.baseline_version_id);
@@ -811,6 +815,11 @@ function ResearchPageInner({ projectId, seriesId }: { projectId: string; seriesI
           <p className="text-muted-foreground text-sm">{t("暂无期次", "No periods yet")}</p>
         ) : (
           <ModuleCard tone="indigo" title={`${t("期次记录", "Period records")} · ${periods.length}`}>
+            {requestedPeriod > 0 && (
+              <Link className="text-sm underline" href={`${base}&view=history`}>
+                {t("查看全部期次", "Show all periods")}
+              </Link>
+            )}
             <ol className="space-y-2 text-sm">
               {pagedHistory.items.map((period) => {
                 const periodVersions = versions.filter((item) => item.period_id === period.id);

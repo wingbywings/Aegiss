@@ -142,7 +142,8 @@ func (s *AegissStore) SaveSkillSelection(ctx context.Context, project int64, age
 	return tx.Commit()
 }
 
-const grantedSkill = `merged_into IS NULL AND review_state='enabled' AND id IN (
+const grantedSkill = `($4::bigint=0 OR EXISTS (SELECT FROM public.projects policy WHERE policy.id=$4 AND
+ (policy.skill_allowlist IS NULL OR (manifest->>'name')=ANY(policy.skill_allowlist)))) AND merged_into IS NULL AND review_state='enabled' AND id IN (
  SELECT b.skill_id FROM public.skill_agent_bindings b WHERE b.agent_key=$1 AND b.project_id IS NOT DISTINCT FROM NULLIF($2::bigint,0)
  AND ($3::bigint=0 OR EXISTS (
  SELECT 1 FROM public.conversations c WHERE c.id=$3 AND c.project_id IS NOT DISTINCT FROM NULLIF($4::bigint,0)
@@ -172,9 +173,9 @@ func (r AgentRole) SkillAgentKey() string {
 	return SessionAgentKey(r.Kind)
 }
 
-func (s *AegissStore) EnabledBuiltinSkill(ctx context.Context, role AgentRole, name string) (SkillCandidate, error) {
+func (s *AegissStore) EnabledBuiltinSkill(ctx context.Context, project int64, role AgentRole, name string) (SkillCandidate, error) {
 	return scanSkillCandidate(s.pool.QueryRowContext(ctx, `SELECT `+skillFields+` FROM public.skill_candidates WHERE `+grantedSkill+`
- AND upload_id IS NULL AND archive IS NULL AND manifest->>'name'=$5`, role.SkillAgentKey(), 0, 0, 0, name))
+ AND upload_id IS NULL AND archive IS NULL AND manifest->>'name'=$5`, role.SkillAgentKey(), 0, 0, project, name))
 }
 
 // AgentHasEnabledSkill reports whether the specified agent/conversation is granted

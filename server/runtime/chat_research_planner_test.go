@@ -95,7 +95,7 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, _ := json.Marshal(listed); !strings.Contains(string(raw), itoa(taskID)) || strings.Contains(string(raw), itoa(otherTask.ID)) {
+	if raw, _ := json.Marshal(listed); !strings.Contains(string(raw), `"task_id":`+itoa(taskID)+",") || strings.Contains(string(raw), `"task_id":`+itoa(otherTask.ID)+",") {
 		t.Fatalf("unexpected task list: %s", string(raw))
 	}
 
@@ -235,8 +235,7 @@ func TestResearchPlannerChatAndTools(t *testing.T) {
 	}
 	createPayload, _ := json.Marshal(map[string]any{
 		"title":          "Guarded Series",
-		"subjects":       []string{"Alpha"},
-		"metrics":        []string{"Latency"},
+		"objective":      "Study Alpha latency",
 		"auto_start":     false,
 		"user_confirmed": true,
 	})

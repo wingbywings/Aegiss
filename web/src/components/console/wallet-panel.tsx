@@ -374,11 +374,14 @@ export function WalletAuditDialog({
             <option value="order-status">order-status</option>
             <option value="pm_list_wallets">pm_list_wallets</option>
             <option value="pm_wallet_status">pm_wallet_status</option>
+            <option value="pm_approvals_status">pm_approvals_status</option>
             <option value="pm_get_my_positions">pm_get_my_positions</option>
             <option value="pm_list_open_orders">pm_list_open_orders</option>
             <option value="pm_list_trades">pm_list_trades</option>
             <option value="pm_preview_order">pm_preview_order</option>
             <option value="pm_setup_approvals">pm_setup_approvals</option>
+            <option value="pm_fund_deposit_wallet">pm_fund_deposit_wallet</option>
+            <option value="pm_withdraw_deposit_wallet">pm_withdraw_deposit_wallet</option>
             <option value="pm_wrap_pusd">pm_wrap_pusd</option>
             <option value="pm_unwrap_pusd">pm_unwrap_pusd</option>
             <option value="pm_place_limit_order">pm_place_limit_order</option>
@@ -403,6 +406,7 @@ export function WalletAuditDialog({
             <option value="kalshi_cancel_order">kalshi_cancel_order</option>
             <option value="kalshi_batch_cancel_orders">kalshi_batch_cancel_orders</option>
             <option value="kalshi_cancel_all_orders">kalshi_cancel_all_orders</option>
+            <option value="kalshi_transfer_shard">kalshi_transfer_shard</option>
           </select>
           <Input
             className="h-8 w-28"

@@ -97,9 +97,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 	}
 	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprintf("%d", exp.ID), ProjectID: sbProjectID}
 	if w.cfg.Sandbox != nil && w.cfg.Sandbox.Enabled() {
-		if w.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "worker", 0, skills.TetherWDKName) && w.cfg.Sandbox.WDKImageReady(ctx) {
-			sbTarget.ImageOverride = w.cfg.Sandbox.WDKImage()
-		} else if w.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "worker", 0, skills.BitgetWalletName) && w.cfg.Sandbox.WalletImageReady(ctx) {
+		if w.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "worker", 0, skills.BitgetWalletName) && w.cfg.Sandbox.WalletImageReady(ctx) {
 			sbTarget.ImageOverride = w.cfg.Sandbox.WalletImage()
 		}
 	}

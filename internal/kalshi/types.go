@@ -1,7 +1,7 @@
 // Package kalshi provides Aegiss's layered Kalshi prediction market tools:
 //   - kalshi_market: public read-only market research via Go HTTP client (zero credential access)
 //   - kalshi_portfolio: read-only account balance/positions/orders/fills/settlements & order preview
-//   - kalshi_trade: approval-gated V2 event-market order management (place/batch/amend/decrease/cancel)
+//   - kalshi_trade: approval-gated V2 event-market order management & shard transfers (place/batch/amend/decrease/cancel/transfer_shard)
 package kalshi
 
 // Native tool names registered into the Aegiss session catalog and runtime.
@@ -61,6 +61,7 @@ var TradeActions = []string{
 	"cancel_order",
 	"batch_cancel_orders",
 	"cancel_all_orders",
+	"transfer_shard",
 }
 
 // ToolMeta describes one Kalshi tool for session catalog registration.
@@ -85,7 +86,7 @@ func CatalogMeta() []ToolMeta {
 		},
 		{
 			Name:        TradeToolName,
-			Description: "Kalshi 预测市场 V2 下单交易与订单管理（写操作，需领域凭据 kalshi.api_key，默认人工审批）：下单、批量下单、改单、减量、撤单、批量撤单、全撤。需先关联 kalshi 技能并显式勾选。",
+			Description: "Kalshi 预测市场 V2 下单交易、订单管理与跨分片资金划转（写操作，需领域凭据 kalshi.api_key，默认人工审批）：下单、批量下单、改单、减量、撤单、批量撤单、全撤、跨分片资金划转。需先关联 kalshi 技能并显式勾选。",
 			DefaultOff:  true,
 		},
 	}

@@ -19,12 +19,14 @@ import (
 )
 
 type mcpCallerAuth struct {
-	canRead    bool
-	canWrite   bool
-	canRunCtrl bool
-	canRunNew  bool
-	actor      string
-	token      *db.APIToken
+	canRead        bool
+	canWrite       bool
+	canRunCtrl     bool
+	canRunNew      bool
+	actor          string
+	token          *db.APIToken
+	extension      *db.DomainExtension
+	extensionToken string
 }
 
 func (a *aegissAPI) mcp(readToken, writeToken string) http.HandlerFunc {
@@ -56,6 +58,23 @@ func (a *aegissAPI) mcp(readToken, writeToken string) http.HandlerFunc {
 				canRunNew:  envWrite,
 				actor:      envActor,
 			}
+		} else if strings.HasPrefix(bearer, "ext_") {
+			var ext db.DomainExtension
+			var err error
+			if a.store != nil {
+				ext, err = a.store.ExtensionByToken(r.Context(), bearer)
+			}
+			if a.store == nil || err != nil {
+				a.tokenFailLimiter.RecordFailure(ip)
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				aegissError(w, http.StatusUnauthorized, "mcp_token_required")
+				return
+			}
+			caller = mcpCallerAuth{
+				actor:          fmt.Sprintf("extension:%d", ext.ID),
+				extension:      &ext,
+				extensionToken: bearer,
+			}
 		} else {
 			var tok *db.APIToken
 			var err error
@@ -78,14 +97,18 @@ func (a *aegissAPI) mcp(readToken, writeToken string) http.HandlerFunc {
 			}
 			_ = a.store.TouchAPIToken(r.Context(), tok.ID)
 		}
-		if !caller.canRead && !caller.canWrite {
+		if !caller.canRead && !caller.canWrite && caller.extension == nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			aegissError(w, http.StatusForbidden, "mcp_scope_denied")
 			return
 		}
 
 		var req mcprpc.Request
-		if !aegissDecode(w, r, &req) {
+		if caller.extension != nil {
+			if !aegissDecodeLimit(w, r, &req, 24<<10) {
+				return
+			}
+		} else if !aegissDecode(w, r, &req) {
 			return
 		}
 		if req.JSONRPC != "2.0" {
@@ -133,6 +156,9 @@ func (caller mcpCallerAuth) scopedProject() *int64 {
 }
 
 func mcpToolsList(caller mcpCallerAuth) []map[string]any {
+	if caller.extension != nil {
+		return []map[string]any{emitEventToolSchema(*caller.extension)}
+	}
 	required := func(fields ...string) []string {
 		keys := []string{}
 		if caller.scopedProject() == nil {
@@ -297,6 +323,10 @@ func (caller mcpCallerAuth) resolveProject(argProject string) (int64, error) {
 }
 
 func (a *aegissAPI) mcpRunTool(w http.ResponseWriter, r *http.Request, req mcprpc.Request, caller mcpCallerAuth) {
+	if caller.extension != nil {
+		a.mcpRunExtensionTool(w, r, req, caller)
+		return
+	}
 	start := time.Now()
 	var call struct {
 		Name      string      `json:"name"`

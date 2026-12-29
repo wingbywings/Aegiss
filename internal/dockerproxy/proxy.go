@@ -255,7 +255,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	// 14. GET /images/{name}/json (read-only image existence check for specialized sandboxes)
-	case r.Method == http.MethodGet && strings.HasPrefix(apiPath, "/images/") && strings.HasSuffix(apiPath, "/json"):
+	case r.Method == http.MethodGet && len(apiPath) > len("/images//json") && strings.HasPrefix(apiPath, "/images/") && strings.HasSuffix(apiPath, "/json"):
 		img := strings.TrimSuffix(strings.TrimPrefix(apiPath, "/images/"), "/json")
 		if img == "" || strings.Contains(img, "..") || !reImageRef.MatchString(img) {
 			writeDockerErr(w, http.StatusForbidden, "forbidden image inspect path")
@@ -473,7 +473,7 @@ func (p *Proxy) handleContainerCreate(w http.ResponseWriter, r *http.Request, ve
 		writeDockerErr(w, http.StatusForbidden, "forbidden container create payload: "+err.Error())
 		return
 	}
-	if err := p.validateContainerCreate(&spec); err != nil {
+	if err := p.validateContainerCreate(name, &spec); err != nil {
 		writeDockerErr(w, http.StatusForbidden, "forbidden container spec: "+err.Error())
 		return
 	}
@@ -491,9 +491,9 @@ func (p *Proxy) handleContainerCreate(w http.ResponseWriter, r *http.Request, ve
 	copyUpstreamResponse(w, status, hdr, data)
 }
 
-func (p *Proxy) validateContainerCreate(spec *containerCreateSpec) error {
-	if strings.TrimSpace(spec.Image) == "" {
-		return errors.New("image is required")
+func (p *Proxy) validateContainerCreate(name string, spec *containerCreateSpec) error {
+	if strings.TrimSpace(spec.Image) == "" || !reImageRef.MatchString(spec.Image) {
+		return errors.New("image is required and must be a valid reference")
 	}
 	if !isNonRootNumericUser(spec.User) {
 		return fmt.Errorf("user %q must be a non-root numeric uid[:gid]", spec.User)
@@ -531,7 +531,7 @@ func (p *Proxy) validateContainerCreate(spec *containerCreateSpec) error {
 	if err := p.validateSecurityOpt(hc.SecurityOpt); err != nil {
 		return err
 	}
-	if err := p.validateBinds(hc.Binds); err != nil {
+	if err := p.validateBinds(name, spec.Labels["aegiss.scope"], hc.Binds); err != nil {
 		return err
 	}
 	if err := validateTmpfs(hc.Tmpfs); err != nil {
@@ -584,7 +584,7 @@ func (p *Proxy) validateSecurityOpt(opts []string) error {
 	return nil
 }
 
-func (p *Proxy) validateBinds(binds []string) error {
+func (p *Proxy) validateBinds(name, scope string, binds []string) error {
 	if len(binds) == 0 {
 		return errors.New("at least one confined workspace bind is required")
 	}
@@ -621,6 +621,23 @@ func (p *Proxy) validateBinds(binds []string) error {
 				return fmt.Errorf("library bind mode %q must be ro", mode)
 			}
 			segs := strings.Split(relSlash, "/")
+			if len(segs) == 2 && segs[0] == "signer-library" && reNumericID.MatchString(segs[1]) {
+				if scope != "ephemeral" || !strings.Contains(name, "-ephemeral-signer-") {
+					return errors.New("signer library requires ephemeral signer container")
+				}
+				ok := false
+				for _, prefix := range []string{"pm-p", "wdk-p"} {
+					for _, bind := range binds {
+						if bind == filepath.Join(p.hostData, "ephemeral", prefix+segs[1])+":/workspace:rw" {
+							ok = true
+						}
+					}
+				}
+				if !ok {
+					return errors.New("signer library requires dedicated project runner")
+				}
+				continue
+			}
 			if len(segs) != 2 || segs[0] != "domain-library" || !reNumericID.MatchString(segs[1]) {
 				return fmt.Errorf("library bind %q must target domain-library/<project_id>", relSlash)
 			}

@@ -50,6 +50,7 @@ type Target struct {
 	OwnerID       string
 	ProjectID     int64
 	ImageOverride string
+	Signer        bool // isolated host-owned signing runner, never a task sandbox
 }
 
 func (t Target) Valid() bool {
@@ -57,6 +58,9 @@ func (t Target) Valid() bool {
 }
 
 func (t Target) Key() string {
+	if t.Signer {
+		return "signer:" + string(t.Scope) + ":" + t.OwnerID
+	}
 	return string(t.Scope) + ":" + t.OwnerID
 }
 
@@ -347,6 +351,9 @@ func TargetFrom(ctx context.Context) (Target, bool) {
 // ContainerName returns a deterministic, Docker-safe container name for target.
 func (c Config) ContainerName(t Target) string {
 	cleanID := sanitizeToken(t.OwnerID)
+	if t.Signer {
+		cleanID = "signer-" + cleanID
+	}
 	return fmt.Sprintf("aegiss-sbx-%s-%s-%s", c.InstanceID, string(t.Scope), cleanID)
 }
 

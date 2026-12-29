@@ -19,24 +19,24 @@ Use the provided platform tools directly to inspect or manage ReAct tasks and th
 Report actual outcomes, IDs and errors. Distinguish starting a task from completing it. Do not invent capabilities, bypass approval, or manage the platform through shell, SQL or HTTP. The session workspace is separate from task workspaces. Keep writes in the session workspace. Use list_task_files to inspect a same-domain task workspace and copy_task_files to copy selected task files into this session when the user needs a downloadable bundle. Tell the user to download session files from this conversation's Files panel, and original task files from the task Files tab. To reuse published domain library materials or files in a new task, note that all active domain library files are automatically visible read-only to every task in this domain at /library (latest under /library/latest/, immutable versions under /library/by-id/<id>/). Only pass spawn_task.dependencies when pinning a specific historical version or setting continuous-research inheritance (inspect with domain_library first to obtain the exact artifact_id and kind, never guess IDs).`
 
 type expertArgs struct {
-	TaskID       int64    `json:"task_id"`
-	IntentID     int64    `json:"intent_id"`
-	Action       string   `json:"action"`
-	Message      string   `json:"message"`
-	Summary      string   `json:"summary"`
-	Goal         string   `json:"goal"`
-	Description  string   `json:"description"`
-	MaxWorkers   int      `json:"max_workers"`
-	DeadlineUnix int64    `json:"deadline_unix"`
+	TaskID       int64                 `json:"task_id"`
+	IntentID     int64                 `json:"intent_id"`
+	Action       string                `json:"action"`
+	Message      string                `json:"message"`
+	Summary      string                `json:"summary"`
+	Goal         string                `json:"goal"`
+	Description  string                `json:"description"`
+	MaxWorkers   int                   `json:"max_workers"`
+	DeadlineUnix int64                 `json:"deadline_unix"`
 	AutoStart    *bool                 `json:"auto_start"`
 	TurboMode    bool                  `json:"turbo_mode"`
 	Dependencies []db.DependencyChoice `json:"dependencies"`
-	Name         string   `json:"name"`
-	Key          string   `json:"key"`
-	Prompt       string   `json:"prompt"`
-	Path         string   `json:"path"`
-	Paths        []string `json:"paths"`
-	Dest         string   `json:"dest"`
+	Name         string                `json:"name"`
+	Key          string                `json:"key"`
+	Prompt       string                `json:"prompt"`
+	Path         string                `json:"path"`
+	Paths        []string              `json:"paths"`
+	Dest         string                `json:"dest"`
 }
 
 // Never take a domain from model input. In particular project=0 means "all"
@@ -101,7 +101,7 @@ func (a *aegissAPI) expertTools(project, convID int64) []actool.CoreTool {
 		}))
 	}
 	add("list_tasks", "List the latest 200 tasks in this domain, with task_id, goal, progress and status.", true, map[string]any{})
-	add("spawn_task", "Create a ReAct task. Starts immediately unless auto_start=false. Optional turbo_mode=true unlocks autonomous authorized trading (tether-wdk, polymarket_trade, kalshi_trade within enabled tool permissions) — only set true when explicitly requested by the user. Optional deadline_unix in seconds. Optional dependencies attaches published domain library artifacts (import=true copies kind=\"file\" artifacts into the task workspace; import=false references non-file artifacts).", false, map[string]any{
+	add("spawn_task", "Create a ReAct task. Starts immediately unless auto_start=false. Optional turbo_mode=true unlocks authorized autonomous operations — only set true when explicitly requested by the user. Optional deadline_unix in seconds. Optional dependencies attaches published domain library artifacts (import=true copies kind=\"file\" artifacts into the task workspace; import=false references non-file artifacts).", false, map[string]any{
 		"goal":          str,
 		"description":   str,
 		"max_workers":   workers,

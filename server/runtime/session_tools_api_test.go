@@ -8,6 +8,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/kalshi"
 	"github.com/wingbywings/Aegiss/internal/polymarket"
+	"github.com/wingbywings/Aegiss/internal/wdk"
 	"github.com/wingbywings/Aegiss/skills"
 )
 
@@ -30,7 +31,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 				t.Fatalf("duplicate tool %q", c.Key)
 			}
 			keys = append(keys, c.Key)
-			if c.Key == "get_worker_trace" && !slices.Equal(c.SupportedBy, []string{"mainagent", "planner", "auto"}) {
+			if c.Key == "get_worker_trace" && !slices.Equal(c.SupportedBy, []string{"mainagent", "planner", "auto", "research_planner"}) {
 				t.Fatalf("missing shared tool roles: %+v", c)
 			}
 			if tc.agent == "goals" && c.Unavailable == "" && c.Key != "set_constraints" && c.Key != "set_goals" {
@@ -153,6 +154,69 @@ func TestSessionToolCatalogKalshiSkillGating(t *testing.T) {
 	for _, c := range goalsCat {
 		if c.RequiredSkill == skills.KalshiName && c.Unavailable != "role" {
 			t.Fatalf("goals role should keep %s unavailable=role, got %q", c.Key, c.Unavailable)
+		}
+	}
+}
+
+func TestLoadToolCatalogIncludesTetherWDK(t *testing.T) {
+	ctx, s := openRuntimeTestStore(t)
+	if err := s.SetInitialPassword(ctx, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CreateProject(ctx, "WDK", "wdk-catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands, err := s.ListSkillCandidates(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wdkCand db.SkillCandidate
+	for _, item := range cands {
+		if item.Manifest.Name == skills.TetherWDKName {
+			wdkCand = item
+		}
+	}
+	if wdkCand.ID == 0 {
+		t.Fatal("missing tether-wdk builtin candidate")
+	}
+	wdkCand, err = s.ReviewSkillCandidate(ctx, wdkCand.ID, wdkCand.ReviewRevision, wdkCand.SHA256, "enabled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSkillSelection(ctx, 0, "worker", 1, []int64{wdkCand.ID}); err != nil {
+		t.Fatal(err)
+	}
+	api := &aegissAPI{store: s}
+	panel := sessionToolPanel{Agent: "worker"}
+	api.loadToolCatalog(ctx, p.ID, &panel)
+	byKey := map[string]execution.SessionToolChoice{}
+	for _, c := range panel.Catalog {
+		byKey[c.Key] = c
+	}
+	for _, key := range []string{wdk.MarketToolName, wdk.PortfolioToolName, wdk.TradeToolName, wdk.WalletToolName} {
+		c, ok := byKey[key]
+		if !ok || c.Unavailable != "" {
+			t.Fatalf("expected %s available via loadToolCatalog, got %+v (ok=%v)", key, c, ok)
+		}
+	}
+	if !validSessionTools(db.SessionTools{wdk.PortfolioToolName, wdk.TradeToolName}, panel.Catalog) {
+		t.Fatal("expected wdk_portfolio and wdk_trade valid for worker with tether-wdk")
+	}
+	// Domain skill allowlist ceiling must disable WDK tools in loadToolCatalog.
+	policy, err := s.ProjectSkillPolicy(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Allowed = []string{}
+	if err := s.SaveProjectSkillPolicy(ctx, p.ID, policy); err != nil {
+		t.Fatal(err)
+	}
+	restricted := sessionToolPanel{Agent: "worker"}
+	api.loadToolCatalog(ctx, p.ID, &restricted)
+	for _, c := range restricted.Catalog {
+		if c.RequiredSkill == skills.TetherWDKName && c.Unavailable != "skill" {
+			t.Fatalf("expected %s unavailable=skill under empty allowlist, got %+v", c.Key, c)
 		}
 	}
 }

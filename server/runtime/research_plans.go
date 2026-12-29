@@ -87,6 +87,7 @@ func (le *LiveEngine) RunResearchSchedules(ctx context.Context) {
 			}
 			le.lifecycle.RUnlock()
 		}
+		le.runOrdinarySchedules(ctx, now)
 		select {
 		case <-ctx.Done():
 			return

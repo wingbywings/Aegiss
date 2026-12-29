@@ -88,17 +88,26 @@ func (s *AegissStore) PublishDomainDocument(ctx context.Context, project int64, 
 		return a, err
 	}
 	defer tx.Rollback()
-	var id int64
-	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.projects WHERE id=$1 FOR UPDATE`, project).Scan(&id); err != nil {
+	if err = lockArtifactProject(ctx, tx, project); err != nil {
 		return a, err
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO public.domain_artifacts AS a(project_id,name,summary,source_task,source_path,content,digest,version,body,is_material,kind)
+	a, err = publishDomainDocumentTx(ctx, tx, project, a, data, body)
+	if err != nil {
+		return a, err
+	}
+	return a, tx.Commit()
+}
+
+// publishDomainDocumentTx requires the project lock and never commits the
+// caller's transaction. The artifact and its event become visible together.
+func publishDomainDocumentTx(ctx context.Context, tx *sql.Tx, project int64, a DomainArtifact, data []byte, body *string) (DomainArtifact, error) {
+	err := tx.QueryRowContext(ctx, `INSERT INTO public.domain_artifacts AS a(project_id,name,summary,source_task,source_path,content,digest,version,body,is_material,kind)
  VALUES($1,$2,$3,$4,$5,$6,encode(sha256($6::bytea),'hex'),(SELECT coalesce(max(version),0)+1 FROM public.domain_artifacts WHERE project_id=$1 AND name=$2),$7,$8,coalesce(nullif($9,''),public.artifact_default_kind($5)))
  RETURNING `+domainFields, project, a.Name, a.Summary, a.Task, a.Path, data, body, a.Material, a.Kind).Scan(a.fields()...)
 	if err != nil {
 		return a, err
 	}
-	return a, tx.Commit()
+	return a, appendArtifactHistory(ctx, tx, project, "publish", a)
 }
 
 // Source task alone cannot identify a research version. Match only the
@@ -141,7 +150,7 @@ func (s *AegissStore) domainArtifacts(ctx context.Context, project, task int64, 
  FROM public.domain_artifacts a
  CROSS JOIN LATERAL (SELECT CASE WHEN $4<>'' THEN strpos(lower(a.body),lower($4)) END AS pos OFFSET 0) hit
  LEFT JOIN public.domain_references r ON r.project_id=a.project_id AND r.artifact_id=a.id AND r.exploration_id=$2 AND r.unpinned_at IS NULL
- WHERE a.project_id=$1 AND ($6='' OR a.kind=$6) AND ($3 OR a.withdrawn_at IS NULL)
+ WHERE a.project_id=$1 AND ($6='' OR a.kind=$6) AND ($3 OR a.withdrawn_at IS NULL) AND (a.kind='wallet' OR `+ordinaryArtifactSQL+`)
  AND ($4='' OR strpos(lower(a.name||' '||a.summary),lower($4))>0 OR hit.pos>0) AND ($5::bigint=0 OR a.id<$5)
  ORDER BY a.id DESC LIMIT 50`, project, task, history, query, before, kind)
 	if err != nil {
@@ -173,7 +182,7 @@ type DomainArtifactBlob struct {
 func (s *AegissStore) ActiveDomainArtifactsForMirror(ctx context.Context, project int64) ([]DomainArtifactBlob, error) {
 	rows, err := s.pool.QueryContext(ctx, `SELECT `+domainFields+`,a.content,a.body
  FROM public.domain_artifacts a
- WHERE a.project_id=$1 AND a.withdrawn_at IS NULL
+ WHERE a.project_id=$1 AND a.withdrawn_at IS NULL AND (a.kind='wallet' OR `+ordinaryArtifactSQL+`)
  ORDER BY a.id DESC`, project)
 	if err != nil {
 		return nil, err
@@ -202,7 +211,7 @@ func (s *AegissStore) LatestDomainArtifacts(ctx context.Context, project int64, 
 	rows, err := s.pool.QueryContext(ctx, `SELECT `+domainFields+` FROM (
  SELECT DISTINCT ON (a.name) a.*
  FROM public.domain_artifacts a
- WHERE a.project_id=$1 AND a.withdrawn_at IS NULL
+ WHERE a.project_id=$1 AND a.withdrawn_at IS NULL AND (a.kind='wallet' OR `+ordinaryArtifactSQL+`)
  ORDER BY a.name, a.version DESC, a.id DESC
 ) a
 ORDER BY a.id DESC LIMIT $2`, project, limit)
@@ -227,7 +236,7 @@ func (s *AegissStore) UpdateDomainArtifactMeta(ctx context.Context, project, id 
 		return DomainArtifact{}, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, `SELECT id FROM public.projects WHERE id=$1 FOR UPDATE`, project).Scan(&project); err != nil {
+	if err = lockArtifactProject(ctx, tx, project); err != nil {
 		return DomainArtifact{}, err
 	}
 	var current DomainArtifact
@@ -247,12 +256,18 @@ func (s *AegissStore) UpdateDomainArtifactMeta(ctx context.Context, project, id 
 	}
 	nextKind := current.Kind
 	if kind != "" {
+		if (kind == ArtifactWallet) != (current.Kind == ArtifactWallet) {
+			return DomainArtifact{}, ErrArtifactKind
+		}
 		nextKind = kind
 	}
 	err = tx.QueryRowContext(ctx, `UPDATE public.domain_artifacts AS a SET name=$3, summary=$4, kind=$5, version=$6
  WHERE a.project_id=$1 AND a.id=$2 AND a.withdrawn_at IS NULL
  RETURNING `+domainFields, project, id, nextName, summary, nextKind, nextVersion).Scan(current.fields()...)
 	if err != nil {
+		return DomainArtifact{}, err
+	}
+	if err = appendArtifactHistory(ctx, tx, project, "meta", current); err != nil {
 		return DomainArtifact{}, err
 	}
 	return current, tx.Commit()
@@ -270,12 +285,11 @@ func (s *AegissStore) ActiveMaterial(ctx context.Context, project int64, path st
 }
 
 func (s *AegissStore) WithdrawMaterial(ctx context.Context, project int64, path string) error {
-	_, err := s.pool.ExecContext(ctx, `UPDATE public.domain_artifacts SET withdrawn_at=now() WHERE project_id=$1 AND source_path=$2 AND withdrawn_at IS NULL`, project, path)
-	return err
+	return s.withdrawArtifacts(ctx, project, nil, path)
 }
 
 func (s *AegissStore) WithdrawDomainArtifact(ctx context.Context, project, id int64) error {
-	return s.pool.QueryRowContext(ctx, `UPDATE public.domain_artifacts SET withdrawn_at=coalesce(withdrawn_at,now()) WHERE project_id=$1 AND id=$2 RETURNING id`, project, id).Scan(&id)
+	return s.withdrawArtifacts(ctx, project, &id, "")
 }
 
 // A task can pin a live version once. Withdrawal and pinning lock the same row.
@@ -293,6 +307,9 @@ func (s *AegissStore) ReadDomainChunk(ctx context.Context, project, task, id int
 	return s.readDomain(ctx, project, task, id, owner, offset, limit)
 }
 
+// Guard historical wallet envelopes whose classification predates wallet support.
+const ordinaryArtifactSQL = `(a.kind <> 'wallet' AND a.source_path !~* '[.]bgwkey$' AND a.name !~* '[.]bgwkey$' AND substring(a.content from 1 for 6) <> convert_to('BGWKEY','UTF8'))`
+
 func (s *AegissStore) readDomain(ctx context.Context, project, task, id int64, owner bool, offset, limit int) (DomainArtifact, []byte, error) {
 	var a DomainArtifact
 	var data []byte
@@ -303,7 +320,7 @@ func (s *AegissStore) readDomain(ctx context.Context, project, task, id int64, o
 	defer tx.Rollback()
 	err = tx.QueryRowContext(ctx, `SELECT `+domainFields+`,CASE WHEN $4::int<0 OR a.body IS NULL THEN a.content
  ELSE substring(convert_to(a.body,'UTF8') FROM $4+1 FOR $5::int) END
- FROM public.domain_artifacts a WHERE a.project_id=$1 AND a.id=$2 AND ($3 OR a.withdrawn_at IS NULL)
+ FROM public.domain_artifacts a WHERE a.project_id=$1 AND a.id=$2 AND ($3 OR a.withdrawn_at IS NULL) AND (a.kind='wallet' OR `+ordinaryArtifactSQL+`)
  AND ($6::bigint=0 OR EXISTS(SELECT FROM public.explorations WHERE id=$6 AND project_id=$1))
  AND $4<=coalesce(octet_length(a.body),octet_length(a.content)) FOR SHARE OF a`, project, id, owner && task == 0, offset, limit, task).Scan(append(a.fields(), &data)...)
 	if err != nil {

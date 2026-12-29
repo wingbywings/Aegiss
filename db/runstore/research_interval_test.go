@@ -241,11 +241,9 @@ func TestWaitingPlanUpgrade(t *testing.T) {
 		t.Fatal(prior)
 	}
 	// Recreate the v74 constraint with both active and disabled plans in place.
-	_, err = s.pool.ExecContext(ctx, `BEGIN;
- ALTER TABLE public.research_plans ALTER COLUMN next_slot SET NOT NULL;
- DELETE FROM public.schema_migrations WHERE version>=75;
- COMMIT;`)
+	_, err = s.pool.ExecContext(ctx, `ALTER TABLE public.research_plans ALTER COLUMN next_slot SET NOT NULL`)
 	requireP0(t, err)
+	replayFixtureMigrations(t, ctx, s.pool, 75, 75)
 	s.Close()
 	upgraded, err := OpenAegiss(ctx, dsn)
 	requireP0(t, err)

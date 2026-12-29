@@ -78,7 +78,7 @@ func (p layerPlanner) planningSkill(ctx context.Context, project int64, role db.
 		!playwrightTask(def.Goal+"\n"+def.Description) {
 		return activeSkill{}, nil
 	}
-	item, err := p.engine.Store.EnabledBuiltinSkill(ctx, role, "playwright-cli")
+	item, err := p.engine.Store.EnabledBuiltinSkill(ctx, project, role, "playwright-cli")
 	if err != nil {
 		return activeSkill{}, nil
 	}
