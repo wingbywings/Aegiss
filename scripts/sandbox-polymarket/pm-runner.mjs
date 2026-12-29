@@ -122,20 +122,23 @@ function resolveRelayerConfig (rawReq, wallet) {
   return { key, address }
 }
 
-async function resolveDepositWalletInfo (viemPub, signerAddress) {
+export async function resolveDepositWalletInfo (viemPub, signerAddress) {
   const uupsAddress = deriveUupsDepositWalletAddress(signerAddress)
   const beaconAddress = deriveBeaconDepositWalletAddress(signerAddress)
-  const safeGetCode = async (addr) => {
-    if (!viemPub || typeof viemPub.getCode !== 'function') return '0x'
+  const hasDeployedCode = (code) => Boolean(code && !/^0x0*$/i.test(String(code)))
+  const fetchCode = async (addr, variant) => {
+    if (!viemPub || typeof viemPub.getCode !== 'function') {
+      throw new Error(`Polygon RPC client does not support getCode; cannot verify ${variant} Deposit Wallet deployment`)
+    }
     try {
-      const code = await viemPub.getCode({ address: addr })
-      return code || '0x'
-    } catch {
-      return '0x'
+      return await viemPub.getCode({ address: addr }) || '0x'
+    } catch (err) {
+      const reason = err?.message || String(err)
+      throw new Error(`failed to check ${variant} Deposit Wallet (${addr}) deployment on Polygon RPC: ${reason}`)
     }
   }
-  const uupsCode = await safeGetCode(uupsAddress)
-  if (uupsCode && uupsCode !== '0x') {
+  const uupsCode = await fetchCode(uupsAddress, 'UUPS')
+  if (hasDeployedCode(uupsCode)) {
     return {
       address: uupsAddress,
       variant: 'uups',
@@ -144,11 +147,11 @@ async function resolveDepositWalletInfo (viemPub, signerAddress) {
       uups_address: uupsAddress
     }
   }
-  const beaconCode = await safeGetCode(beaconAddress)
+  const beaconCode = await fetchCode(beaconAddress, 'beacon')
   return {
     address: beaconAddress,
     variant: 'beacon',
-    deployed: Boolean(beaconCode && beaconCode !== '0x'),
+    deployed: hasDeployedCode(beaconCode),
     beacon_address: beaconAddress,
     uups_address: uupsAddress
   }
@@ -912,7 +915,27 @@ export async function handleRequest (rawReq, opts = {}) {
         }
         const wc = opts.walletClient || createWalletClient({ account: wallet.account, chain: polygon, transport: http(rpc) })
         const txHash = await wc.writeContract({ address: asset, abi: ERC20_ABI, functionName: 'transfer', args: [dwInfo.address, amount] })
-        await viemPub.waitForTransactionReceipt({ hash: txHash })
+        const receipt = await viemPub.waitForTransactionReceipt({ hash: txHash })
+        if (!receipt || receipt.status !== 'success') {
+          return {
+            ok: false,
+            action,
+            wallet_alias: wallet.alias,
+            wallet_address: dwInfo.address,
+            tx_hash: txHash,
+            error: `fund_deposit_wallet transaction ${txHash} reverted on-chain (status=${receipt?.status || 'unknown'})`,
+            data: jsonSafe({
+              ...walletMeta,
+              from: wallet.address,
+              to: dwInfo.address,
+              asset,
+              amount: amount.toString(),
+              amount_formatted: formatUnits(amount, 6),
+              tx_hash: txHash,
+              receipt_status: receipt?.status || 'unknown'
+            })
+          }
+        }
         return {
           ok: true,
           action,
@@ -960,6 +983,27 @@ export async function handleRequest (rawReq, opts = {}) {
         })
         const outcome = await handle.wait()
         const txHash = handle.transactionHash || outcome?.transactionHash || ''
+        const outcomeStatus = String(outcome?.status || '').trim().toLowerCase()
+        if (outcomeStatus === 'failed' || outcomeStatus === 'reverted' || outcomeStatus === 'state_failed') {
+          return {
+            ok: false,
+            action,
+            wallet_alias: wallet.alias,
+            wallet_address: dwInfo.address,
+            tx_hash: txHash,
+            error: `withdraw_deposit_wallet transaction ${txHash || '(unknown)'} failed on-chain (status=${outcomeStatus})`,
+            data: jsonSafe({
+              ...walletMeta,
+              from: dwInfo.address,
+              to: wallet.address,
+              asset,
+              amount: amount.toString(),
+              amount_formatted: formatUnits(amount, 6),
+              tx_hash: txHash,
+              outcome
+            })
+          }
+        }
         return {
           ok: true,
           action,
@@ -1006,10 +1050,32 @@ export async function handleRequest (rawReq, opts = {}) {
           let approveTx = null
           if (allowance < amount) {
             approveTx = await wc.writeContract({ address: asset, abi: ERC20_ABI, functionName: 'approve', args: [onramp, amount] })
-            await viemPub.waitForTransactionReceipt({ hash: approveTx })
+            const approveReceipt = await viemPub.waitForTransactionReceipt({ hash: approveTx })
+            if (!approveReceipt || approveReceipt.status !== 'success') {
+              return {
+                ok: false,
+                action,
+                wallet_alias: wallet.alias,
+                wallet_address: recipient,
+                tx_hash: approveTx,
+                error: `wrap_pusd approve transaction ${approveTx} reverted on-chain (status=${approveReceipt?.status || 'unknown'})`,
+                data: { approve_tx: approveTx, onramp, asset, amount: amount.toString(), recipient, receipt_status: approveReceipt?.status || 'unknown' }
+              }
+            }
           }
           const wrapTx = await wc.writeContract({ address: onramp, abi: ONRAMP_ABI, functionName: 'wrap', args: [asset, recipient, amount] })
-          await viemPub.waitForTransactionReceipt({ hash: wrapTx })
+          const wrapReceipt = await viemPub.waitForTransactionReceipt({ hash: wrapTx })
+          if (!wrapReceipt || wrapReceipt.status !== 'success') {
+            return {
+              ok: false,
+              action,
+              wallet_alias: wallet.alias,
+              wallet_address: recipient,
+              tx_hash: wrapTx,
+              error: `wrap_pusd transaction ${wrapTx} reverted on-chain (status=${wrapReceipt?.status || 'unknown'})`,
+              data: { approve_tx: approveTx, wrap_tx: wrapTx, onramp, asset, amount: amount.toString(), recipient, receipt_status: wrapReceipt?.status || 'unknown' }
+            }
+          }
           return {
             ok: true,
             action,
@@ -1028,7 +1094,18 @@ export async function handleRequest (rawReq, opts = {}) {
           throw new Error('unwrap_pusd requires POLYMARKET_OFFRAMP_ADDRESS env var')
         }
         const unwrapTx = await wc.writeContract({ address: offramp, abi: OFFRAMP_ABI, functionName: 'unwrap', args: [asset, recipient, amount] })
-        await viemPub.waitForTransactionReceipt({ hash: unwrapTx })
+        const unwrapReceipt = await viemPub.waitForTransactionReceipt({ hash: unwrapTx })
+        if (!unwrapReceipt || unwrapReceipt.status !== 'success') {
+          return {
+            ok: false,
+            action,
+            wallet_alias: wallet.alias,
+            wallet_address: recipient,
+            tx_hash: unwrapTx,
+            error: `unwrap_pusd transaction ${unwrapTx} reverted on-chain (status=${unwrapReceipt?.status || 'unknown'})`,
+            data: { unwrap_tx: unwrapTx, offramp, asset, amount: amount.toString(), recipient, receipt_status: unwrapReceipt?.status || 'unknown' }
+          }
+        }
         return {
           ok: true,
           action,
@@ -1151,12 +1228,32 @@ export async function handleRequest (rawReq, opts = {}) {
           const hash = item.kind === 'erc20'
             ? await wc.writeContract({ address: item.token, abi: ERC20_ABI, functionName: 'approve', args: [item.spender, maxUint256] })
             : await wc.writeContract({ address: item.token, abi: ERC1155_ABI, functionName: 'setApprovalForAll', args: [item.spender, true] })
-          await viemPub.waitForTransactionReceipt({ hash })
           txHashes.push(hash)
+          const receipt = await viemPub.waitForTransactionReceipt({ hash })
+          if (!receipt || receipt.status !== 'success') {
+            return {
+              ok: false,
+              action,
+              wallet_alias: wallet.alias,
+              wallet_address: wallet.address,
+              tx_hash: hash,
+              error: `setup_approvals transaction ${hash} for ${item.id} reverted on-chain (status=${receipt?.status || 'unknown'})`,
+              data: jsonSafe({
+                ...walletMeta,
+                scope,
+                include_neg_risk_adapter: includeNegRiskAdapter,
+                failed_item_id: item.id,
+                tx_hashes: txHashes,
+                receipt_status: receipt?.status || 'unknown'
+              })
+            }
+          }
+          return null
         }
 
         for (const item of neededItems) {
-          await submitMissingItem(item)
+          const failure = await submitMissingItem(item)
+          if (failure) return failure
         }
 
         let clobSynced = false

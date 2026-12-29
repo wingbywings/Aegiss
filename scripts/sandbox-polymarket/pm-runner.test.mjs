@@ -18,6 +18,7 @@ import {
   previewBook,
   fetchPage,
   getPolymarketEnvironment,
+  resolveDepositWalletInfo,
   resolveWalletMode,
   sellShares,
   validateRequest
@@ -232,6 +233,7 @@ test('preview_order uses fetchMarketInfo action, enriches balances, and falls ba
       last_trade_price: '0.32'
     })
     const makeMockViem = (polWei, pusdUnits, approved) => ({
+      getCode: async () => '0x',
       getBalance: async () => polWei,
       readContract: async ({ functionName }) => {
         if (functionName === 'balanceOf') return pusdUnits
@@ -327,6 +329,7 @@ test('approvals_status reports 17 official checks and setup_approvals fails clea
       evm_private_key: TEST_PK
     }))
     const mockViem = {
+      getCode: async () => '0x',
       getBalance: async () => 0n,
       getGasPrice: async () => 30_000_000_000n,
       readContract: async ({ functionName }) => {
@@ -379,6 +382,7 @@ test('setup_approvals scope=all submits all 17 missing approvals via viem wallet
     let approved = false
     const submitted = []
     const mockViem = {
+      getCode: async () => '0x',
       getBalance: async () => 10_000_000_000_000_000_000n,
       getGasPrice: async () => 30_000_000_000n,
       readContract: async ({ functionName }) => {
@@ -625,6 +629,254 @@ test('fund_deposit_wallet and withdraw_deposit_wallet enforce own-wallet bounds 
     assert.equal(withdrawReq.recipientAddress.toLowerCase(), eoaAddr.toLowerCase())
     assert.equal(withdrawReq.amount, 3_000_000n)
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('resolveDepositWalletInfo fails closed on getCode errors and selects deployed UUPS wallet', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegiss-pm-dw-resolve-'))
+  try {
+    fs.writeFileSync(path.join(tmp, 'trader.bgwkey'), encodeEnvelope({
+      alias: 'trader',
+      evm_private_key: TEST_PK
+    }))
+    const eoaAddr = privateKeyToAccount(TEST_PK).address
+    const uupsAddr = deriveUupsDepositWalletAddress(eoaAddr)
+    const beaconAddr = deriveBeaconDepositWalletAddress(eoaAddr)
+
+    await assert.rejects(
+      resolveDepositWalletInfo({}, eoaAddr),
+      /does not support getCode/
+    )
+    await assert.rejects(
+      resolveDepositWalletInfo({
+        getCode: async ({ address }) => {
+          if (address.toLowerCase() === uupsAddr.toLowerCase()) throw new Error('429 rate limited')
+          return '0x'
+        }
+      }, eoaAddr),
+      /UUPS Deposit Wallet.*429 rate limited/
+    )
+    await assert.rejects(
+      resolveDepositWalletInfo({
+        getCode: async ({ address }) => {
+          if (address.toLowerCase() === uupsAddr.toLowerCase()) return '0x'
+          throw new Error('beacon rpc timeout')
+        }
+      }, eoaAddr),
+      /beacon Deposit Wallet.*beacon rpc timeout/
+    )
+
+    let writes = 0
+    const mockWalletClient = {
+      writeContract: async () => {
+        writes++
+        return '0x' + 'c'.repeat(64)
+      }
+    }
+    const rpcErrRes = await handleRequest(
+      { mode: 'trade', action: 'fund_deposit_wallet', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async ({ address }) => {
+            if (address.toLowerCase() === uupsAddr.toLowerCase()) throw new Error('rpc timeout')
+            return '0x'
+          },
+          getBalance: async () => 10_000_000_000_000_000_000n,
+          readContract: async () => 5_000_000n
+        },
+        walletClient: mockWalletClient
+      }
+    )
+    assert.equal(rpcErrRes.ok, false)
+    assert.match(rpcErrRes.error, /UUPS Deposit Wallet.*rpc timeout/)
+    assert.equal(writes, 0)
+
+    const transfers = []
+    const uupsRes = await handleRequest(
+      { mode: 'trade', action: 'fund_deposit_wallet', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async ({ address }) => {
+            if (address.toLowerCase() === uupsAddr.toLowerCase()) return '0x6001'
+            if (address.toLowerCase() === beaconAddr.toLowerCase()) throw new Error('must not query beacon')
+            return '0x'
+          },
+          getBalance: async () => 10_000_000_000_000_000_000n,
+          readContract: async () => 5_000_000n,
+          waitForTransactionReceipt: async ({ hash }) => ({ status: 'success', transactionHash: hash })
+        },
+        walletClient: {
+          writeContract: async ({ args }) => {
+            transfers.push(args[0])
+            return '0x' + 'd'.repeat(64)
+          }
+        }
+      }
+    )
+    assert.equal(uupsRes.ok, true)
+    assert.equal(uupsRes.wallet_address.toLowerCase(), uupsAddr.toLowerCase())
+    assert.equal(uupsRes.data.deposit_wallet_variant, 'uups')
+    assert.equal(transfers.length, 1)
+    assert.equal(transfers[0].toLowerCase(), uupsAddr.toLowerCase())
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('on-chain write actions fail with tx_hash when receipt reverts or outcome fails', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegiss-pm-revert-test-'))
+  const prevOfframp = process.env.POLYMARKET_OFFRAMP_ADDRESS
+  try {
+    fs.writeFileSync(path.join(tmp, 'trader.bgwkey'), encodeEnvelope({
+      alias: 'trader',
+      evm_private_key: TEST_PK
+    }))
+    const eoaAddr = privateKeyToAccount(TEST_PK).address
+    const dwAddr = deriveBeaconDepositWalletAddress(eoaAddr)
+    const txFund = '0x' + '1'.repeat(64)
+    const txWithdraw = '0x' + '2'.repeat(64)
+    const txApprove = '0x' + '3'.repeat(64)
+    const txWrap = '0x' + '4'.repeat(64)
+    const txUnwrap = '0x' + '5'.repeat(64)
+    const txSetup = '0x' + '6'.repeat(64)
+
+    // 1. fund_deposit_wallet reverted
+    const fundRevert = await handleRequest(
+      { mode: 'trade', action: 'fund_deposit_wallet', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async ({ address }) => (address.toLowerCase() === dwAddr.toLowerCase() ? '0x6001' : '0x'),
+          getBalance: async () => 10_000_000_000_000_000_000n,
+          readContract: async () => 5_000_000n,
+          waitForTransactionReceipt: async () => ({ status: 'reverted', transactionHash: txFund })
+        },
+        walletClient: { writeContract: async () => txFund }
+      }
+    )
+    assert.equal(fundRevert.ok, false)
+    assert.equal(fundRevert.tx_hash, txFund)
+    assert.match(fundRevert.error, /reverted/)
+
+    // 2. withdraw_deposit_wallet failed outcome
+    const withdrawFail = await handleRequest(
+      { mode: 'trade', action: 'withdraw_deposit_wallet', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async ({ address }) => (address.toLowerCase() === dwAddr.toLowerCase() ? '0x6001' : '0x'),
+          readContract: async () => 5_000_000n
+        },
+        secureClient: {
+          transferErc20: async () => ({
+            transactionHash: txWithdraw,
+            wait: async () => ({ status: 'failed', transactionHash: txWithdraw })
+          })
+        }
+      }
+    )
+    assert.equal(withdrawFail.ok, false)
+    assert.equal(withdrawFail.tx_hash, txWithdraw)
+    assert.match(withdrawFail.error, /failed/)
+
+    // 3. wrap_pusd approve revert
+    const wrapApproveRevert = await handleRequest(
+      { mode: 'trade', action: 'wrap_pusd', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async () => '0x',
+          readContract: async ({ functionName }) => {
+            if (functionName === 'paused') return false
+            if (functionName === 'allowance') return 0n
+            return 0n
+          },
+          waitForTransactionReceipt: async () => ({ status: 'reverted', transactionHash: txApprove })
+        },
+        walletClient: { writeContract: async () => txApprove }
+      }
+    )
+    assert.equal(wrapApproveRevert.ok, false)
+    assert.equal(wrapApproveRevert.tx_hash, txApprove)
+    assert.match(wrapApproveRevert.error, /reverted/)
+
+    // 4. wrap_pusd wrap revert
+    const wrapRevert = await handleRequest(
+      { mode: 'trade', action: 'wrap_pusd', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async () => '0x',
+          readContract: async ({ functionName }) => {
+            if (functionName === 'paused') return false
+            if (functionName === 'allowance') return 10_000_000n
+            return 0n
+          },
+          waitForTransactionReceipt: async () => ({ status: 'reverted', transactionHash: txWrap })
+        },
+        walletClient: { writeContract: async () => txWrap }
+      }
+    )
+    assert.equal(wrapRevert.ok, false)
+    assert.equal(wrapRevert.tx_hash, txWrap)
+    assert.match(wrapRevert.error, /reverted/)
+
+    // 5. unwrap_pusd revert
+    process.env.POLYMARKET_OFFRAMP_ADDRESS = '0x' + '8'.repeat(40)
+    const unwrapRevert = await handleRequest(
+      { mode: 'trade', action: 'unwrap_pusd', wallet_alias: 'trader', params: { amount: '1' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async () => '0x',
+          waitForTransactionReceipt: async () => ({ status: 'reverted', transactionHash: txUnwrap })
+        },
+        walletClient: { writeContract: async () => txUnwrap }
+      }
+    )
+    assert.equal(unwrapRevert.ok, false)
+    assert.equal(unwrapRevert.tx_hash, txUnwrap)
+    assert.match(unwrapRevert.error, /reverted/)
+
+    // 6. EOA setup_approvals aborts on first reverted tx and returns tx_hash/tx_hashes
+    let setupCalls = 0
+    const setupRevert = await handleRequest(
+      { mode: 'trade', action: 'setup_approvals', wallet_alias: 'trader', params: { wallet_mode: 'eoa', scope: 'v2_minimal' } },
+      {
+        extraWalletRoots: [tmp],
+        viemPub: {
+          getCode: async () => '0x',
+          getBalance: async () => 10_000_000_000_000_000_000n,
+          getGasPrice: async () => 30_000_000_000n,
+          readContract: async ({ functionName }) => {
+            if (functionName === 'balanceOf') return 5_000_000n
+            if (functionName === 'allowance') return 0n
+            if (functionName === 'isApprovedForAll') return false
+            throw new Error(`unexpected ${functionName}`)
+          },
+          waitForTransactionReceipt: async () => ({ status: 'reverted', transactionHash: txSetup })
+        },
+        walletClient: {
+          writeContract: async () => {
+            setupCalls++
+            return txSetup
+          }
+        },
+        secureClient: {}
+      }
+    )
+    assert.equal(setupRevert.ok, false)
+    assert.equal(setupCalls, 1)
+    assert.equal(setupRevert.tx_hash, txSetup)
+    assert.deepEqual(setupRevert.data.tx_hashes, [txSetup])
+    assert.equal(setupRevert.data.failed_item_id, 'A1')
+    assert.match(setupRevert.error, /reverted/)
+  } finally {
+    if (prevOfframp === undefined) delete process.env.POLYMARKET_OFFRAMP_ADDRESS
+    else process.env.POLYMARKET_OFFRAMP_ADDRESS = prevOfframp
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })

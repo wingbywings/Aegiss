@@ -160,7 +160,7 @@ func NewPortfolioTool(cfg ToolConfig) actool.CoreTool {
 			}
 			out, _ := json.Marshal(resp)
 			if !resp.OK {
-				return actool.Errorf(wallet.RedactSecrets(string(out))), nil
+				return actool.Errorf(redactResult(out)), nil
 			}
 			return actool.Text(redactResult(out)), nil
 		},
@@ -263,7 +263,7 @@ func NewTradeTool(cfg ToolConfig) actool.CoreTool {
 			}
 			out, _ := json.Marshal(resp)
 			if !resp.OK {
-				return actool.Errorf(wallet.RedactSecrets(string(out))), nil
+				return actool.Errorf(redactResult(out)), nil
 			}
 			return actool.Text(redactResult(out)), nil
 		},

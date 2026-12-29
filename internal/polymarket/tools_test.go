@@ -363,3 +363,52 @@ func TestTurboAllowsApprovalsAndWrap(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedTradeResultPreservesTxHashAndRedactsSecrets(t *testing.T) {
+	dataDir := t.TempDir()
+	txHash := "0x" + strings.Repeat("e", 64)
+	secretPK := "0x" + strings.Repeat("f", 64)
+
+	tool := NewTradeTool(ToolConfig{
+		ProjectID: 11,
+		DataDir:   dataDir,
+		Runner: func(_ context.Context, req RunnerRequest) (RunnerResponse, error) {
+			return RunnerResponse{
+				OK:            false,
+				Action:        req.Action,
+				WalletAlias:   "pm-main",
+				WalletAddress: "0x" + strings.Repeat("1", 40),
+				TxHash:        txHash,
+				Error:         "reverted private_key=" + secretPK,
+			}, nil
+		},
+	})
+
+	out, err := tool.Call(context.Background(), json.RawMessage(`{"action":"fund_deposit_wallet","wallet_alias":"pm-main","params":{"amount":"1"}}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !out.IsError {
+		t.Fatalf("expected IsError=true, got %+v", out)
+	}
+	rawOut, _ := json.Marshal(out)
+	if !strings.Contains(string(rawOut), txHash) {
+		t.Fatalf("failed tool output should preserve tx_hash %s, got %s", txHash, rawOut)
+	}
+	if strings.Contains(string(rawOut), secretPK) {
+		t.Fatalf("failed tool output leaked secret: %s", rawOut)
+	}
+
+	store := wallet.NewAuditStore(dataDir, 0)
+	page, err := store.Query(11, wallet.AuditFilter{Page: 1, PageSize: 10})
+	if err != nil || page.Total != 1 {
+		t.Fatalf("audit query failed: total=%d err=%v", page.Total, err)
+	}
+	item := page.Items[0]
+	if item.Status != "error" || item.TxHash != txHash {
+		t.Fatalf("unexpected audit item: %+v", item)
+	}
+	if strings.Contains(item.Error, secretPK) {
+		t.Fatalf("audit error leaked secret: %s", item.Error)
+	}
+}
