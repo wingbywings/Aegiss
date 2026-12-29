@@ -21,15 +21,28 @@ import (
 const (
 	containerRunnerScript = "/opt/aegiss-polymarket/pm-runner.mjs"
 	defaultRunnerTimeout  = 60 * time.Second
+	onChainRunnerTimeout  = 180 * time.Second
 	maxRunnerOutput       = 1 << 20 // 1 MiB
 )
 
+func runnerTimeoutForAction(action string) time.Duration {
+	switch action {
+	case "setup_approvals", "fund_deposit_wallet", "withdraw_deposit_wallet", "wrap_pusd", "unwrap_pusd", "split", "merge", "redeem":
+		return onChainRunnerTimeout
+	default:
+		return defaultRunnerTimeout
+	}
+}
+
 // RunnerRequest is passed to pm-runner.mjs over stdin (never argv).
 type RunnerRequest struct {
-	Mode        string         `json:"mode"`
-	Action      string         `json:"action"`
-	WalletAlias string         `json:"wallet_alias,omitempty"`
-	Params      map[string]any `json:"params,omitempty"`
+	beforeWrite          func(context.Context) error
+	Mode                 string         `json:"mode"`
+	Action               string         `json:"action"`
+	WalletAlias          string         `json:"wallet_alias,omitempty"`
+	RelayerAPIKey        string         `json:"relayer_api_key,omitempty"`
+	RelayerAPIKeyAddress string         `json:"relayer_api_key_address,omitempty"`
+	Params               map[string]any `json:"params,omitempty"`
 }
 
 // RunnerResponse is returned by pm-runner.mjs on stdout.
@@ -54,8 +67,28 @@ func ExecuteRunner(ctx context.Context, cfg ToolConfig, req RunnerRequest) (Runn
 	var resp RunnerResponse
 	var runErr error
 
+	if req.RelayerAPIKey == "" && cfg.RelayerResolver != nil && cfg.ProjectID > 0 {
+		if cred, rerr := cfg.RelayerResolver.ResolvePolymarketRelayer(ctx, cfg.ProjectID); rerr == nil && cred != nil {
+			req.RelayerAPIKey = cred.APIKey
+			if req.RelayerAPIKeyAddress == "" {
+				req.RelayerAPIKeyAddress = cred.Address
+			}
+			cred.Clear()
+		}
+	}
+	relayerSecret := req.RelayerAPIKey
+	defer func() {
+		req.RelayerAPIKey = ""
+		req.RelayerAPIKeyAddress = ""
+	}()
+
 	if cfg.Runner != nil {
-		resp, runErr = cfg.Runner(ctx, req)
+		if req.beforeWrite != nil {
+			runErr = req.beforeWrite(ctx)
+		}
+		if runErr == nil {
+			resp, runErr = cfg.Runner(ctx, req)
+		}
 	} else if cfg.Sandbox != nil && cfg.Sandbox.Enabled() {
 		resp, runErr = execDockerRunner(ctx, cfg, req)
 	} else {
@@ -63,9 +96,12 @@ func ExecuteRunner(ctx context.Context, cfg ToolConfig, req RunnerRequest) (Runn
 	}
 
 	durationMS := time.Since(started).Milliseconds()
-	resp.Error = wallet.RedactSecrets(resp.Error)
+	resp.Error = RedactRelayerKey(wallet.RedactSecrets(resp.Error), relayerSecret)
+	if len(resp.Data) > 0 && len(relayerSecret) >= 6 {
+		resp.Data = json.RawMessage(RedactRelayerKey(string(resp.Data), relayerSecret))
+	}
 	if runErr != nil {
-		runErr = errors.New(wallet.RedactSecrets(runErr.Error()))
+		runErr = errors.New(RedactRelayerKey(wallet.RedactSecrets(runErr.Error()), relayerSecret))
 	}
 
 	status := "ok"
@@ -105,26 +141,17 @@ func ExecuteRunner(ctx context.Context, cfg ToolConfig, req RunnerRequest) (Runn
 	return resp, runErr
 }
 
-func runnerEnv(workDir, libRoot string, forDocker bool) []string {
+func runnerEnv(libRoot string, forDocker bool) []string {
 	var env []string
 	if forDocker {
-		env = append(env, "AEGISS_WORKSPACE="+sandbox.ContainerWorkDir)
-		if libRoot != "" {
-			env = append(env, "AEGISS_LIBRARY="+sandbox.ContainerLibraryDir)
-		}
-	} else {
-		if workDir != "" {
-			env = append(env, "AEGISS_WORKSPACE="+workDir)
-		}
-		if libRoot != "" {
-			env = append(env, "AEGISS_LIBRARY="+libRoot)
-		}
+		env = append(env, "AEGISS_LIBRARY="+sandbox.ContainerLibraryDir)
+	} else if libRoot != "" {
+		env = append(env, "AEGISS_LIBRARY="+libRoot)
 	}
-	if rpc := strings.TrimSpace(os.Getenv("POLYMARKET_RPC_URL")); rpc != "" {
-		env = append(env, "POLYMARKET_RPC_URL="+rpc)
-	}
-	if rpc := strings.TrimSpace(os.Getenv("WDK_RPC_POLYGON")); rpc != "" {
-		env = append(env, "WDK_RPC_POLYGON="+rpc)
+	for _, key := range []string{"POLYMARKET_RPC_URL", "WDK_RPC_POLYGON", "POLYMARKET_WALLET_MODE", "POLYMARKET_RELAYER_API_KEY", "POLYMARKET_RELAYER_API_KEY_ADDRESS"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			env = append(env, key+"="+v)
+		}
 	}
 	if proxyVars := egressproxy.EnvVars("", "", forDocker); len(proxyVars) > 0 {
 		env = append(env, proxyVars...)
@@ -146,23 +173,50 @@ func execDockerRunner(ctx context.Context, cfg ToolConfig, req RunnerRequest) (R
 		return RunnerResponse{OK: false, Action: req.Action}, err
 	}
 	target := sandbox.Target{
+		Signer:        true,
 		Scope:         sandbox.ScopeEphemeral,
 		OwnerID:       fmt.Sprintf("pm-p%d", cfg.ProjectID),
 		ProjectID:     cfg.ProjectID,
 		ImageOverride: img,
 	}
+	if req.beforeWrite != nil {
+		if err := req.beforeWrite(ctx); err != nil {
+			return RunnerResponse{OK: false, Action: req.Action}, err
+		}
+	}
 	res := sb.Exec(ctx, target, sandbox.ExecSpec{
 		Cmd:         []string{"node", containerRunnerScript},
 		Stdin:       reqBytes,
-		Env:         runnerEnv(cfg.WorkDir, cfg.LibraryRoot, true),
-		Timeout:     defaultRunnerTimeout,
+		Env:         runnerEnv(cfg.LibraryRoot, true),
+		Timeout:     runnerTimeoutForAction(req.Action),
 		MaxOutput:   maxRunnerOutput,
 		KillOnAbort: true,
 	})
-	if res.Err != nil {
-		return RunnerResponse{OK: false, Action: req.Action}, fmt.Errorf("polymarket sandbox exec failed: %w", res.Err)
+	return parseDockerExecResult(req.Action, res)
+}
+
+func parseDockerExecResult(action string, res sandbox.ExecResult) (RunnerResponse, error) {
+	if res.TimedOut {
+		return RunnerResponse{OK: false, Action: action}, fmt.Errorf("polymarket sandbox exec timed out")
 	}
-	return decodeRunnerOutput(req.Action, []byte(res.Output), res.ExitCode)
+	if strings.TrimSpace(res.Output) != "" {
+		resp, err := decodeRunnerOutput(action, []byte(res.Output), res.ExitCode)
+		if err == nil {
+			return resp, nil
+		}
+		if res.Err != nil {
+			snippet := wallet.RedactSecrets(strings.TrimSpace(res.Output))
+			if len(snippet) > 400 {
+				snippet = snippet[:400]
+			}
+			return RunnerResponse{OK: false, Action: action}, fmt.Errorf("polymarket sandbox exec failed (%w): %s", res.Err, snippet)
+		}
+		return RunnerResponse{OK: false, Action: action}, err
+	}
+	if res.Err != nil {
+		return RunnerResponse{OK: false, Action: action}, fmt.Errorf("polymarket sandbox exec failed: %w", res.Err)
+	}
+	return decodeRunnerOutput(action, []byte(res.Output), res.ExitCode)
 }
 
 func findLocalRunnerScript() (string, error) {
@@ -197,16 +251,21 @@ func execLocalRunner(ctx context.Context, cfg ToolConfig, req RunnerRequest) (Ru
 	if err != nil {
 		return RunnerResponse{OK: false, Action: req.Action}, err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, defaultRunnerTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, runnerTimeoutForAction(req.Action))
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "node", scriptPath)
 	cmd.Stdin = bytes.NewReader(reqBytes)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.Env = append(os.Environ(), runnerEnv(cfg.WorkDir, cfg.LibraryRoot, false)...)
+	cmd.Env = append(os.Environ(), runnerEnv(cfg.LibraryRoot, false)...)
 	if cfg.WorkDir != "" {
 		cmd.Dir = cfg.WorkDir
+	}
+	if req.beforeWrite != nil {
+		if err := req.beforeWrite(ctx); err != nil {
+			return RunnerResponse{OK: false, Action: req.Action}, err
+		}
 	}
 	runErr := cmd.Run()
 	exitCode := 0

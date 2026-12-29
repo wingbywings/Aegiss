@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +78,34 @@ func TestSyncDomainLibraryMirror(t *testing.T) {
 		if _, err := os.Stat(removed); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be pruned, err=%v", removed, err)
 		}
+	}
+}
+
+func TestWalletMirrorIsNotMountedWithResearchFiles(t *testing.T) {
+	root := t.TempDir()
+	public, err := SyncDomainLibraryMirror(root, 17, []MirrorArtifact{
+		{ID: 1, Name: "readme.md", Content: []byte("public")},
+		{ID: 2, Name: "test.bgwkey", Kind: "wallet", SourcePath: "test.bgwkey", Content: []byte("fixture")},
+		{ID: 3, Name: "renamed.txt", Content: []byte("BGWKEY\x00\x01fixture")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(public, "INDEX.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "bgwkey") || strings.Contains(string(raw), "renamed") {
+		t.Fatal("wallet entered shared mirror")
+	}
+	signer := SignerMirrorRoot(root, 17)
+	if _, err := os.Stat(filepath.Join(signer, "latest", "test.bgwkey")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncDomainLibraryMirror(root, 17, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(signer, "latest", "test.bgwkey")); !os.IsNotExist(err) {
+		t.Fatal("withdrawn wallet not pruned")
 	}
 }

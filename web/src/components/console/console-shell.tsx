@@ -115,7 +115,6 @@ const NAV_GROUPS = [
       { href: "/tasks/", key: "navTasks", icon: ActivityIcon },
       { href: "/chat/", key: "navChat", icon: MessageSquare },
       { href: "/artifacts/", key: "navArtifacts", icon: Library },
-      { href: "/research/", key: "navResearch", icon: Library },
       { href: "/knowledge/", key: "navKnowledge", icon: Network },
     ],
   },
@@ -570,7 +569,9 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             {items.map(({ href, key, icon: Icon }) => {
               const active = settingsKey
                 ? key === settingsKey
-                : pathname === href.slice(0, -1) || pathname.startsWith(href);
+                : (key === "navTasks" && (pathname === "/research" || pathname.startsWith("/research/"))) ||
+                  pathname === href.slice(0, -1) ||
+                  pathname.startsWith(href);
               const separator = href.includes("?") ? "&" : "?";
               const projectQuery =
                 projectId && key !== "navApprovals" && key !== "navDomains" ? `${separator}project=${projectId}` : "";

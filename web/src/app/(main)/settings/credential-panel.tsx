@@ -25,7 +25,7 @@ import { mcpServicesPath } from "./settings-copy";
 export const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 
 type Credential = { id: string; name: string; purpose: string; version: number; revoked_at?: string };
-const purposes = ["http.bearer", "embedding.bearer", "kalshi.api_key"];
+const purposes = ["http.bearer", "embedding.bearer", "kalshi.api_key", "polymarket.relayer_api_key"];
 
 export function CredentialPanel({
   locale,
@@ -119,6 +119,13 @@ export function CredentialPanel({
             "Invalid Kalshi credential: verify env (demo/prod), API Key ID, and Ed25519/RSA private key PEM format.",
           ),
         );
+      } else if (err instanceof RuntimeAPIError && err.code === "invalid_polymarket_credential") {
+        setError(
+          t(
+            "Polymarket Relayer 凭据校验失败：请检查 Relayer API Key 以及可选的 Owner EOA 地址格式（0x 开头 40 位十六进制）。",
+            "Invalid Polymarket Relayer credential: verify the Relayer API Key and optional Owner EOA address (0x-prefixed 40-hex).",
+          ),
+        );
       } else {
         setError(t("凭据操作失败，请核对输入并重新选择领域。", "Check your input and reselect the domain."));
       }
@@ -147,6 +154,12 @@ export function CredentialPanel({
             env: String(raw.kalshi_env ?? "demo").trim(),
             api_key_id: String(raw.kalshi_api_key_id ?? "").trim(),
             private_key_pem: String(raw.kalshi_private_key_pem ?? "").trim(),
+          });
+        } else if (purpose === "polymarket.relayer_api_key") {
+          const address = String(raw.pm_relayer_address ?? "").trim();
+          payloadValue = JSON.stringify({
+            api_key: String(raw.pm_relayer_api_key ?? "").trim(),
+            ...(address ? { address } : {}),
           });
         }
         if (rotation) await runtimeMutate(`${path}/${rotation.id}`, { value: payloadValue }, "PUT", rotation.version);
@@ -326,6 +339,38 @@ export function CredentialPanel({
                     {t(
                       "仅在 Go 进程内存瞬时解密用于请求签名，不向 Agent 或沙箱暴露私钥。建议为 Demo 与 Prod 分别创建不同名称的凭据。",
                       "Decrypted briefly in Go memory for request signing only; never exposed to agents or sandboxes. Use separate credential names for Demo and Prod.",
+                    )}
+                  </p>
+                </div>
+              ) : activePurpose === "polymarket.relayer_api_key" ? (
+                <div className="space-y-3">
+                  <label htmlFor="pm-relayer-api-key" className="grid gap-1.5">
+                    {t("Relayer API Key", "Relayer API Key")}
+                    <Input
+                      id="pm-relayer-api-key"
+                      name="pm_relayer_api_key"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono text-xs [-webkit-text-security:disc]"
+                      required
+                      autoFocus={!!rotation}
+                    />
+                  </label>
+                  <label htmlFor="pm-relayer-address" className="grid gap-1.5">
+                    {t("Owner EOA 地址（可选，默认取当前签名钱包）", "Owner EOA address (optional)")}
+                    <Input
+                      id="pm-relayer-address"
+                      name="pm_relayer_address"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono text-xs"
+                      placeholder="0x..."
+                    />
+                  </label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "用于 Polymarket Deposit Wallet（POLY_1271 / signature_type=3）免 Gas 部署、授权与提现。可在 Polymarket Settings → API Keys → Relayer API Keys 获取，仅通过 stdin 注入隔离签名容器。",
+                      "Used for gasless Polymarket Deposit Wallet (POLY_1271 / signature_type=3) deployment, approvals, and withdrawals. Obtain from Polymarket Settings → API Keys → Relayer API Keys; injected via stdin into the isolated signing container only.",
                     )}
                   </p>
                 </div>

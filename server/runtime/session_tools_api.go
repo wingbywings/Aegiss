@@ -52,7 +52,7 @@ type sessionToolPanel struct {
 func (a *aegissAPI) loadToolCatalog(ctx context.Context, project int64, panel *sessionToolPanel) {
 	enabledSkills := map[string]bool{}
 	if a.store != nil {
-		for _, skillName := range []string{skills.PolymarketName, skills.KalshiName} {
+		for _, skillName := range []string{skills.PolymarketName, skills.KalshiName, skills.TetherWDKName} {
 			if a.store.AgentHasEnabledSkill(ctx, project, panel.Agent, 0, skillName) {
 				enabledSkills[skillName] = true
 			}

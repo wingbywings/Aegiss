@@ -96,6 +96,10 @@ const labels: Record<string, string> = {
   kalshi_market: "Kalshi 公开行情与市场研究（只读）",
   kalshi_portfolio: "Kalshi 账户持仓与订单预览（只读）",
   kalshi_trade: "Kalshi 下单交易与订单管理（写操作）",
+  wdk_market: "WDK 公开链上查询（只读）",
+  wdk_portfolio: "WDK 钱包余额与交易预估（只读）",
+  wdk_trade: "WDK 转账、兑换与跨链（写操作）",
+  wdk_wallet: "WDK 消息签名与合约交易（写操作）",
 };
 
 export function useRoleTitles(): Record<string, string> {

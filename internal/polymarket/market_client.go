@@ -103,6 +103,16 @@ func (c *MarketClient) getJSON(ctx context.Context, baseURL, path string, query 
 		return nil, err
 	}
 	if len(body) > maxMarketResponseBytes {
+		for _, key := range []string{"limit", "limit_per_type"} {
+			limit, _ := strconv.Atoi(query.Get(key))
+			if limit > 1 {
+				if key == "limit_per_type" && query.Get("page") != "" && query.Get("page") != "1" {
+					break
+				}
+				query.Set(key, strconv.Itoa(limit/2))
+				return c.getJSON(ctx, baseURL, path, query)
+			}
+		}
 		return nil, errors.New("polymarket response exceeded 2 MiB limit")
 	}
 	finalURL := u

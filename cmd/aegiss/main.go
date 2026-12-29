@@ -477,6 +477,8 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 		manager.auditWG.Go(func() { manager.live.RunKnowledgeAudits(manager.liveCtx) })
 		manager.auditWG.Go(func() { manager.live.RunKnowledgeExtractions(manager.liveCtx) })
 		manager.auditWG.Go(func() { manager.live.RunResearchSchedules(manager.liveCtx) })
+		manager.auditWG.Go(func() { manager.live.RunExtensionEvents(manager.liveCtx) })
+		manager.auditWG.Go(func() { manager.live.RunArtifactGit(manager.liveCtx) })
 	}
 	if manager.maintenance == nil {
 		manager.maintenance = runtimeapi.NewMaintenanceState()

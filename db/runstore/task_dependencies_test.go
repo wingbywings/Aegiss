@@ -1,9 +1,11 @@
 package runstore
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 	"time"
@@ -165,20 +167,20 @@ func TestP15DependencyIsolation(t *testing.T) {
 
 func TestP15DependencyUpgrade(t *testing.T) {
 	ctx, dsn, pool := newAegissTestDatabase(t)
+	files, err := fs.Glob(migrations, "migrations/*.sql")
+	requireP0(t, err)
+	conn, err := pool.Conn(ctx)
+	requireP0(t, err)
+	defer conn.Close()
+	for i, file := range files[:71] {
+		data, err := migrations.ReadFile(file)
+		requireP0(t, err)
+		requireP0(t, applyAegissMigration(ctx, conn, i+1, fmt.Sprintf("%x", sha256.Sum256(data)), string(data), nil))
+	}
+	e := Exploration{Goal: "legacy", Status: "open"}
+	requireP0(t, conn.QueryRowContext(ctx, `WITH p AS (INSERT INTO public.projects(name) VALUES ('previous') RETURNING id)
+ INSERT INTO public.explorations(project_id,description,goal,max_workers,deadline_unix,status) SELECT id,'',$1,1,0,$2 FROM p RETURNING id`, e.Goal, e.Status).Scan(&e.ID))
 	s, err := OpenAegiss(ctx, dsn)
-	requireP0(t, err)
-	requireP0(t, s.SetInitialPassword(ctx, []byte("fixture")))
-	p, err := s.CreateProject(ctx, "previous", "previous")
-	requireP0(t, err)
-	e, err := s.CreateExploration(ctx, p.ID, nil, "", "legacy", 1, 0)
-	requireP0(t, err)
-	s.Close()
-	_, err = pool.ExecContext(ctx, `BEGIN;
- ALTER TABLE public.explorations DROP COLUMN dependencies;
- DELETE FROM public.schema_migrations WHERE version>=72;
- COMMIT;`)
-	requireP0(t, err)
-	s, err = OpenAegiss(ctx, dsn)
 	requireP0(t, err)
 	defer s.Close()
 	after, err := s.GetExploration(ctx, e.ID)
@@ -331,9 +333,11 @@ func TestP15ExistingImportUpgrade(t *testing.T) {
  ALTER TABLE public.domain_references DROP COLUMN unpinned_at;
  ALTER TABLE public.explorations DROP COLUMN artifact_imports;
  ALTER TABLE public.research_versions DROP COLUMN input_dependencies;
- DELETE FROM public.schema_migrations WHERE version>=73;
  COMMIT;`)
 	requireP0(t, err)
+	replayFixtureMigrations(t, ctx, pool, 73, 74)
+	// Migration 74 recreated both the kind constraint and its classifier.
+	replayFixtureMigrations(t, ctx, pool, 87, 87)
 	s, err = OpenAegiss(ctx, dsn)
 	requireP0(t, err)
 	defer s.Close()

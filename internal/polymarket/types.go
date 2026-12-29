@@ -1,7 +1,7 @@
 // Package polymarket provides Aegiss's layered Polymarket prediction market tools:
 //   - polymarket_market: public read-only market research via Go HTTP client (zero key access)
-//   - polymarket_portfolio: read-only EOA portfolio/orders/trades & order preview via Node runner
-//   - polymarket_trade: approval-gated EOA trading & on-chain CTF operations via Node runner
+//   - polymarket_portfolio: read-only Deposit Wallet (POLY_1271) / EOA portfolio/orders/trades & order preview via Node runner
+//   - polymarket_trade: approval-gated Deposit Wallet (POLY_1271) / EOA trading & on-chain CTF operations via Node runner
 package polymarket
 
 // Native tool names registered into the Aegiss session catalog and runtime.
@@ -39,6 +39,7 @@ var MarketActions = []string{
 var PortfolioActions = []string{
 	"list_wallets",
 	"wallet_status",
+	"approvals_status",
 	"get_my_positions",
 	"list_open_orders",
 	"list_trades",
@@ -47,6 +48,8 @@ var PortfolioActions = []string{
 
 var TradeActions = []string{
 	"setup_approvals",
+	"fund_deposit_wallet",
+	"withdraw_deposit_wallet",
 	"wrap_pusd",
 	"unwrap_pusd",
 	"place_limit_order",
@@ -75,12 +78,12 @@ func CatalogMeta() []ToolMeta {
 		},
 		{
 			Name:        PortfolioToolName,
-			Description: "Polymarket 账户持仓与订单预览（只读，EOA .bgwkey）：列出可用钱包、Polygon 余额（POL/USDC.e/pUSD）、我的持仓与 P&L、挂单、成交历史、下单预览。需先关联 polymarket 技能并显式勾选。",
+			Description: "Polymarket 账户持仓与订单预览（只读，默认 Deposit Wallet POLY_1271 signature_type=3，兼容 wallet_mode=eoa）：列出可用钱包、Polygon 余额（EOA POL 与 Deposit Wallet/EOA 的 USDC.e/pUSD）、授权状态检查（approvals_status）、我的持仓与 P&L、挂单、成交历史、下单预览。需先关联 polymarket 技能并显式勾选。",
 			DefaultOff:  true,
 		},
 		{
 			Name:        TradeToolName,
-			Description: "Polymarket 下单交易与链上操作（写操作，EOA .bgwkey，默认人工审批）：授权、pUSD 封装/解封、限价/市价下单、撤单、split、merge、redeem。需先关联 polymarket 技能并显式勾选。",
+			Description: "Polymarket 下单交易与链上操作（写操作，默认 Deposit Wallet POLY_1271 signature_type=3，兼容 wallet_mode=eoa，默认人工审批）：授权、EOA↔Deposit Wallet 资金划转（fund_deposit_wallet/withdraw_deposit_wallet）、pUSD 封装/解封、限价/市价下单、撤单、split、merge、redeem。需先关联 polymarket 技能并显式勾选。",
 			DefaultOff:  true,
 		},
 	}

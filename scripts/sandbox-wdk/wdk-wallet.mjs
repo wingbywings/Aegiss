@@ -15,8 +15,8 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 
-import * as bip39 from 'bip39'
-import { Contract, Interface, JsonRpcProvider, Wallet, formatUnits, parseUnits, verifyMessage } from 'ethers'
+import { sdkChain, validate } from './policy.mjs'
+import { Contract, Interface, JsonRpcProvider, formatUnits, verifyMessage } from 'ethers'
 import { WalletAccountEvm, WalletAccountReadOnlyEvm } from '@tetherto/wdk-wallet-evm'
 import { PrivateKeySignerEvm } from '@tetherto/wdk-wallet-evm/signers'
 import VeloraProtocolEvm from '@tetherto/wdk-protocol-swap-velora-evm'
@@ -254,7 +254,7 @@ export function appendAudit (action, status, opts = {}, baseWs = workspaceDir(),
 }
 
 export function discoverWallets (extraRoots = []) {
-  const roots = [libraryLatestDir(), workspaceDir(), process.cwd(), ...extraRoots]
+  const roots = [libraryLatestDir(), ...extraRoots]
   const seen = new Set()
   const found = []
   for (const root of roots) {
@@ -275,7 +275,7 @@ export function discoverWallets (extraRoots = []) {
       }
       if (seen.has(real)) continue
       try {
-        const st = fs.statSync(full)
+        const st = fs.lstatSync(full)
         if (!st.isFile()) continue
         const data = decodeEnvelope(fs.readFileSync(full))
         seen.add(real)
@@ -288,28 +288,26 @@ export function discoverWallets (extraRoots = []) {
   return found
 }
 
-function resolveWallet (walletPath, alias) {
-  if (walletPath) {
-    if (!fs.existsSync(walletPath)) throw new Error(`wallet file not found: ${walletPath}`)
-    return { path: walletPath, data: decodeEnvelope(fs.readFileSync(walletPath)) }
-  }
+function resolveWallet (alias) {
   const wallets = discoverWallets()
   if (alias) {
     const low = alias.trim().toLowerCase()
-    const match = wallets.find((w) => String(w.data.alias || '').trim().toLowerCase() === low)
+    const matches = wallets.filter((w) => String(w.data.alias || '').trim().toLowerCase() === low)
+    if (matches.length > 1) throw Error('Ambiguous wallet alias')
+    const match = matches[0]
     if (!match) throw new Error(`wallet alias not found: ${alias}`)
     return match
   }
-  if (wallets.length > 0) return wallets[0]
-  throw new Error('no .bgwkey wallet found in /library/latest or /workspace; run "wdk-wallet init --alias <name>" first')
+  if (wallets.length > 1) throw Error('Specify wallet_alias')
+  if (wallets.length === 1) return wallets[0]
+  throw new Error('no wallet found in the dedicated wallet library')
 }
 
 function extractSecrets (data) {
   return [data.evm_private_key, data.sol_private_key, data.mnemonic].filter((s) => typeof s === 'string' && s.length > 0)
 }
 
-function openEvmAccount (data, rpcUrl) {
-  const cfg = rpcUrl ? { provider: rpcUrl } : {}
+function openEvmAccount (data, cfg) {
   if (data.mnemonic && String(data.mnemonic).trim()) {
     return new WalletAccountEvm(String(data.mnemonic).trim(), cfg)
   }
@@ -328,10 +326,12 @@ function isNativeToken (token) {
 
 function parseFlags (argv) {
   const positional = []
-  const flags = {}
+  const flags = Object.create(null)
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]
     if (tok.startsWith('--')) {
+      const field = tok.slice(2).split('=')[0]
+      if (!/^[a-z][a-z0-9-]*$/.test(field) || Object.hasOwn(flags, field)) throw Error('Invalid or duplicate CLI option')
       const eq = tok.indexOf('=')
       if (eq > 0) {
         flags[tok.slice(2, eq)] = tok.slice(eq + 1)
@@ -359,79 +359,64 @@ Tether WDK EVM wallet CLI for Aegiss (no API key required).
 Supported chains: ${Object.keys(CHAINS).join(', ')}
 
 Commands:
-  init            Generate a fresh BIP-39 EVM wallet envelope (.bgwkey)
-  list            List available wallets in /library/latest and /workspace
-  address         Print public address metadata of a wallet
-  balance         Query native or ERC-20 balance via RPC
-  quote-transfer  Estimate gas/fee for native or ERC-20 transfer
-  transfer        Execute native or ERC-20 transfer
-  quote-swap      Quote EVM DEX swap via Velora protocol
-  swap            Execute EVM DEX swap via Velora protocol
-  quote-bridge    Quote USDt0 cross-chain bridge via LayerZero
-  bridge          Execute USDt0 cross-chain bridge via LayerZero
-  call            Execute read-only smart contract eth_call
-  send-tx         Sign and broadcast a contract write transaction
-  sign-message    Sign an EIP-191 personal message (in-memory)
-  tx-status       Query on-chain transaction receipt and confirmation
-  audit-tail      Inspect recent sharded audit events
-  export-backup   Human-only offline backup export (forbidden to agents)`)
-}
+  chains, list, address, balance, tx-status, call
+  quote-transfer, quote-swap, quote-bridge
 
-async function resolveAmountWei (provider, token, amountStr, rawAmount) {
-  if (rawAmount) return { amount: BigInt(amountStr), decimals: null, symbol: null }
-  if (isNativeToken(token)) return { amount: parseUnits(String(amountStr), 18), decimals: 18, symbol: null }
-  const erc = new Contract(token, ERC20_META_ABI, provider)
-  const [dec, sym] = await Promise.all([
-    erc.decimals().then((d) => Number(d)).catch(() => 18),
-    erc.symbol().catch(() => 'TOKEN')
-  ])
-  return { amount: parseUnits(String(amountStr), dec), decimals: dec, symbol: sym }
+Read-only CLI. Signing requires a native WDK tool. Amounts are base units.
+Use --chain explicitly. Quotes use --alias and --amount.`)
 }
 
 function outputJson (obj) {
   console.log(JSON.stringify(jsonSafe(obj), null, 2))
 }
 
-async function main () {
-  const [, , cmd, ...rest] = process.argv
-  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
-    printUsage()
+// Only the stdin runner is copied to the signing image. Keep private material
+// unopened until the route and its exact, bounded quote have been verified.
+async function isolatedBridge (req) {
+  const { bridgePolicy, lookupBridge, prepareBridge } = await import('./fast-bridge.mjs')
+  const route=bridgePolicy(req)
+  const src=normalizeChain(route.from)
+  const dst=normalizeChain(route.to)
+  const source=new JsonRpcProvider(getRpcUrl(src))
+  const target=new JsonRpcProvider(getRpcUrl(dst))
+  let signer
+  try {
+    const [a,b]=await Promise.all([source.getNetwork(),target.getNetwork()])
+    if (a.chainId!==BigInt(src.chainId) || b.chainId!==BigInt(dst.chainId)) throw Error('Bridge network mismatch')
+    const { data }=resolveWallet(req.wallet_alias)
+    const owner=data.evm_address
+    const meta={walletAlias:req.wallet_alias,walletAddress:owner,chain:src.name}
+    if (req.action==='bridge-proof') {
+      outputJson(await lookupBridge(route,owner,source,target))
+      return 0
+    }
+    const ro=new WalletAccountReadOnlyEvm(owner,{provider:source})
+    const quote=await prepareBridge(route,owner,source,target,ro)
+    if (req.action==='bridge-preview') {
+      outputJson({total_fee_wei:quote.total,received:quote.received})
+      return 0
+    }
+    signer=openEvmAccount(data,{provider:source,chainId:src.chainId,transactionMaxFee:quote.gasCap})
+    if ((await signer.getAddress()).toLowerCase()!==owner.toLowerCase()) throw Error('Bridge signer mismatch')
+    if (Date.now()>=Number(req.params.expires_ms)) throw Error('Expired bridge authorization')
+    const result=await signer.sendTransaction(quote.tx)
+    try { appendAudit('bridge_submit','ok',{...meta,txHash:result.hash,params:{amount:req.params.amount,target_chain:dst.name}}) } catch {}
+    outputJson({state:'in_transit',tx_hash:result.hash,total_fee_wei:result.fee+quote.tx.value})
     return 0
+  } finally {
+    signer?.dispose()
+    source.destroy()
+    target.destroy()
   }
-  const { flags } = parseFlags(rest)
-  const start = Date.now()
+}
 
-  if (cmd === 'init') {
-    const alias = String(flags.alias || '').trim()
-    if (!alias) throw new Error('--alias is required')
-    const outPath = flags.out ? String(flags.out) : path.join(workspaceDir(), safeFilename(alias))
-    if (fs.existsSync(outPath) && !flags.force) {
-      throw new Error(`wallet file already exists: ${outPath}`)
-    }
-    const mnemonic = bip39.generateMnemonic(128)
-    const hd = Wallet.fromPhrase(mnemonic)
-    const secret = {
-      version: 1,
-      alias,
-      note: String(flags.note || '').trim(),
-      created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      evm_address: hd.address,
-      evm_private_key: hd.privateKey,
-      mnemonic
-    }
-    fs.mkdirSync(path.dirname(outPath), { recursive: true })
-    fs.writeFileSync(outPath, encodeEnvelope(secret), { mode: 0o600 })
-    try { fs.chmodSync(outPath, 0o600) } catch {}
-    const meta = publicMeta(secret, outPath)
-    meta.note_for_user = 'Wallet created as binary .bgwkey envelope. Publish this file to the domain library after human confirmation so all tasks in this domain can share it.'
-    appendAudit('init', 'ok', {
-      walletAlias: meta.alias,
-      walletAddress: meta.evm_address,
-      params: { out: outPath, evm_address: meta.evm_address },
-      durationMs: Date.now() - start,
-      extraSecrets: extractSecrets(secret)
-    })
-    outputJson(meta)
+export async function runRequest (request) {
+  if (request.mode==='wdk_fast_bridge') return isolatedBridge(request)
+  const flags = validate(request)
+  const cmd = request.action
+  const start = Date.now()
+  if (cmd === 'chains') {
+    outputJson({ chains: Object.values(CHAINS).map(({ name, chainId, nativeSymbol }) => ({ name, chainId, nativeSymbol })) })
     return 0
   }
 
@@ -441,44 +426,10 @@ async function main () {
   }
 
   if (cmd === 'address') {
-    const w = resolveWallet(flags.wallet, flags.alias)
+    const w = resolveWallet(flags.alias)
     const meta = publicMeta(w.data, w.path)
     appendAudit('address', 'ok', { walletAlias: meta.alias, walletAddress: meta.evm_address, params: { path: w.path } })
     outputJson(meta)
-    return 0
-  }
-
-  if (cmd === 'audit-tail') {
-    const limit = Number(flags.limit || 20)
-    const dir = auditDir()
-    if (!fs.existsSync(dir)) {
-      outputJson({ items: [], shards: [] })
-      return 0
-    }
-    const shards = fs.readdirSync(dir).filter((f) => RE_SHARD.test(f)).sort().reverse()
-    const items = []
-    for (const sh of shards) {
-      const lines = fs.readFileSync(path.join(dir, sh), 'utf8').split('\n').filter((l) => l.trim())
-      for (let i = lines.length - 1; i >= 0 && items.length < limit; i--) {
-        try {
-          const ev = JSON.parse(lines[i])
-          ev.shard = sh
-          items.push(ev)
-        } catch {}
-      }
-      if (items.length >= limit) break
-    }
-    outputJson({ items, shards })
-    return 0
-  }
-
-  if (cmd === 'export-backup') {
-    if (!flags['i-understand-expose-secret']) {
-      throw new Error('Refusing to expose secrets without --i-understand-expose-secret (human offline backup only).')
-    }
-    const w = resolveWallet(flags.wallet, flags.alias)
-    appendAudit('export_backup', 'ok', { walletAlias: w.data.alias, walletAddress: w.data.evm_address, params: { path: w.path } })
-    outputJson(w.data)
     return 0
   }
 
@@ -488,14 +439,13 @@ async function main () {
     let addr = String(flags.address || '').trim()
     let walletAlias = ''
     if (!addr) {
-      const w = resolveWallet(flags.wallet, flags.alias)
+      const w = resolveWallet(flags.alias)
       addr = w.data.evm_address
       walletAlias = w.data.alias
-    } else {
-      const match = discoverWallets().find((w) => String(w.data.evm_address || '').toLowerCase() === addr.toLowerCase())
-      if (match) walletAlias = match.data.alias
     }
-    const ro = new WalletAccountReadOnlyEvm(addr, { provider: rpcUrl })
+    const provider = new JsonRpcProvider(rpcUrl)
+    if ((await provider.getNetwork()).chainId !== BigInt(chain.chainId)) throw Error('RPC chain mismatch')
+    const ro = new WalletAccountReadOnlyEvm(addr, { provider })
     const token = flags.token ? String(flags.token).trim() : ''
     let result
     if (isNativeToken(token)) {
@@ -511,11 +461,10 @@ async function main () {
         source: 'wdk_rpc'
       }
     } else {
-      const provider = new JsonRpcProvider(rpcUrl)
       const erc = new Contract(token, ERC20_META_ABI, provider)
       const [bal, dec, sym] = await Promise.all([
         ro.getTokenBalance(token),
-        erc.decimals().then((d) => Number(d)).catch(() => 18),
+        erc.decimals().then((d) => Number(d)),
         erc.symbol().catch(() => 'TOKEN')
       ])
       result = {
@@ -535,7 +484,7 @@ async function main () {
       walletAlias,
       walletAddress: addr,
       chain: chain.name,
-      params: { token: token || 'native', rpc: rpcUrl },
+      params: { token: token || 'native', rpc: chain.name },
       durationMs: Date.now() - start
     })
     outputJson(result)
@@ -547,6 +496,7 @@ async function main () {
     const hash = String(flags.hash || '').trim()
     if (!hash) throw new Error('--hash is required')
     const provider = new JsonRpcProvider(getRpcUrl(chain))
+    if ((await provider.getNetwork()).chainId !== BigInt(chain.chainId)) throw Error('RPC chain mismatch')
     const [receipt, latestBlock] = await Promise.all([
       provider.getTransactionReceipt(hash),
       provider.getBlockNumber()
@@ -580,6 +530,7 @@ async function main () {
       data = iface.encodeFunctionData(fnName, args)
     }
     const provider = new JsonRpcProvider(getRpcUrl(chain))
+    if ((await provider.getNetwork()).chainId !== BigInt(chain.chainId)) throw Error('RPC chain mismatch')
     const raw = await provider.call({ to, data: data || '0x' })
     const res = { chain: chain.name, to, result_hex: raw }
     if (iface) {
@@ -593,9 +544,10 @@ async function main () {
     return 0
   }
 
-  // Commands below require an unlocked signer in memory.
-  const w = resolveWallet(flags.wallet, flags.alias)
-  const secrets = extractSecrets(w.data)
+  // Quotes use an address-only account. Signing is confined to approved writes.
+  const w = resolveWallet(flags.alias)
+  if (!/^0x[0-9a-f]{40}$/i.test(w.data.evm_address)) throw Error('Missing wallet address')
+  const secrets = cmd.startsWith('quote-') ? [] : extractSecrets(w.data)
   let account = null
   const auditMeta = { walletAlias: w.data.alias, walletAddress: w.data.evm_address, extraSecrets: secrets }
 
@@ -603,7 +555,8 @@ async function main () {
     if (cmd === 'sign-message') {
       const msg = String(flags.message ?? '')
       if (!msg) throw new Error('--message is required')
-      account = openEvmAccount(w.data, '')
+      account = openEvmAccount(w.data, {})
+      if ((await account.getAddress()).toLowerCase() !== w.data.evm_address.toLowerCase()) throw Error('Signer mismatch')
       const signature = await account.sign(msg)
       const addr = await account.getAddress()
       appendAudit('sign_message', 'ok', { ...auditMeta, walletAddress: addr, params: { message_len: msg.length }, durationMs: Date.now() - start })
@@ -613,17 +566,22 @@ async function main () {
 
     const chain = normalizeChain(flags.chain)
     const rpcUrl = getRpcUrl(chain)
-    account = openEvmAccount(w.data, rpcUrl)
+    const provider = new JsonRpcProvider(rpcUrl)
+    if ((await provider.getNetwork()).chainId !== BigInt(chain.chainId)) throw Error('RPC chain mismatch')
+    const limit = flags['max-fee-wei'] ? BigInt(flags['max-fee-wei']) : undefined
+    account = cmd.startsWith('quote-')
+      ? new WalletAccountReadOnlyEvm(w.data.evm_address, { provider })
+      : openEvmAccount(w.data, { provider, chainId: chain.chainId, transactionMaxFee: limit, transferMaxFee: limit })
     const addr = await account.getAddress()
+    if (addr.toLowerCase() !== w.data.evm_address.toLowerCase()) throw Error('Signer mismatch')
     auditMeta.walletAddress = addr
     auditMeta.chain = chain.name
-    const provider = new JsonRpcProvider(rpcUrl)
 
     if (cmd === 'quote-transfer' || cmd === 'transfer') {
       const to = String(flags.to || '').trim()
       if (!to || flags.amount === undefined) throw new Error('--to and --amount are required')
       const token = flags.token ? String(flags.token).trim() : ''
-      const { amount, decimals, symbol } = await resolveAmountWei(provider, token, flags.amount, Boolean(flags['raw-amount']))
+      const amount = BigInt(flags.amount)
       const txOpts = isNativeToken(token)
         ? { to, value: amount }
         : { token, recipient: to, amount }
@@ -631,16 +589,18 @@ async function main () {
         const quote = isNativeToken(token)
           ? await account.quoteSendTransaction({ to, value: amount })
           : await account.quoteTransfer(txOpts)
-        const out = { chain: chain.name, from: addr, to, token: token || 'native', symbol: symbol || chain.nativeSymbol, amount_base: amount.toString(), decimals, fee_wei: quote.fee.toString(), fee_native: formatUnits(quote.fee, 18) }
+        const out = { chain: chain.name, from: addr, to, token: token || 'native', amount_base: amount.toString(), fee_wei: quote.fee.toString(), fee_native: formatUnits(quote.fee, 18) }
         appendAudit('quote_transfer', 'ok', { ...auditMeta, params: out, durationMs: Date.now() - start })
         outputJson(out)
         return 0
       }
+      const preview = isNativeToken(token) ? await account.quoteSendTransaction(txOpts) : await account.quoteTransfer(txOpts)
+      if (preview.fee > limit) throw Error('Transfer fee exceeds limit')
       const res = isNativeToken(token)
         ? await account.sendTransaction({ to, value: amount })
         : await account.transfer(txOpts)
       const out = { chain: chain.name, from: addr, to, token: token || 'native', amount_base: amount.toString(), tx_hash: res.hash, fee_wei: res.fee.toString() }
-      appendAudit('transfer', 'ok', { ...auditMeta, txHash: res.hash, params: out, durationMs: Date.now() - start })
+      try { appendAudit('transfer', 'ok', { ...auditMeta, txHash: res.hash, params: out, durationMs: Date.now() - start }) } catch {}
       outputJson(out)
       return 0
     }
@@ -652,7 +612,7 @@ async function main () {
       if (!tokenIn || !tokenOut || amountStr === undefined) {
         throw new Error('--token-in, --token-out, and --amount (base units) are required')
       }
-      const velora = new VeloraProtocolEvm(account)
+      const velora = new VeloraProtocolEvm(account, { swapMaxFee: limit })
       const opts = {
         tokenIn: isNativeToken(tokenIn) ? NATIVE_PLACEHOLDER : tokenIn,
         tokenOut: isNativeToken(tokenOut) ? NATIVE_PLACEHOLDER : tokenOut,
@@ -667,9 +627,11 @@ async function main () {
         outputJson(out)
         return 0
       }
+      const preview = await velora.quoteSwap(opts)
+      if (preview.tokenInAmount !== opts.tokenInAmount || preview.tokenOutAmount < opts.minAmountOut || preview.fee >= limit) throw Error('Swap quote outside limits')
       const r = await velora.swap(opts)
       const out = { chain: chain.name, from: addr, token_in: opts.tokenIn, token_out: opts.tokenOut, token_in_amount: r.tokenInAmount.toString(), token_out_amount: r.tokenOutAmount.toString(), fee_wei: r.fee.toString(), tx_hash: r.hash }
-      appendAudit('swap', 'ok', { ...auditMeta, txHash: r.hash, params: out, durationMs: Date.now() - start })
+      try { appendAudit('swap', 'ok', { ...auditMeta, txHash: r.hash, params: out, durationMs: Date.now() - start }) } catch {}
       outputJson(out)
       return 0
     }
@@ -682,8 +644,8 @@ async function main () {
       if (!token || amountStr === undefined) {
         throw new Error('--chain, --target-chain, --token, and --amount (base units) are required')
       }
-      const usdt0 = new Usdt0ProtocolEvm(account)
-      const opts = { targetChain: targetChain.name, recipient, token, amount: BigInt(amountStr) }
+      const usdt0 = new Usdt0ProtocolEvm(account, { bridgeMaxFee: limit })
+      const opts = { targetChain: sdkChain(targetChain.name), recipient, token, amount: BigInt(amountStr) }
       if (cmd === 'quote-bridge') {
         const q = await usdt0.quoteBridge(opts)
         const out = { chain: chain.name, target_chain: targetChain.name, token, recipient, amount: amountStr.toString(), fee_wei: q.fee.toString(), bridge_fee_wei: q.bridgeFee.toString(), token_fee: q.tokenFee.toString() }
@@ -691,9 +653,11 @@ async function main () {
         outputJson(out)
         return 0
       }
+      const preview = await usdt0.quoteBridge(opts)
+      if (preview.fee + preview.bridgeFee >= limit || preview.tokenFee > BigInt(flags['max-token-fee'])) throw Error('Bridge quote outside limits')
       const r = await usdt0.bridge(opts)
       const out = { chain: chain.name, target_chain: targetChain.name, token, recipient, amount: amountStr.toString(), tx_hash: r.hash, fee_wei: r.fee.toString(), bridge_fee_wei: r.bridgeFee.toString(), token_fee: r.tokenFee.toString() }
-      appendAudit('bridge', 'ok', { ...auditMeta, txHash: r.hash, params: out, durationMs: Date.now() - start })
+      try { appendAudit('bridge', 'ok', { ...auditMeta, txHash: r.hash, params: out, durationMs: Date.now() - start }) } catch {}
       outputJson(out)
       return 0
     }
@@ -706,16 +670,19 @@ async function main () {
         data: flags.data ? String(flags.data).trim() : '0x',
         value: flags.value !== undefined ? BigInt(flags.value) : 0n
       }
+      const preview = await account.quoteSendTransaction(tx)
+      if (preview.fee > limit) throw Error('Fee exceeds limit')
       const res = await account.sendTransaction(tx)
       const out = { chain: chain.name, from: addr, to, tx_hash: res.hash, fee_wei: res.fee.toString() }
-      appendAudit('send_tx', 'ok', { ...auditMeta, txHash: res.hash, params: out, durationMs: Date.now() - start })
+      try { appendAudit('send_tx', 'ok', { ...auditMeta, txHash: res.hash, params: out, durationMs: Date.now() - start }) } catch {}
       outputJson(out)
       return 0
     }
 
     throw new Error(`Unknown command: ${cmd}`)
   } catch (err) {
-    const msg = redactSecrets(err?.message || String(err), secrets)
+    const detail = redactSecrets(err?.message || String(err), secrets).trim()
+    const msg = detail ? detail.slice(0, 400) : 'WDK operation failed. Check parameters, limits, allowances and RPC availability.'
     appendAudit(cmd.replaceAll('-', '_'), 'error', { ...auditMeta, error: msg, durationMs: Date.now() - start })
     console.error(JSON.stringify({ error: msg }))
     return 1
@@ -735,6 +702,19 @@ function isMainModule () {
   } catch {
     return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
   }
+}
+
+async function main () {
+  const [, , action, ...args] = process.argv
+  if (!action || ['-h','--help','help'].includes(action)) {
+    printUsage()
+    return 0
+  }
+  const { positional, flags } = parseFlags(args)
+  if (positional.length) throw Error('Invalid arguments')
+  const { alias, ...params } = flags
+  const mode = alias || ['list', 'address'].includes(action) || action.startsWith('quote-') ? 'wdk_portfolio' : 'wdk_market'
+  return runRequest({ mode, action, wallet_alias: alias, params })
 }
 
 if (isMainModule()) {

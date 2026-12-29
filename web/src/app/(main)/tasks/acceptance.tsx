@@ -20,7 +20,7 @@ export function acceptanceFrom(data: FormData): Acceptance | undefined {
   return Object.values(checks).some(Boolean) ? checks : undefined;
 }
 
-export function AcceptanceFields() {
+export function AcceptanceFields({ initial }: { initial?: Acceptance } = {}) {
   const zh = useLocale().locale === "zh";
   return (
     <details className="rounded-md border p-3 text-sm">
@@ -35,25 +35,46 @@ export function AcceptanceFields() {
         </p>
         <label htmlFor="check-delivery" className="grid gap-1">
           {zh ? "交付文件 · 相对任务根目录" : "Delivery · relative to task root"}
-          <Input id="check-delivery" name="delivery" placeholder="report.md" maxLength={768} />
+          <Input
+            id="check-delivery"
+            name="delivery"
+            defaultValue={initial?.file}
+            placeholder="report.md"
+            maxLength={768}
+          />
         </label>
         <label htmlFor="check-command" className="grid gap-1">
           {zh ? "必须成功执行的完整命令" : "Exact command that must succeed"}
-          <Input id="check-command" name="command" placeholder="go test ./..." maxLength={2048} />
+          <Input
+            id="check-command"
+            name="command"
+            defaultValue={initial?.command}
+            placeholder="go test ./..."
+            maxLength={2048}
+          />
         </label>
         <label htmlFor="check-source" className="grid gap-1">
           {zh ? "最终来源网址 · 不含查询参数" : "Final source URL · no query parameters"}
-          <Input id="check-source" name="source" type="url" placeholder="https://example.org/report" maxLength={2048} />
+          <Input
+            id="check-source"
+            name="source"
+            defaultValue={initial?.url}
+            type="url"
+            placeholder="https://example.org/report"
+            maxLength={2048}
+          />
         </label>
         <label htmlFor="check-artifact" className="grid gap-1">
           {zh ? "成果版本 ID" : "Artifact version ID"}
-          <Input id="check-artifact" name="artifact" type="number" min={1} />
+          <Input id="check-artifact" name="artifact" defaultValue={initial?.artifact_id} type="number" min={1} />
         </label>
         <label>
-          <input name="review" type="checkbox" /> {zh ? "必须通过独立复核" : "Require independent review"}
+          <input name="review" defaultChecked={initial?.review} type="checkbox" />{" "}
+          {zh ? "必须通过独立复核" : "Require independent review"}
         </label>
         <label>
-          <input name="confirm" type="checkbox" /> {zh ? "由我确认交付" : "Require my confirmation"}
+          <input name="confirm" defaultChecked={initial?.confirm} type="checkbox" />{" "}
+          {zh ? "由我确认交付" : "Require my confirmation"}
         </label>
       </div>
     </details>

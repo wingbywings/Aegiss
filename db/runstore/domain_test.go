@@ -93,3 +93,32 @@ func TestDomainConcurrentVersionsAndReferences(t *testing.T) {
 		t.Fatal("historical reference accepted as proof", err)
 	}
 }
+
+func TestDomainWalletIsolation(t *testing.T) {
+	ctx, dsn, _ := newAegissTestDatabase(t)
+	s, err := OpenAegiss(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.SetInitialPassword(ctx, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CreateProject(ctx, "Wallet", "wallet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{ArtifactWallet, ArtifactFile} {
+		a, err := s.PublishDomainArtifact(ctx, p.ID, DomainArtifact{Name: "test", Path: "test.bin", Kind: k}, []byte("BGWKEYfixture"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k == ArtifactWallet {
+			if _, err = s.UpdateDomainArtifactMeta(ctx, p.ID, a.ID, "renamed", "", ArtifactFile); !errors.Is(err, ErrArtifactKind) {
+				t.Fatal(err)
+			}
+		} else if _, _, err = s.ReadDomainChunk(ctx, p.ID, 0, a.ID, false, 6, 4); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+	}
+}

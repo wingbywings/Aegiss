@@ -75,9 +75,7 @@ func (c *ChatAgent) Chat(ctx context.Context, projectID, convID int64, agentKey,
 	}
 	sbTarget := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID, ProjectID: sbProjectID}
 	if c.cfg.Sandbox != nil && c.cfg.Sandbox.Enabled() && c.cfg.Store != nil {
-		if c.cfg.Store.AgentHasEnabledSkill(ctx, projectID, agentKey, convID, skills.TetherWDKName) && c.cfg.Sandbox.WDKImageReady(ctx) {
-			sbTarget.ImageOverride = c.cfg.Sandbox.WDKImage()
-		} else if c.cfg.Store.AgentHasEnabledSkill(ctx, projectID, agentKey, convID, skills.BitgetWalletName) && c.cfg.Sandbox.WalletImageReady(ctx) {
+		if c.cfg.Store.AgentHasEnabledSkill(ctx, projectID, agentKey, convID, skills.BitgetWalletName) && c.cfg.Sandbox.WalletImageReady(ctx) {
 			sbTarget.ImageOverride = c.cfg.Sandbox.WalletImage()
 		}
 	}

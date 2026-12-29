@@ -54,7 +54,8 @@ func NewClient() *Client {
 		DemoReadURL:  envOr("AEGISS_KALSHI_DEMO_READ_URL", DefaultDemoReadURL),
 		DemoTradeURL: envOr("AEGISS_KALSHI_DEMO_TRADE_URL", DefaultDemoTradeURL),
 		HTTPClient: &http.Client{
-			Timeout: defaultTimeout,
+			Timeout:       defaultTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				Proxy: egressproxy.ProxyFunc(""),
 			},
@@ -75,7 +76,8 @@ func (c *Client) httpClient() *http.Client {
 		return c.HTTPClient
 	}
 	return &http.Client{
-		Timeout: defaultTimeout,
+		Timeout:       defaultTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			Proxy: egressproxy.ProxyFunc(""),
 		},
@@ -181,6 +183,13 @@ func (c *Client) doJSON(ctx context.Context, env, method, apiPath string, query 
 			return nil, rerr
 		}
 		if len(raw) > maxResponseBytes {
+			if isRead && query.Get("limit") != "" {
+				limit, _ := strconv.Atoi(query.Get("limit"))
+				if limit > 1 {
+					query.Set("limit", strconv.Itoa(limit/2))
+					return c.doJSON(ctx, env, method, apiPath, query, body, cred)
+				}
+			}
 			return nil, errors.New("kalshi API response exceeded 2 MiB limit")
 		}
 		finalURL := u
@@ -361,11 +370,7 @@ func (c *Client) searchMarkets(ctx context.Context, env string, params map[strin
 		return c.doJSON(ctx, env, http.MethodGet, "/markets", q, nil, nil)
 	}
 
-	fetchLimit := max(limit, 200)
-	if fetchLimit > 1000 {
-		fetchLimit = 1000
-	}
-	q.Set("limit", strconv.Itoa(fetchLimit))
+	q.Set("limit", strconv.Itoa(limit))
 	raw, err := c.doJSON(ctx, env, http.MethodGet, "/markets", q, nil, nil)
 	if err != nil {
 		return nil, err
@@ -768,6 +773,26 @@ type normalizedOrder struct {
 	EstimatedFeeUSD float64
 }
 
+func setExpiration(params, body map[string]any) error {
+	exp := stringParam(params, "expiration_time")
+	legacy := stringParam(params, "expiration_ts")
+	if exp != "" && legacy != "" && exp != legacy {
+		return errors.New("conflicting expiration times")
+	}
+	if exp == "" {
+		exp = legacy
+	}
+	if exp == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(exp, 10, 64)
+	if err != nil || n <= 0 {
+		return errors.New("expiration_time must be positive unix seconds")
+	}
+	body["expiration_time"] = n
+	return nil
+}
+
 // normalizeOrderParams accepts either V2 single-book (side="bid"|"ask", price)
 // or intuitive prediction-market fields (outcome="yes"|"no", action="buy"|"sell", price)
 // and converts them into Kalshi's V2 YES-side single-book schema.
@@ -851,20 +876,22 @@ func normalizeOrderParams(params map[string]any, generateClientID bool) (normali
 	if cid != "" {
 		payload["client_order_id"] = cid
 	}
-	if tif := stringParam(params, "time_in_force"); tif != "" {
-		switch tif {
-		case "good_till_canceled", "immediate_or_cancel", "fill_or_kill":
-			payload["time_in_force"] = tif
-		default:
-			return normalizedOrder{}, fmt.Errorf("invalid time_in_force %q", tif)
-		}
+	tif := stringParam(params, "time_in_force")
+	if tif == "" {
+		tif = "good_till_canceled"
 	}
-	if exp := stringParam(params, "expiration_ts"); exp != "" {
-		n, err := strconv.ParseInt(exp, 10, 64)
-		if err != nil || n <= 0 {
-			return normalizedOrder{}, errors.New("expiration_ts must be a positive unix timestamp in seconds")
-		}
-		payload["expiration_ts"] = n
+
+	switch tif {
+	case "good_till_canceled", "immediate_or_cancel", "fill_or_kill":
+		payload["time_in_force"] = tif
+	default:
+		return normalizedOrder{}, fmt.Errorf("invalid time_in_force %q", tif)
+	}
+	if err := setExpiration(params, payload); err != nil {
+		return normalizedOrder{}, err
+	}
+	if payload["expiration_time"] != nil && tif != "good_till_canceled" {
+		return normalizedOrder{}, errors.New("expiration_time requires good_till_canceled")
 	}
 	if v, ok := boolParam(params, "post_only"); ok {
 		payload["post_only"] = v
@@ -872,9 +899,15 @@ func normalizeOrderParams(params map[string]any, generateClientID bool) (normali
 	if v, ok := boolParam(params, "reduce_only"); ok {
 		payload["reduce_only"] = v
 	}
-	if stp := stringParam(params, "self_trade_prevention_type"); stp != "" {
-		payload["self_trade_prevention_type"] = stp
+	stp := stringParam(params, "self_trade_prevention_type")
+	if stp == "" {
+		stp = "taker_at_cross"
 	}
+	if stp != "maker" && stp != "taker_at_cross" {
+		return normalizedOrder{}, errors.New("invalid self_trade_prevention_type")
+	}
+
+	payload["self_trade_prevention_type"] = stp
 	if v, ok := boolParam(params, "cancel_order_on_pause"); ok {
 		payload["cancel_order_on_pause"] = v
 	}
@@ -944,6 +977,21 @@ func (c *Client) previewOrder(ctx context.Context, cred *ParsedCredential, param
 	if err != nil {
 		return nil, err
 	}
+	// Best-effort market metadata lookup to expose exchange_index and status.
+	var marketExchangeIndex *int
+	var marketStatus string
+	if mktRaw, merr := c.doJSON(ctx, cred.Env, http.MethodGet, "/markets/"+url.PathEscape(norm.Ticker), nil, nil, nil); merr == nil {
+		var mktResp struct {
+			Market struct {
+				ExchangeIndex *int   `json:"exchange_index"`
+				Status        string `json:"status"`
+			} `json:"market"`
+		}
+		if json.Unmarshal(mktRaw, &mktResp) == nil {
+			marketExchangeIndex = mktResp.Market.ExchangeIndex
+			marketStatus = mktResp.Market.Status
+		}
+	}
 
 	yesBids, noBids := extractBookSides(obRaw)
 	sort.Slice(yesBids, func(i, j int) bool { return yesBids[i].Price > yesBids[j].Price })
@@ -962,28 +1010,192 @@ func (c *Client) previewOrder(ctx context.Context, cred *ParsedCredential, param
 	}
 
 	var balResp struct {
-		Balance int64 `json:"balance"` // cents
+		Balance          int64  `json:"balance"` // cents
+		BalanceDollars   string `json:"balance_dollars"`
+		BalanceBreakdown []struct {
+			ExchangeIndex int    `json:"exchange_index"`
+			Balance       string `json:"balance"`
+		} `json:"balance_breakdown"`
 	}
 	_ = json.Unmarshal(balRaw, &balResp)
-	availUSD := float64(balResp.Balance) / 100.0
+	totalUSD := float64(balResp.Balance) / 100.0
+	if parsed, perr := strconv.ParseFloat(strings.TrimSpace(balResp.BalanceDollars), 64); perr == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+		totalUSD = parsed
+	}
 	requiredTotal := round4(norm.MaxCostDollars + norm.EstimatedFeeUSD)
+	availUSD := totalUSD
+	sufficient := totalUSD >= requiredTotal
 
 	preview := map[string]any{
-		"env":                       cred.Env,
-		"normalized_v2_payload":     norm.Payload,
-		"derived_from":              norm.DerivedFrom,
-		"max_cost_dollars":          norm.MaxCostDollars,
-		"estimated_taker_fee_usd":   norm.EstimatedFeeUSD,
-		"fee_note":                  "Estimated using standard Kalshi taker fee formula ceil(0.07*C*P*(1-P)); maker fees may be lower.",
-		"estimated_required_usd":    requiredTotal,
-		"available_balance_usd":     round4(availUSD),
-		"sufficient_balance":        availUSD >= requiredTotal,
-		"immediate_fillable_count":  formatCountFP(fillable),
-		"immediate_fill_vwap_yes":   formatPriceDollars(vwap),
-		"derived_orderbook":         deriveOrderbook(obRaw),
-		"will_rest_on_book_approx":  fillable+1e-9 < norm.Count,
+		"env":                      cred.Env,
+		"normalized_v2_payload":    norm.Payload,
+		"derived_from":             norm.DerivedFrom,
+		"max_cost_dollars":         norm.MaxCostDollars,
+		"estimated_taker_fee_usd":  norm.EstimatedFeeUSD,
+		"fee_note":                 "Estimated using standard Kalshi taker fee formula ceil(0.07*C*P*(1-P)); maker fees may be lower.",
+		"estimated_required_usd":   requiredTotal,
+		"available_balance_usd":    round4(availUSD),
+		"total_balance_usd":        round4(totalUSD),
+		"sufficient_balance":       sufficient,
+		"immediate_fillable_count": formatCountFP(fillable),
+		"immediate_fill_vwap_yes":  formatPriceDollars(vwap),
+		"derived_orderbook":        deriveOrderbook(obRaw),
+		"will_rest_on_book_approx": fillable+1e-9 < norm.Count,
+	}
+	if marketExchangeIndex != nil {
+		preview["market_exchange_index"] = *marketExchangeIndex
+	}
+	if marketStatus != "" {
+		preview["market_status"] = marketStatus
+	}
+	if marketExchangeIndex != nil && len(balResp.BalanceBreakdown) > 0 {
+		for _, item := range balResp.BalanceBreakdown {
+			if item.ExchangeIndex != *marketExchangeIndex {
+				continue
+			}
+			if shardUSD, perr := strconv.ParseFloat(strings.TrimSpace(item.Balance), 64); perr == nil && !math.IsNaN(shardUSD) && !math.IsInf(shardUSD, 0) {
+				sufficientShard := shardUSD >= requiredTotal
+				needsTransfer := totalUSD >= requiredTotal && !sufficientShard
+				preview["shard_balance_usd"] = round4(shardUSD)
+				preview["sufficient_shard_balance"] = sufficientShard
+				preview["needs_shard_transfer"] = needsTransfer
+				preview["available_balance_usd"] = round4(shardUSD)
+				preview["sufficient_balance"] = sufficientShard
+				if needsTransfer {
+					preview["shard_transfer_hint"] = fmt.Sprintf(
+						"Total balance ($%.4f) covers this order, but exchange_index=%d only has $%.4f. Call kalshi_trade with action=transfer_shard (destination_exchange_shard=%d, amount_usd=...) before placing the order.",
+						totalUSD, *marketExchangeIndex, shardUSD, *marketExchangeIndex,
+					)
+				}
+			}
+			break
+		}
 	}
 	return json.Marshal(preview)
+}
+
+type normalizedTransferShard struct {
+	AmountCenticents         int64
+	AmountUSD                float64
+	ClientTransferID         string
+	SourceExchangeShard      int
+	DestinationExchangeShard int
+	SourceSubaccount         int
+	DestinationSubaccount    int
+	Payload                  map[string]any
+}
+
+func normalizeTransferShardParams(params map[string]any, generateClientID bool) (normalizedTransferShard, error) {
+	srcShard, hasSrc := optionalIntParam(params, "source_exchange_shard")
+	if !hasSrc || srcShard < 0 {
+		return normalizedTransferShard{}, errors.New("source_exchange_shard must be a non-negative integer")
+	}
+	dstShard, hasDst := optionalIntParam(params, "destination_exchange_shard")
+	if !hasDst || dstShard < 0 {
+		return normalizedTransferShard{}, errors.New("destination_exchange_shard must be a non-negative integer")
+	}
+	srcSub := 0
+	if raw := stringParam(params, "source_subaccount"); raw != "" {
+		v, ok := optionalIntParam(params, "source_subaccount")
+		if !ok || v < 0 {
+			return normalizedTransferShard{}, errors.New("source_subaccount must be a non-negative integer")
+		}
+		srcSub = v
+	}
+	dstSub := 0
+	if raw := stringParam(params, "destination_subaccount"); raw != "" {
+		v, ok := optionalIntParam(params, "destination_subaccount")
+		if !ok || v < 0 {
+			return normalizedTransferShard{}, errors.New("destination_subaccount must be a non-negative integer")
+		}
+		dstSub = v
+	}
+	if srcShard == dstShard && srcSub == dstSub {
+		return normalizedTransferShard{}, errors.New("source and destination shard/subaccount must differ")
+	}
+
+	rawUSD := stringParam(params, "amount_usd")
+	rawDollars := stringParam(params, "amount_dollars")
+	rawCenticents := stringParam(params, "amount_centicents")
+	rawAmount := stringParam(params, "amount")
+	provided := 0
+	if rawUSD != "" {
+		provided++
+	}
+	if rawDollars != "" {
+		provided++
+	}
+	if rawCenticents != "" {
+		provided++
+	}
+	if rawAmount != "" {
+		provided++
+	}
+	if provided == 0 {
+		return normalizedTransferShard{}, errors.New("provide one of amount_usd or amount_centicents")
+	}
+	if provided > 1 {
+		return normalizedTransferShard{}, errors.New("provide only one of amount_usd, amount_dollars, amount_centicents, or amount")
+	}
+
+	var centicents int64
+	if rawUSD != "" || rawDollars != "" {
+		key := "amount_usd"
+		if rawDollars != "" {
+			key = "amount_dollars"
+		}
+		usd, err := requiredFloatParam(params, key)
+		if err != nil || usd <= 0 {
+			return normalizedTransferShard{}, fmt.Errorf("%s must be a positive number", key)
+		}
+		centicents = int64(math.Round(usd * 10000.0))
+		if centicents <= 0 {
+			return normalizedTransferShard{}, fmt.Errorf("%s must be at least 0.0001 (1 centicent)", key)
+		}
+	} else {
+		key := "amount_centicents"
+		raw := rawCenticents
+		if rawAmount != "" {
+			key = "amount"
+			raw = rawAmount
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			return normalizedTransferShard{}, fmt.Errorf("%s must be a positive integer in centicents", key)
+		}
+		centicents = n
+	}
+
+	clientTransferID := stringParam(params, "client_transfer_id")
+	if clientTransferID != "" {
+		if !reSafeID.MatchString(clientTransferID) {
+			return normalizedTransferShard{}, errors.New("invalid client_transfer_id")
+		}
+	} else if generateClientID {
+		clientTransferID = uuid.NewString()
+	}
+
+	payload := map[string]any{
+		"amount":                     centicents,
+		"source_exchange_shard":      srcShard,
+		"destination_exchange_shard": dstShard,
+		"source_subaccount":          srcSub,
+		"destination_subaccount":     dstSub,
+	}
+	if clientTransferID != "" {
+		payload["client_transfer_id"] = clientTransferID
+	}
+
+	return normalizedTransferShard{
+		AmountCenticents:         centicents,
+		AmountUSD:                float64(centicents) / 10000.0,
+		ClientTransferID:         clientTransferID,
+		SourceExchangeShard:      srcShard,
+		DestinationExchangeShard: dstShard,
+		SourceSubaccount:         srcSub,
+		DestinationSubaccount:    dstSub,
+		Payload:                  payload,
+	}, nil
 }
 
 // CallTrade executes a V2 event-market write operation (always routed to Trading Host).
@@ -998,7 +1210,14 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 			return nil, "", err
 		}
 		raw, err := c.doJSON(ctx, cred.Env, http.MethodPost, "/portfolio/events/orders", nil, norm.Payload, cred)
-		return raw, extractOrderID(raw), err
+		if err != nil {
+			return raw, "", fmt.Errorf("client_order_id=%s: %w", norm.Payload["client_order_id"], err)
+		}
+		id := extractOrderID(raw)
+		if id == "" {
+			return raw, "", fmt.Errorf("client_order_id=%s: missing order_id; reconcile before retrying", norm.Payload["client_order_id"])
+		}
+		return raw, id, nil
 
 	case "batch_place_orders":
 		rawList, ok := params["orders"].([]any)
@@ -1009,6 +1228,7 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 			return nil, "", fmt.Errorf("batch_place_orders supports at most %d orders per batch", maxBatchOrders)
 		}
 		orders := make([]map[string]any, 0, len(rawList))
+		seen := make(map[string]bool)
 		for i, item := range rawList {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -1018,10 +1238,15 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 			if err != nil {
 				return nil, "", fmt.Errorf("orders[%d]: %w", i, err)
 			}
+			cid := norm.Payload["client_order_id"].(string)
+			if seen[cid] {
+				return nil, "", fmt.Errorf("duplicate client_order_id at orders[%d]", i)
+			}
+			seen[cid] = true
 			orders = append(orders, norm.Payload)
 		}
 		raw, err := c.doJSON(ctx, cred.Env, http.MethodPost, "/portfolio/events/orders/batched", nil, map[string]any{"orders": orders}, cred)
-		return raw, extractOrderID(raw), err
+		return raw, extractOrderID(raw), batchError(raw, err, len(orders))
 
 	case "amend_order":
 		id := stringParam(params, "order_id")
@@ -1040,12 +1265,17 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 			"price": formatPriceDollars(price),
 			"count": formatCountFP(count),
 		}
-		if exp := stringParam(params, "expiration_ts"); exp != "" {
-			n, err := strconv.ParseInt(exp, 10, 64)
-			if err != nil || n <= 0 {
-				return nil, "", errors.New("expiration_ts must be a positive unix timestamp")
+		if err := setExpiration(params, body); err != nil {
+			return nil, "", err
+		}
+		if ei, ok := optionalIntParam(params, "exchange_index"); ok {
+			body["exchange_index"] = ei
+		}
+		if mt := stringParam(params, "market_ticker"); mt != "" {
+			if !reSafeTicker.MatchString(mt) {
+				return nil, "", errors.New("invalid market_ticker")
 			}
-			body["expiration_ts"] = n
+			body["market_ticker"] = mt
 		}
 		raw, err := c.doJSON(ctx, cred.Env, http.MethodPost, "/portfolio/events/orders/"+url.PathEscape(id)+"/amend", nil, body, cred)
 		return raw, id, err
@@ -1072,6 +1302,15 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 			}
 			body["reduce_to"] = formatCountFP(reduceTo)
 		}
+		if ei, ok := optionalIntParam(params, "exchange_index"); ok {
+			body["exchange_index"] = ei
+		}
+		if mt := stringParam(params, "market_ticker"); mt != "" {
+			if !reSafeTicker.MatchString(mt) {
+				return nil, "", errors.New("invalid market_ticker")
+			}
+			body["market_ticker"] = mt
+		}
 		raw, err := c.doJSON(ctx, cred.Env, http.MethodPost, "/portfolio/events/orders/"+url.PathEscape(id)+"/decrease", nil, body, cred)
 		return raw, id, err
 
@@ -1080,7 +1319,21 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 		if !reSafeID.MatchString(id) {
 			return nil, "", errors.New("valid order_id is required")
 		}
-		raw, err := c.doJSON(ctx, cred.Env, http.MethodDelete, "/portfolio/events/orders/"+url.PathEscape(id), nil, nil, cred)
+		var q url.Values
+		if ei, ok := optionalIntParam(params, "exchange_index"); ok {
+			q = url.Values{}
+			q.Set("exchange_index", strconv.Itoa(ei))
+		}
+		if mt := stringParam(params, "market_ticker"); mt != "" {
+			if !reSafeTicker.MatchString(mt) {
+				return nil, "", errors.New("invalid market_ticker")
+			}
+			if q == nil {
+				q = url.Values{}
+			}
+			q.Set("market_ticker", mt)
+		}
+		raw, err := c.doJSON(ctx, cred.Env, http.MethodDelete, "/portfolio/events/orders/"+url.PathEscape(id), q, nil, cred)
 		return raw, id, err
 
 	case "batch_cancel_orders":
@@ -1100,7 +1353,7 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 			ids = append(ids, s)
 		}
 		raw, err := c.doJSON(ctx, cred.Env, http.MethodDelete, "/portfolio/events/orders/batched", nil, map[string]any{"ids": ids}, cred)
-		return raw, "", err
+		return raw, "", batchError(raw, err, len(ids))
 
 	case "cancel_all_orders":
 		q := url.Values{}
@@ -1116,9 +1369,46 @@ func (c *Client) CallTrade(ctx context.Context, cred *ParsedCredential, action s
 		raw, err := c.doJSON(ctx, cred.Env, http.MethodDelete, "/portfolio/events/orders", q, nil, cred)
 		return raw, "", err
 
+	case "transfer_shard":
+		norm, err := normalizeTransferShardParams(params, true)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := c.doJSON(ctx, cred.Env, http.MethodPost, "/portfolio/intra_exchange_instance_transfer", nil, norm.Payload, cred)
+		if err != nil {
+			return raw, "", fmt.Errorf("client_transfer_id=%s: %w", norm.ClientTransferID, err)
+		}
+		return raw, norm.ClientTransferID, nil
+
 	default:
 		return nil, "", fmt.Errorf("unsupported kalshi_trade action %q", action)
 	}
+}
+
+func batchError(raw json.RawMessage, err error, want int) error {
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Orders []struct {
+			Error    json.RawMessage `json:"error"`
+			OrderID  string          `json:"order_id"`
+			ClientID string          `json:"client_order_id"`
+		} `json:"orders"`
+	}
+	if json.Unmarshal(raw, &result) != nil || len(result.Orders) != want {
+		return errors.New("incomplete batch response; reconcile orders before retrying")
+	}
+	var failed []string
+	for i, item := range result.Orders {
+		if item.OrderID == "" || (len(item.Error) > 0 && string(item.Error) != "null") {
+			failed = append(failed, fmt.Sprintf("[%d] client_order_id=%s order_id=%s error=%.200s", i, item.ClientID, item.OrderID, item.Error))
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("batch failed %d/%d; reconcile before retrying: %s", len(failed), want, strings.Join(failed, ", "))
+	}
+	return nil
 }
 
 func extractOrderID(raw json.RawMessage) string {

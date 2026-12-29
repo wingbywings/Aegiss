@@ -413,9 +413,22 @@ func TestP0DeliveryListMetadata(t *testing.T) {
 	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content,created_at) VALUES ($1,1,$2,$3,'report-v1.md',$4,$5,now() - interval '1 hour')`, e.ID, goal1, f1, toolreceipt.Hash([]byte("v1")), []byte("v1"))
 	requireP0(t, err)
 
-	goal2, err := g.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "Deliver final report"}, 0, StateGoalOpen, "test")
+	next := "Deliver final report"
+	_, err = s.ReviseExploration(ctx, e.ID, ExplorationEdit{Expected: e.Revision, Goal: &next, Restart: true})
 	requireP0(t, err)
-	f2, err := g.RecordWorkerFact(attempt1, n1.ID, n1.Owner, map[string]any{"evidence": "r2"})
+	goal2, err := g.AddNode(ctx, NodeKindGoal, map[string]any{"summary": next}, 0, StateGoalOpen, "test")
+	requireP0(t, err)
+	_, err = g.AddNode(ctx, "intent", map[string]any{"summary": next}, 0, "open", "planner")
+	requireP0(t, err)
+	n2, err := g.ClaimNextIntent(ctx, "work#2")
+	requireP0(t, err)
+	if n2 == nil || n2.Revision != 2 {
+		t.Fatalf("missing second revision claim: %+v", n2)
+	}
+	attempt2 := WithExecution(ctx, n2.Revision, n2.AttemptID)
+	f2, err := g.RecordWorkerFact(attempt2, n2.ID, n2.Owner, map[string]any{"evidence": "r2"})
+	requireP0(t, err)
+	err = g.SetIntentState(attempt2, n2.ID, []string{"running"}, "done", "ok")
 	requireP0(t, err)
 	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content,created_at) VALUES ($1,2,$2,$3,'report-v2.md',$4,$5,now())`, e.ID, goal2, f2, toolreceipt.Hash([]byte("final")), []byte("final"))
 	requireP0(t, err)

@@ -894,6 +894,9 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	defer mu.Unlock()
 
 	cfg := m.Config()
+	if t.Signer && (t.Scope != ScopeEphemeral || t.ProjectID <= 0 || (t.ImageOverride != cfg.PolymarketImage && t.ImageOverride != cfg.WDKImage) || t.ImageOverride == "") {
+		return "", errors.New("invalid signer target")
+	}
 	effectiveImage := cfg.Image
 	if strings.TrimSpace(t.ImageOverride) != "" {
 		effectiveImage = strings.TrimSpace(t.ImageOverride)
@@ -908,7 +911,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	}
 
 	if info, err := m.docker.InspectContainer(ctx, name); err == nil {
-		if strings.TrimSpace(t.ImageOverride) != "" && info.Config.Image != effectiveImage {
+		if info.Config.Image != effectiveImage {
 			// Rebuild the container when the agent switches to/from a specialized image (e.g. wallet sandbox).
 			_ = m.docker.RemoveContainer(ctx, info.ID)
 		} else {
@@ -954,7 +957,19 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	}
 	if t.ProjectID > 0 {
 		localLib := cfg.LibraryRootFor(t.ProjectID)
-		if err := os.MkdirAll(localLib, 0o755); err != nil {
+		mkdirPerm := os.FileMode(0o755)
+		if t.Signer {
+			localLib = SignerMirrorRoot(cfg.DataDir, t.ProjectID)
+			parent := filepath.Dir(localLib)
+			if err := os.MkdirAll(parent, 0o700); err != nil {
+				return "", fmt.Errorf("prepare signer library parent: %w", err)
+			}
+			if err := os.Chmod(parent, 0o700); err != nil {
+				return "", fmt.Errorf("secure signer library parent: %w", err)
+			}
+			mkdirPerm = 0o700
+		}
+		if err := os.MkdirAll(localLib, mkdirPerm); err != nil {
 			return "", fmt.Errorf("prepare domain library mirror: %w", err)
 		}
 		hostLib := cfg.MapDataPathToHost(localLib)

@@ -27,7 +27,6 @@ func TestApprovalUpgradeFrom53(t *testing.T) {
 	}
 	s.Close()
 	if _, err = pool.ExecContext(ctx, approvalSchema53+`
- DELETE FROM public.schema_migrations WHERE version>=54;
  INSERT INTO public.approval_rules(name,priority,action,enabled) VALUES ('first',2,'deny',true),('last',99,'ask',false);
  INSERT INTO public.approval_rules(name,priority,action,tool_pattern) VALUES
  ('[内置] Git 强制推送需人工审批',15,'ask','Bash,shell_open,shell_send'),('old web rule',10,'allow','Bash');
@@ -35,6 +34,7 @@ func TestApprovalUpgradeFrom53(t *testing.T) {
  `); err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 54, 61)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -58,12 +58,12 @@ func TestApprovalAttemptUpgrade(t *testing.T) {
 	}
 	s.Close()
 	_, err = pool.ExecContext(ctx, mcpSchema57+`DROP TABLE public.approval_judge_attempts;
- DELETE FROM public.schema_migrations WHERE version>=55;
  INSERT INTO public.approval_requests(tool,status,audit)
  VALUES('Read','approved','{"model_fallback":true,"jev_id":"fixture","attempts":3,"input_tokens":42,"output_tokens":5}');`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 55, 61)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -84,12 +84,12 @@ func TestApprovalAttemptPhaseUpgradeFrom55(t *testing.T) {
 	s.Close()
 	if _, err := pool.ExecContext(ctx, mcpSchema57+`
  ALTER TABLE public.approval_judge_attempts DROP COLUMN phase;
- DELETE FROM public.schema_migrations WHERE version>=56;
  INSERT INTO public.approval_judge_attempts(review_id,attempt,reviewer,model,status,failure,latency_ms,input_tokens,output_tokens) VALUES
  ('local',1,'jev:fixture','','error','instance_unavailable',1,0,0),
  ('old',1,'jev:fixture','old','ok','',500,12,3);`); err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 56, 61)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,6 @@ func TestGlobalApprovalRulesUpgradeFrom59(t *testing.T) {
 	}
 	s.Close()
 	if _, err = pool.ExecContext(ctx, approvalSchema59+`
- DELETE FROM public.schema_migrations WHERE version>=60;
  INSERT INTO public.projects(name) VALUES ('A');
  INSERT INTO public.approval_rules(project_id,name,action,enabled,timeout_action,priority) VALUES
  (NULL,'global','allow',true,'allow',0),
@@ -120,6 +119,7 @@ func TestGlobalApprovalRulesUpgradeFrom59(t *testing.T) {
  INSERT INTO public.approval_requests(project_id,rule_id,tool,status) VALUES (1,3,'Read','pending');`); err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 60, 61)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

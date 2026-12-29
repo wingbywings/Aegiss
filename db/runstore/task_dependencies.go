@@ -168,7 +168,7 @@ func installArtifactCopies(ctx context.Context, tx *sql.Tx, exp *Exploration, co
 			return ErrDependencyImport
 		}
 		var body []byte
-		if err := tx.QueryRowContext(ctx, `SELECT content FROM public.domain_artifacts WHERE project_id=$1 AND id=$2 AND withdrawn_at IS NULL`, exp.ProjectID, d.ArtifactID).Scan(&body); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT content FROM public.domain_artifacts a WHERE project_id=$1 AND id=$2 AND withdrawn_at IS NULL AND `+ordinaryArtifactSQL, exp.ProjectID, d.ArtifactID).Scan(&body); err != nil {
 			return err
 		}
 		if len(body) != d.Size || fmt.Sprintf("%x", sha256.Sum256(body)) != d.Digest {

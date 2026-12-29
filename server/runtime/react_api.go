@@ -14,13 +14,19 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/agentrt"
+	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/guard"
 	"github.com/wingbywings/Aegiss/internal/intercept"
+	"github.com/wingbywings/Aegiss/internal/kalshi"
+	"github.com/wingbywings/Aegiss/internal/polymarket"
+	"github.com/wingbywings/Aegiss/internal/wdk"
 	"github.com/wingbywings/Aegiss/llmrec"
 	"github.com/wingbywings/Aegiss/sidequestion"
+	"github.com/wingbywings/Aegiss/skills"
 )
 
 func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
+	a.registerWorkbench(mux)
 	mux.HandleFunc("POST /api/v1/explorations/{id}/native-jobs", a.auth(a.withWorkspace(a.nativeJobs)))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/native-jobs", a.auth(a.nativeJobs))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/price-comparisons", a.auth(a.withWorkspace(a.priceComparisons)))
@@ -30,6 +36,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/explorations/{id}/revisions", a.auth(a.listRevisions))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/deliveries/{goal}/{fact}", a.auth(a.downloadDelivery))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals/{goal}/decision", a.auth(a.decideGoal))
+	mux.HandleFunc("GET /api/v1/projects/{project}/worker-trade-tools", a.auth(a.getWorkerTradeTools))
 	mux.HandleFunc("GET /api/v1/explorations", a.auth(a.listExplorations))
 	mux.HandleFunc("POST /api/v1/explorations", a.auth(a.withWorkspace(a.createExploration)))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/artifacts/import", a.auth(a.withWorkspace(a.importArtifacts)))
@@ -83,18 +90,19 @@ func (a *aegissAPI) listExplorations(w http.ResponseWriter, r *http.Request) {
 }
 
 type explorationRequest struct {
-	Dependencies []db.DependencyChoice `json:"dependencies,omitempty"`
-	Acceptance   db.Acceptance         `json:"acceptance,omitempty"`
-	upload       *taskUpload
-	ProjectID    int64  `json:"project_id"`
-	TaskID       *int64 `json:"task_id"`
-	Description  string `json:"description"`
-	Goal         string `json:"goal"`
-	MaxWorkers   int    `json:"max_workers"`
-	DeadlineUnix int64  `json:"deadline_unix"`
-	AutoStart    *bool  `json:"auto_start"`
-	OutputLocale string `json:"output_locale,omitempty"`
-	TurboMode    bool   `json:"turbo_mode,omitempty"`
+	Dependencies     []db.DependencyChoice `json:"dependencies,omitempty"`
+	Acceptance       db.Acceptance         `json:"acceptance,omitempty"`
+	upload           *taskUpload
+	ProjectID        int64  `json:"project_id"`
+	TaskID           *int64 `json:"task_id"`
+	Description      string `json:"description"`
+	Goal             string `json:"goal"`
+	MaxWorkers       int    `json:"max_workers"`
+	DeadlineUnix     int64  `json:"deadline_unix"`
+	AutoStart        *bool  `json:"auto_start"`
+	OutputLocale     string `json:"output_locale,omitempty"`
+	TurboMode        bool   `json:"turbo_mode,omitempty"`
+	RestrictedWrites bool   `json:"restricted_writes,omitempty"`
 }
 
 func requestLocale(r *http.Request) string {
@@ -122,11 +130,26 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.OutputLocale = agentrt.NormalizeLocale(req.OutputLocale)
 	}
+	if r.PathValue("project") != "" {
+		project, ok := aegissID(w, r, "project")
+		if !ok {
+			return
+		}
+		if req.ProjectID != 0 && req.ProjectID != project {
+			aegissError(w, 400, "project_mismatch")
+			return
+		}
+		req.ProjectID = project
+	}
 	if req.ProjectID == 0 {
 		req.ProjectID = queryProjectID(r)
 	}
 	if req.ProjectID <= 0 || strings.TrimSpace(req.Goal) == "" {
 		aegissError(w, http.StatusBadRequest, "project_id_and_goal_required")
+		return
+	}
+	if req.TurboMode && req.RestrictedWrites {
+		aegissError(w, http.StatusUnprocessableEntity, "restricted_writes_conflicts_with_turbo")
 		return
 	}
 	exp, err := a.launchExploration(r.Context(), req)
@@ -150,7 +173,10 @@ func (a *aegissAPI) launchExploration(ctx context.Context, req explorationReques
 	if err := validateAcceptance(req.Acceptance); err != nil {
 		return nil, err
 	}
-	exp, err := a.store.CreateExplorationWithFilesLocaleAndTurbo(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.TurboMode, req.Acceptance)
+	if req.TurboMode && req.RestrictedWrites {
+		return nil, errors.New("cannot enable turbo_mode when restricted_writes is true")
+	}
+	exp, err := a.store.CreateExplorationWithPolicy(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.TurboMode, req.RestrictedWrites, req.Acceptance)
 	b.finish(err == nil)
 	if err != nil {
 		return nil, err
@@ -167,6 +193,57 @@ func (a *aegissAPI) launchExploration(ctx context.Context, req explorationReques
 	return exp, nil
 }
 
+type explorationDetailResponse struct {
+	*db.Exploration
+	EnabledTradeTools      []string `json:"enabled_trade_tools"`
+	TradeWritesBlockReason string   `json:"trade_writes_block_reason,omitempty"`
+}
+
+func (a *aegissAPI) enabledWorkerTradeTools(ctx context.Context, projectID int64) []string {
+	out := make([]string, 0, 4)
+	if a.store == nil || projectID <= 0 {
+		return out
+	}
+	selection, err := a.store.EffectiveSessionTools(ctx, projectID, "worker")
+	if err != nil {
+		return out
+	}
+	grantedSkills, err := a.store.AgentSkills(ctx, projectID, "worker", 0)
+	if err != nil {
+		return out
+	}
+	enabledBuiltins := make(map[string]bool, len(grantedSkills))
+	for _, item := range grantedSkills {
+		if item.Builtin && item.Manifest.Name != "" {
+			enabledBuiltins[item.Manifest.Name] = true
+		}
+	}
+	for _, spec := range []struct {
+		tool  string
+		skill string
+	}{
+		{kalshi.TradeToolName, skills.KalshiName},
+		{polymarket.TradeToolName, skills.PolymarketName},
+		{wdk.TradeToolName, skills.TetherWDKName},
+		{wdk.WalletToolName, skills.TetherWDKName},
+	} {
+		if enabledBuiltins[spec.skill] && execution.SessionToolAllowed(selection, "worker", spec.tool) {
+			out = append(out, spec.tool)
+		}
+	}
+	return out
+}
+
+func (a *aegissAPI) getWorkerTradeTools(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	aegissJSON(w, http.StatusOK, map[string]any{
+		"enabled_trade_tools": a.enabledWorkerTradeTools(r.Context(), projectID),
+	})
+}
+
 func (a *aegissAPI) getExploration(w http.ResponseWriter, r *http.Request) {
 	id, ok := aegissID(w, r, "id")
 	if !ok {
@@ -181,7 +258,11 @@ func (a *aegissAPI) getExploration(w http.ResponseWriter, r *http.Request) {
 		aegissError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	aegissJSON(w, http.StatusOK, exp)
+	aegissJSON(w, http.StatusOK, explorationDetailResponse{
+		Exploration:            exp,
+		EnabledTradeTools:      a.enabledWorkerTradeTools(r.Context(), exp.ProjectID),
+		TradeWritesBlockReason: a.store.SensitiveWriteBlockReason(r.Context(), exp.ProjectID, exp.ID),
+	})
 }
 
 func (a *aegissAPI) updateExploration(w http.ResponseWriter, r *http.Request) {
@@ -281,7 +362,11 @@ func (a *aegissAPI) setExplorationTurbo(w http.ResponseWriter, r *http.Request) 
 		aegissStoreError(w, err)
 		return
 	}
-	aegissJSON(w, http.StatusOK, updated)
+	aegissJSON(w, http.StatusOK, explorationDetailResponse{
+		Exploration:            updated,
+		EnabledTradeTools:      a.enabledWorkerTradeTools(r.Context(), updated.ProjectID),
+		TradeWritesBlockReason: a.store.SensitiveWriteBlockReason(r.Context(), updated.ProjectID, updated.ID),
+	})
 }
 
 func (a *aegissAPI) addExplorationGoal(w http.ResponseWriter, r *http.Request) {

@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 
 import { usePanel, useText } from "./common";
 import { DomainAgents } from "./domain-agents";
+import { DomainExtensions } from "./domain-extensions";
 import { ProfileEditor } from "./domain-profile";
 import { MemoryAuditSettings } from "./memory-audit";
 import { InstanceSettings } from "./settings-panel";
@@ -384,6 +385,7 @@ export function DomainManager({ tab, project }: { tab: string; project: ProjectS
           <DomainName project={project} />
           <MCPVisibility project={project} />
           <ProfileEditor project={projectId} />
+          <DomainExtensions project={projectId} />
           <ModuleCard
             tone="rose"
             title={t("删除领域", "Delete domain")}

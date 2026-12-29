@@ -2,6 +2,8 @@
 
 import { type FormEvent, useState } from "react";
 
+import Link from "next/link";
+
 import { KeyRound, RefreshCw, ScrollText, Trash2 } from "lucide-react";
 
 import { useConsoleContext } from "@/components/console/console-shell";
@@ -52,7 +54,7 @@ export function OutboundMCP({ tab, focus, onChange }: { tab: string; focus: stri
 }
 
 function APITokens() {
-  const { projects } = useConsoleContext();
+  const { projects, projectId: activeProjectId } = useConsoleContext();
   const t = useText();
   const { data, status, refresh } = usePanel<{ items: APIToken[] }>("/api/v1/tokens");
   const [name, setName] = useState("");
@@ -115,6 +117,27 @@ function APITokens() {
         </Button>
       }
     >
+      <div className="space-y-1.5 rounded-lg border bg-muted/40 p-3 text-muted-foreground text-xs">
+        <p className="font-medium text-foreground">{t("两类对外接入令牌分工", "Two external access token types")}</p>
+        <p>
+          {t(
+            "• 控制类 API 令牌（aegiss_mcp_...）：在此签发，用于外部客户端读取资料、创建或控制任务，需开启对应领域的「允许外部 MCP 客户端访问」。",
+            "• Control-plane API tokens (aegiss_mcp_...): issued here to read domain resources, create, or control tasks; requires enabling external MCP access on the target domain.",
+          )}
+        </p>
+        <p>
+          {t(
+            "• 事件源令牌（ext_...）：在「领域管理 → 领域信息 → 事件扩展」签发，同一个令牌同时支持 MCP（仅暴露 emit_event 单工具）与 HTTP 投递，无需开放整个领域的 MCP 访问权限。",
+            "• Event extension tokens (ext_...): issued in Domain profile → Event extensions. One token works on both MCP (emit_event only) and HTTP without opening full-domain MCP access.",
+          )}{" "}
+          <Link
+            className="text-primary underline"
+            href={activeProjectId ? `/settings/?tab=domains&project=${activeProjectId}` : "/settings/?tab=domains"}
+          >
+            {t("前往事件扩展", "Go to event extensions")}
+          </Link>
+        </p>
+      </div>
       <form onSubmit={issue} className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_auto]">
         <label htmlFor="token-name" className="grid min-w-0 gap-1.5">
           {t("令牌名称", "Token name")}

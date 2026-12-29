@@ -95,9 +95,7 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 			}
 		}
 		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID), ProjectID: sbProjectID}
-		if m.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "mainagent", 0, skills.TetherWDKName) && sb.WDKImageReady(ctx) {
-			target.ImageOverride = sb.WDKImage()
-		} else if m.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "mainagent", 0, skills.BitgetWalletName) && sb.WalletImageReady(ctx) {
+		if m.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "mainagent", 0, skills.BitgetWalletName) && sb.WalletImageReady(ctx) {
 			target.ImageOverride = sb.WalletImage()
 		}
 		sb.Acquire(target)

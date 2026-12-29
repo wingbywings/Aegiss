@@ -1,0 +1,12 @@
+FROM golang:1.26-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/aegiss-monitor ./cmd/aegiss-monitor
+COPY internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -o /monitor ./cmd/aegiss-monitor
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /monitor /usr/local/bin/aegiss-monitor
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/aegiss-monitor"]

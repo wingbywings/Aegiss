@@ -123,8 +123,9 @@ func TestP15PlannerUpgrade(t *testing.T) {
  ALTER TABLE public.global_role_models DROP CONSTRAINT global_role_models_role_key_check,
  ADD CONSTRAINT global_role_models_role_key_check CHECK (role_key IN ('main','goals','planner','worker','auto','assistant','memory'));
  UPDATE public.global_role_models SET model='memory-only',version=4,model_locked=true WHERE role_key='memory';
- DELETE FROM public.schema_migrations WHERE version>=71;COMMIT;`)
+ COMMIT;`)
 	requireP0(t, err)
+	replayFixtureMigrations(t, ctx, pool, 71, 71)
 	upgraded, err := OpenAegiss(ctx, dsn)
 	requireP0(t, err)
 	defer upgraded.Close()

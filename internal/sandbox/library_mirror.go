@@ -185,7 +185,44 @@ func SyncDomainLibraryMirror(dataDir string, projectID int64, items []MirrorArti
 	unlock := lockLibraryMirror(projectID)
 	defer unlock()
 
+	var public, private []MirrorArtifact
+	for _, item := range items {
+		if item.Kind == "wallet" {
+			private = append(private, item)
+			continue
+		}
+		if strings.HasSuffix(strings.ToLower(item.Name), ".bgwkey") || strings.HasSuffix(strings.ToLower(item.SourcePath), ".bgwkey") || bytes.HasPrefix(item.Content, []byte("BGWKEY")) {
+			continue
+		}
+		public = append(public, item)
+	}
 	root := LibraryMirrorRoot(dataDir, projectID)
+	if _, err := syncMirror(root, projectID, public); err != nil {
+		return "", err
+	}
+	signer := SignerMirrorRoot(dataDir, projectID)
+	if len(private) > 0 {
+		parent := filepath.Dir(signer)
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(parent, 0o700); err != nil {
+			return "", err
+		}
+	}
+	if _, err := os.Stat(signer); len(private) > 0 || err == nil {
+		if _, err := syncMirror(signer, projectID, private); err != nil {
+			return "", err
+		}
+	}
+	return root, nil
+}
+
+func SignerMirrorRoot(dataDir string, projectID int64) string {
+	return filepath.Join(filepath.Clean(dataDir), "signer-library", strconv.FormatInt(projectID, 10))
+}
+
+func syncMirror(root string, projectID int64, items []MirrorArtifact) (string, error) {
 	byIDDir := filepath.Join(root, "by-id")
 	latestDir := filepath.Join(root, "latest")
 	textDir := filepath.Join(latestDir, ".text")
@@ -339,6 +376,9 @@ func RemoveDomainLibraryMirror(dataDir string, projectID int64) error {
 	}
 	unlock := lockLibraryMirror(projectID)
 	defer unlock()
+	if err := os.RemoveAll(SignerMirrorRoot(dataDir, projectID)); err != nil {
+		return err
+	}
 	return os.RemoveAll(LibraryMirrorRoot(dataDir, projectID))
 }
 

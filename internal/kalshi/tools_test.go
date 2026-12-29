@@ -112,3 +112,103 @@ func TestMultiAccountAmbiguityAndAudit(t *testing.T) {
 		t.Fatalf("unexpected audit event: %+v", ev)
 	}
 }
+
+func TestTurboRevokedBetweenCheckAndCall(t *testing.T) {
+	enabled := true
+	tool := NewTradeTool(ToolConfig{TurboCheck: func() bool { return enabled }})
+	raw := json.RawMessage(`{"action":"cancel_order","params":{"order_id":"demo"}}`)
+	ctx := context.Background()
+	if tool.CheckPermissions(ctx, raw, permission.Context{}).Behavior != permission.Allow {
+		t.Fatal("expected Turbo")
+	}
+	enabled = false
+	if tool.CheckPermissions(ctx, raw, permission.Context{}).Behavior != permission.Ask {
+		t.Fatal("expected approval")
+	}
+	out, _ := tool.Call(ctx, raw, nil)
+	data, _ := json.Marshal(out)
+	if !out.IsError || !strings.Contains(string(data), "Turbo") {
+		t.Fatalf("expected revocation, got %s", data)
+	}
+}
+
+type revokingResolver struct {
+	*fakeResolver
+	revoke func()
+}
+
+func (r revokingResolver) ResolveKalshiCredential(ctx context.Context, projectID, id, version int64) (*credential.Secret, error) {
+	secret, err := r.fakeResolver.ResolveKalshiCredential(ctx, projectID, id, version)
+	r.revoke()
+	return secret, err
+}
+
+func TestRecheckAfterAccountResolution(t *testing.T) {
+	account, secret := makeFakeAccount(t, 1, "demo", EnvDemo, "mock-credential")
+	for _, kind := range []string{"Turbo", "skill"} {
+		t.Run(kind, func(t *testing.T) {
+			enabled := true
+			cfg := ToolConfig{ProjectID: 7, DataDir: t.TempDir(), TurboMode: true,
+				Resolver:   revokingResolver{&fakeResolver{accounts: []AccountSummary{account}, secrets: map[int64][]byte{1: secret}}, func() { enabled = false }},
+				Client:     testClientWithServers(t, nil, nil, nil, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected trade") }),
+				Allowed:    func(context.Context) bool { return enabled || kind != "skill" },
+				TurboCheck: func() bool { return enabled || kind != "Turbo" }}
+			out, _ := NewTradeTool(cfg).Call(context.Background(), json.RawMessage(`{"action":"cancel_order","account":"demo","params":{"order_id":"demo"}}`), nil)
+			data, _ := json.Marshal(out)
+			if enabled || !out.IsError || !strings.Contains(string(data), "revoked") {
+				t.Fatalf("expected revocation after resolution, got %s", data)
+			}
+		})
+	}
+}
+
+func TestBatchOrderApprovalSummary(t *testing.T) {
+	a1, s1 := makeFakeAccount(t, 1, "kalshi-demo", EnvDemo, "demo-secret-key-1111")
+	res := &fakeResolver{accounts: []AccountSummary{a1}, secrets: map[int64][]byte{1: s1}}
+	tt := NewTradeTool(ToolConfig{ProjectID: 7, DataDir: t.TempDir(), Resolver: res})
+	batch := json.RawMessage(`{"action":"batch_place_orders","account":"kalshi-demo","params":{"orders":[
+		{"ticker":"KXBTC-1","outcome":"yes","action":"buy","price":0.40,"count":5},
+		{"ticker":"KXETH-1","outcome":"no","action":"buy","price":0.60,"count":10}
+	]}}`)
+	dec := tt.CheckPermissions(context.Background(), batch, permission.Context{})
+	if dec.Behavior != permission.Ask || !strings.Contains(dec.Message, "orders=2") || !strings.Contains(dec.Message, "total_max_cost=$8.00") || !strings.Contains(dec.Message, "KXBTC-1") || !strings.Contains(dec.Message, "KXETH-1") {
+		t.Fatalf("unexpected batch approval summary: %+v", dec)
+	}
+}
+
+func TestTransferShardApprovalAndAudit(t *testing.T) {
+	a1, s1 := makeFakeAccount(t, 1, "kalshi-demo", EnvDemo, "demo-secret-key-1111")
+	res := &fakeResolver{
+		accounts: []AccountSummary{a1},
+		secrets:  map[int64][]byte{1: s1},
+	}
+	client := testClientWithServers(t,
+		nil, nil, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/trade-api/v2/portfolio/intra_exchange_instance_transfer" {
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		},
+	)
+	dataDir := t.TempDir()
+	tt := NewTradeTool(ToolConfig{ProjectID: 7, DataDir: dataDir, Client: client, Resolver: res})
+	raw := json.RawMessage(`{"action":"transfer_shard","account":"kalshi-demo","params":{"source_exchange_shard":0,"destination_exchange_shard":2,"amount_usd":2.5,"client_transfer_id":"txfer-demo-01"}}`)
+	dec := tt.CheckPermissions(context.Background(), raw, permission.Context{})
+	if dec.Behavior != permission.Ask || !strings.Contains(dec.Message, "[KALSHI DEMO]") || !strings.Contains(dec.Message, "shard=0->2") || !strings.Contains(dec.Message, "amount=$2.50 (25000 centicents)") {
+		t.Fatalf("unexpected transfer approval decision: %+v", dec)
+	}
+
+	out, err := tt.Call(context.Background(), raw, nil)
+	if err != nil || out.IsError {
+		t.Fatalf("transfer_shard call failed: %v %+v", err, out)
+	}
+	store := wallet.NewAuditStore(dataDir, 0)
+	page, err := store.Query(7, wallet.AuditFilter{Action: "kalshi_transfer_shard"})
+	if err != nil || page.Total != 1 {
+		t.Fatalf("expected 1 kalshi_transfer_shard audit record, got total=%d err=%v", page.Total, err)
+	}
+	if page.Items[0].OrderID != "txfer-demo-01" {
+		t.Fatalf("expected OrderID=txfer-demo-01, got %q", page.Items[0].OrderID)
+	}
+}

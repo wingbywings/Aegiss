@@ -242,7 +242,7 @@ func (e Engine) browserEnabled(ctx context.Context, project int64, role db.Agent
 	if err != nil || settings["playwright_cli"].Disabled || settings["use_skill"].Disabled {
 		return false
 	}
-	item, err := e.Store.EnabledBuiltinSkill(ctx, role, "playwright-cli")
+	item, err := e.Store.EnabledBuiltinSkill(ctx, project, role, "playwright-cli")
 	if err != nil {
 		return false
 	}

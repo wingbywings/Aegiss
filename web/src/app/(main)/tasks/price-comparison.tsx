@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { useLocale } from "@/lib/locale";
 import { runtimeFetch } from "@/lib/runtime-api";
+import { usdt } from "@/lib/usdt";
 
 import { showExternalAgents } from "./m4-ui";
 
@@ -209,9 +210,7 @@ export function PriceComparison({ id, revision, active }: { id: number; revision
                 <p className="text-muted-foreground">
                   {r.result.model} · {r.result.elapsed_ms} ms ·{" "}
                   {Object.values(r.result.usage).reduce((a, b) => a + b, 0)} tokens ·{" "}
-                  {r.result.cost_micros == null
-                    ? t("费用未知", "Unpriced")
-                    : r.result.cost_micros + t(" 微单位", " microunits")}
+                  {r.result.cost_micros == null ? t("费用未知", "Unpriced") : usdt(r.result.cost_micros)}
                 </p>
               )}
               {r.state === "done" && r.result?.verified && (

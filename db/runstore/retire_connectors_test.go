@@ -39,7 +39,7 @@ func TestRetireConnectorsFrom61(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if _, err = pool.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version>=62;
+	if _, err = pool.ExecContext(ctx, `
  INSERT INTO runner_invites(project_id,label,token_hash,expires_at) SELECT id,'old','abc',now()+interval '1 day' FROM projects;
  INSERT INTO managed_runners(project_id,label,token_hash,hello) SELECT id,'old','abc','{}' FROM projects;
  INSERT INTO managed_operations(project_id,run_id,attempt_id,generation,operation,digest,operation_ref,request,state,lease_until,expires_at)
@@ -48,6 +48,7 @@ func TestRetireConnectorsFrom61(t *testing.T) {
  SELECT project_id,id,revision,'old','manual','abc','test',1,'k','executing',now()+interval '1 hour' FROM runs;`); err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 62, 62)
 	upgraded, err := OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

@@ -155,7 +155,6 @@ func TestRetireMCPCatalogsFrom56(t *testing.T) {
 	}
 	s.Close()
 	_, err = pool.ExecContext(ctx, mcpSchema57+`
- DELETE FROM public.schema_migrations WHERE version>=57;
  INSERT INTO public.mcp_servers(name,transport,url) VALUES ('shared','http','https://example.org/mcp');
  INSERT INTO public.mcp_servers(project_id,name,transport,env) SELECT id,'shared','stdio','{"TOKEN":"keep"}' FROM public.projects;
  INSERT INTO public.domain_mcp_bindings SELECT project_id,id,'["worker"]' FROM public.mcp_servers WHERE project_id IS NOT NULL;
@@ -166,6 +165,7 @@ func TestRetireMCPCatalogsFrom56(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 57, 61)
 	upgraded, err := OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

@@ -22,16 +22,16 @@ import (
 
 type skillCandidateView struct {
 	db.SkillCandidate
-	Bindings        db.SkillBindings      `json:"bindings"`
-	Usage           db.SkillStats         `json:"usage"`
-	ReactCalls      int64                 `json:"react_calls"`
-	LastUsedAt      *time.Time            `json:"last_used_at,omitempty"`
-	LastAgent       string                `json:"last_agent,omitempty"`
-	BrowserCLIMode     string                `json:"browser_cli_mode,omitempty"`
-	BrowserExports     bool                  `json:"browser_exports,omitempty"`
-	BrowserCLIReady    bool                  `json:"browser_cli_ready,omitempty"`
-	WalletSandboxReady bool                  `json:"wallet_sandbox_ready,omitempty"`
-	WalletSandboxImage string                `json:"wallet_sandbox_image,omitempty"`
+	Bindings               db.SkillBindings      `json:"bindings"`
+	Usage                  db.SkillStats         `json:"usage"`
+	ReactCalls             int64                 `json:"react_calls"`
+	LastUsedAt             *time.Time            `json:"last_used_at,omitempty"`
+	LastAgent              string                `json:"last_agent,omitempty"`
+	BrowserCLIMode         string                `json:"browser_cli_mode,omitempty"`
+	BrowserExports         bool                  `json:"browser_exports,omitempty"`
+	BrowserCLIReady        bool                  `json:"browser_cli_ready,omitempty"`
+	WalletSandboxReady     bool                  `json:"wallet_sandbox_ready,omitempty"`
+	WalletSandboxImage     string                `json:"wallet_sandbox_image,omitempty"`
 	WDKSandboxReady        bool                  `json:"wdk_sandbox_ready,omitempty"`
 	WDKSandboxImage        string                `json:"wdk_sandbox_image,omitempty"`
 	PolymarketSandboxReady bool                  `json:"polymarket_sandbox_ready,omitempty"`
@@ -39,7 +39,7 @@ type skillCandidateView struct {
 	KalshiCredentialsReady bool                  `json:"kalshi_credentials_ready,omitempty"`
 	KalshiCredentialCount  int                   `json:"kalshi_credential_count,omitempty"`
 	State                  string                `json:"state"`
-	Issues          []resource.SkillIssue `json:"dependency_issues"`
+	Issues                 []resource.SkillIssue `json:"dependency_issues"`
 }
 
 func (a *aegissAPI) skillView(project int64, candidate db.SkillCandidate) skillCandidateView {
@@ -578,4 +578,38 @@ func (a *aegissAPI) agentSkills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	aegissResource(w, 200, data.Revision, data)
+}
+
+func (a *aegissAPI) skillPolicy(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	if r.Method == http.MethodPut {
+		var req struct {
+			Revision int      `json:"revision"`
+			Inherit  bool     `json:"inherit"`
+			Allowed  []string `json:"allowed"`
+		}
+		if !aegissDecode(w, r, &req) {
+			return
+		}
+		if !req.Inherit && req.Allowed == nil {
+			aegissError(w, 422, "missing_allowlist")
+			return
+		}
+		if req.Inherit {
+			req.Allowed = nil
+		}
+		if err := a.store.SaveProjectSkillPolicy(r.Context(), project, db.ProjectSkillPolicy{Revision: req.Revision, Allowed: req.Allowed}); err != nil {
+			aegissStoreError(w, err)
+			return
+		}
+	}
+	policy, err := a.store.ProjectSkillPolicy(r.Context(), project)
+	if err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, 200, policy)
 }

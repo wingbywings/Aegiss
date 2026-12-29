@@ -27,8 +27,7 @@ func TestM2HTTPResearchAndIsolation(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{
 		"title": "http series",
 		"scope": map[string]any{
-			"products": []map[string]string{{"id": "p1", "name": "One"}},
-			"metrics":  []map[string]string{{"id": "price", "name": "Price"}},
+			"objective": "Check the price of One",
 		},
 		"auto_start": false,
 	})

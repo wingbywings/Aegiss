@@ -3,10 +3,13 @@ package polymarket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/norma/permission"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/wallet"
 )
 
@@ -126,6 +129,237 @@ func TestToolRevokedGuard(t *testing.T) {
 		isErr, err := tool.call()
 		if err != nil || !isErr {
 			t.Fatalf("expected revoked %s tool to return IsError=true, got isErr=%v err=%v", tool.name, isErr, err)
+		}
+	}
+}
+
+func TestTurboRevokedBetweenCheckAndCall(t *testing.T) {
+	enabled := true
+	tool := NewTradeTool(ToolConfig{TurboCheck: func() bool { return enabled }})
+	raw := json.RawMessage(`{"action":"cancel_order","params":{"order_id":"demo"}}`)
+	ctx := context.Background()
+	if tool.CheckPermissions(ctx, raw, permission.Context{}).Behavior != permission.Allow {
+		t.Fatal("expected Turbo")
+	}
+	enabled = false
+	if tool.CheckPermissions(ctx, raw, permission.Context{}).Behavior != permission.Ask {
+		t.Fatal("expected approval")
+	}
+	out, _ := tool.Call(ctx, raw, nil)
+	data, _ := json.Marshal(out)
+	if !out.IsError || !strings.Contains(string(data), "Turbo") {
+		t.Fatalf("expected revocation, got %s", data)
+	}
+}
+
+func TestPublicIdentifiersSurviveRedaction(t *testing.T) {
+	id := "0x" + strings.Repeat("a", 64)
+	raw, _ := json.Marshal(map[string]string{"conditionId": id, "order_id": id, "private_key": id, "message": id})
+	got := redactResult(raw)
+	if strings.Count(got, id) != 2 || !strings.Contains(got, "REDACTED") {
+		t.Fatal(got)
+	}
+}
+
+func TestRecheckBeforeRunnerDispatch(t *testing.T) {
+	for _, kind := range []string{"Turbo", "skill"} {
+		t.Run(kind, func(t *testing.T) {
+			enabled := true
+			cfg := ToolConfig{DataDir: t.TempDir(), ProjectID: 7, TurboMode: true, OnUse: func() { enabled = false },
+				Runner: func(context.Context, RunnerRequest) (RunnerResponse, error) {
+					t.Fatal("unexpected dispatch")
+					return RunnerResponse{}, nil
+				},
+				Allowed:    func(context.Context) bool { return enabled || kind != "skill" },
+				TurboCheck: func() bool { return enabled || kind != "Turbo" }}
+			out, _ := NewTradeTool(cfg).Call(context.Background(), json.RawMessage(`{"action":"cancel_order","params":{"order_id":"demo"}}`), nil)
+			data, _ := json.Marshal(out)
+			if enabled || !out.IsError || !strings.Contains(string(data), "revoked") {
+				t.Fatalf("expected revocation before dispatch, got %s", data)
+			}
+		})
+	}
+}
+
+func TestParseDockerExecResult(t *testing.T) {
+	secretPK := "0x" + strings.Repeat("c", 64)
+	t.Run("preserves structured JSON error on nonzero exit and redacts secret", func(t *testing.T) {
+		res := sandbox.ExecResult{
+			ExitCode: 1,
+			Err:      errors.New("exit status 1"),
+			Output:   `{"ok":false,"action":"preview_order","error":"bad token private_key=` + secretPK + `"}` + "\n",
+		}
+		resp, err := parseDockerExecResult("preview_order", res)
+		if err != nil {
+			t.Fatalf("expected structured RunnerResponse, got err=%v", err)
+		}
+		if resp.OK || !strings.Contains(resp.Error, "bad token") {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+	t.Run("includes redacted snippet for non-JSON stderr crash", func(t *testing.T) {
+		res := sandbox.ExecResult{
+			ExitCode: 1,
+			Err:      errors.New("exit status 1"),
+			Output:   "TypeError: boom private_key=" + secretPK,
+		}
+		_, err := parseDockerExecResult("preview_order", res)
+		if err == nil || !strings.Contains(err.Error(), "TypeError: boom") || strings.Contains(err.Error(), secretPK) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	t.Run("preserves error when output empty", func(t *testing.T) {
+		res := sandbox.ExecResult{ExitCode: 1, Err: errors.New("exit status 1")}
+		_, err := parseDockerExecResult("preview_order", res)
+		if err == nil || !strings.Contains(err.Error(), "exit status 1") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	t.Run("timeout error", func(t *testing.T) {
+		res := sandbox.ExecResult{TimedOut: true, Err: context.DeadlineExceeded}
+		_, err := parseDockerExecResult("setup_approvals", res)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestRunnerTimeoutForAction(t *testing.T) {
+	for _, action := range []string{"setup_approvals", "fund_deposit_wallet", "withdraw_deposit_wallet", "wrap_pusd", "unwrap_pusd", "split", "merge", "redeem"} {
+		if got := runnerTimeoutForAction(action); got != 180*time.Second {
+			t.Fatalf("runnerTimeoutForAction(%q) = %v, want 180s", action, got)
+		}
+	}
+	for _, action := range []string{"wallet_status", "approvals_status", "preview_order", "place_limit_order"} {
+		if got := runnerTimeoutForAction(action); got != 60*time.Second {
+			t.Fatalf("runnerTimeoutForAction(%q) = %v, want 60s", action, got)
+		}
+	}
+}
+
+type fakeRelayerResolver struct {
+	cred *RelayerCredential
+	err  error
+}
+
+func (f fakeRelayerResolver) ResolvePolymarketRelayer(context.Context, int64) (*RelayerCredential, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.cred == nil {
+		return nil, nil
+	}
+	copy := *f.cred
+	return &copy, nil
+}
+
+func TestParseRelayerCredentialPayloadAndRedaction(t *testing.T) {
+	addr := "0x4b2B18ca720490839d1BCa2E5CfF3Eee745382B8"
+	if got, err := ParseRelayerCredentialPayload([]byte(`{"api_key":"rel_secret_12345","address":"` + addr + `"}`)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	} else if got.APIKey != "rel_secret_12345" || got.Address != addr {
+		t.Fatalf("unexpected parsed cred: %+v", got)
+	}
+	if got, err := ParseRelayerCredentialPayload([]byte(`{"api_key":"rel_secret_12345"}`)); err != nil || got.Address != "" {
+		t.Fatalf("expected optional address allowed, got %+v err=%v", got, err)
+	}
+	for _, bad := range []string{
+		``,
+		`not-json`,
+		`{"api_key":""}`,
+		`{"api_key":"bad key with space"}`,
+		`{"api_key":"rel_secret_12345","address":"not-an-address"}`,
+	} {
+		if _, err := ParseRelayerCredentialPayload([]byte(bad)); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
+	}
+
+	dataDir := t.TempDir()
+	const relKey = "relayer-super-secret-xyz987"
+	var seenKey, seenAddr string
+	resp, err := ExecuteRunner(context.Background(), ToolConfig{
+		ProjectID:       9,
+		DataDir:         dataDir,
+		RelayerResolver: fakeRelayerResolver{cred: &RelayerCredential{APIKey: relKey, Address: addr}},
+		Runner: func(_ context.Context, req RunnerRequest) (RunnerResponse, error) {
+			seenKey = req.RelayerAPIKey
+			seenAddr = req.RelayerAPIKeyAddress
+			return RunnerResponse{
+				OK:     false,
+				Action: req.Action,
+				Error:  "relayer rejected key " + relKey,
+				Data:   json.RawMessage(`{"echo":"` + relKey + `"}`),
+			}, errors.New("transport failed with " + relKey)
+		},
+	}, RunnerRequest{Mode: ModeTrade, Action: "setup_approvals", Params: map[string]any{"scope": "all"}})
+	if seenKey != relKey || seenAddr != addr {
+		t.Fatalf("resolver did not inject relayer creds: key=%q addr=%q", seenKey, seenAddr)
+	}
+	if strings.Contains(resp.Error, relKey) || strings.Contains(string(resp.Data), relKey) || (err != nil && strings.Contains(err.Error(), relKey)) {
+		t.Fatalf("relayer key leaked: resp.Error=%q resp.Data=%s err=%v", resp.Error, resp.Data, err)
+	}
+	store := wallet.NewAuditStore(dataDir, 0)
+	page, qerr := store.Query(9, wallet.AuditFilter{Page: 1, PageSize: 10})
+	if qerr != nil || page.Total != 1 {
+		t.Fatalf("audit query failed: total=%d err=%v", page.Total, qerr)
+	}
+	if strings.Contains(page.Items[0].Error, relKey) {
+		t.Fatalf("audit log leaked relayer key: %s", page.Items[0].Error)
+	}
+	rawParams, _ := json.Marshal(page.Items[0].Params)
+	if strings.Contains(string(rawParams), relKey) {
+		t.Fatalf("audit params leaked relayer key: %s", rawParams)
+	}
+}
+
+func TestPublicTxHashesSurviveRedaction(t *testing.T) {
+	txHash := "0x" + strings.Repeat("d", 64)
+	raw, _ := json.Marshal(map[string]any{
+		"tx_hash":   txHash,
+		"tx_hashes": []string{txHash},
+	})
+	got := redactResult(raw)
+	if strings.Count(got, txHash) != 2 {
+		t.Fatalf("expected tx_hash and tx_hashes preserved, got %s", got)
+	}
+}
+
+func TestTurboAllowsApprovalsAndWrap(t *testing.T) {
+	turbo := true
+	tool := NewTradeTool(ToolConfig{
+		TurboMode:  true,
+		TurboCheck: func() bool { return turbo },
+		Runner: func(context.Context, RunnerRequest) (RunnerResponse, error) {
+			t.Fatal("unexpected runner dispatch after revocation")
+			return RunnerResponse{}, nil
+		},
+	})
+	ctx := context.Background()
+	cases := []string{
+		`{"action":"setup_approvals","wallet_alias":"main"}`,
+		`{"action":"wrap_pusd","wallet_alias":"main","params":{"asset":"0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174","to":"0x1111111111111111111111111111111111111111","amount":"10"}}`,
+		`{"action":"unwrap_pusd","wallet_alias":"main","params":{"asset":"0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174","to":"0x1111111111111111111111111111111111111111","amount":"10"}}`,
+	}
+	for _, raw := range cases {
+		dec := tool.CheckPermissions(ctx, json.RawMessage(raw), permission.Context{})
+		if dec.Behavior != permission.Allow {
+			t.Fatalf("expected Allow under Turbo for %s, got %+v", raw, dec)
+		}
+	}
+	turbo = false
+	for _, raw := range cases {
+		dec := tool.CheckPermissions(ctx, json.RawMessage(raw), permission.Context{})
+		if dec.Behavior != permission.Ask {
+			t.Fatalf("expected Ask when Turbo disabled for %s, got %+v", raw, dec)
+		}
+		if strings.Contains(raw, `"asset"`) && (!strings.Contains(dec.Message, "asset=0x2791") || !strings.Contains(dec.Message, "to=0x1111")) {
+			t.Fatalf("approval message missing asset/to details: %q", dec.Message)
+		}
+		out, _ := tool.Call(ctx, json.RawMessage(raw), nil)
+		data, _ := json.Marshal(out)
+		if !out.IsError || !strings.Contains(string(data), "Turbo") {
+			t.Fatalf("expected revocation error for %s, got %s", raw, data)
 		}
 	}
 }

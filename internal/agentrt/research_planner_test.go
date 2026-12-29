@@ -28,11 +28,11 @@ func TestP15ResearchPlanner(t *testing.T) {
 	if out, err := run("跟踪 secret"); err != nil || out.Reply == "" || out.Draft != nil {
 		t.Fatal(out, err)
 	}
-	response = `{"reply":"核对","draft":{"title":"secret","subjects":["产品"],"metrics":["现价"]}}`
+	response = `{"reply":"核对","draft":{"title":"secret","objective":"跟踪产品现价"}}`
 	if out, err := run("跟踪 secret"); err != nil || out.Draft == nil || out.Draft.Title != "***" {
 		t.Fatal(out, err)
 	}
-	response = `{"reply":"核对","draft":{"title":"研究","subjects":["产品"],"metrics":["现价"],"interval":{"unit":"hours","every":6}}}`
+	response = `{"reply":"核对","draft":{"title":"研究","objective":"跟踪产品现价","interval":{"unit":"hours","every":6}}}`
 	if out, err := run("跟踪 secret"); err != nil || out.Draft == nil || out.Draft.Interval == nil || out.Draft.Interval.Unit != "hours" || out.Draft.Interval.Every != 6 {
 		t.Fatal(out, err)
 	}

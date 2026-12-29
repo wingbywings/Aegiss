@@ -113,16 +113,17 @@ type expRuntime struct {
 // LiveEngine drives event-driven exploration loops (debounced Planner + concurrent
 // Worker pool) for active explorations, emitting live updates via Broadcaster.
 type LiveEngine struct {
-	lifecycle   sync.RWMutex
-	discovery   discoveryQueue
-	store       *db.AegissStore
-	engine      atomic.Pointer[execution.Engine]
-	bc          *Broadcaster
-	transcripts *transcript.Store
-	coordinator *intercept.Coordinator
-	jevMu       sync.Mutex
-	jevFile     settings.File
-	compactor   *agentrt.Compactor
+	extensionWake chan struct{}
+	lifecycle     sync.RWMutex
+	discovery     discoveryQueue
+	store         *db.AegissStore
+	engine        atomic.Pointer[execution.Engine]
+	bc            *Broadcaster
+	transcripts   *transcript.Store
+	coordinator   *intercept.Coordinator
+	jevMu         sync.Mutex
+	jevFile       settings.File
+	compactor     *agentrt.Compactor
 
 	auditMu      sync.Mutex
 	auditProject int64
@@ -156,15 +157,16 @@ func NewLiveEngine(store *db.AegissStore, engine execution.Engine, bc *Broadcast
 		bc = NewBroadcaster()
 	}
 	le := &LiveEngine{
-		discovery:   discoveryQueue{wake: make(chan struct{}, 1), states: make(map[int64]discoveryState)},
-		store:       store,
-		bc:          bc,
-		transcripts: tx,
-		compactor:   agentrt.NewCompactor(nil, ""),
-		runtimes:    map[int64]*expRuntime{},
-		sideRuns:    map[*liveTurn]sidequestion.Parent{},
-		convRuns:    map[int64]*liveTurn{},
-		mainRuns:    map[int64]*liveTurn{},
+		extensionWake: make(chan struct{}, 1),
+		discovery:     discoveryQueue{wake: make(chan struct{}, 1), states: make(map[int64]discoveryState)},
+		store:         store,
+		bc:            bc,
+		transcripts:   tx,
+		compactor:     agentrt.NewCompactor(nil, ""),
+		runtimes:      map[int64]*expRuntime{},
+		sideRuns:      map[*liveTurn]sidequestion.Parent{},
+		convRuns:      map[int64]*liveTurn{},
+		mainRuns:      map[int64]*liveTurn{},
 	}
 	le.ApplyEngine(engine)
 	var seedErr error
@@ -889,7 +891,7 @@ func (le *LiveEngine) SetTurboMode(ctx context.Context, expID int64, enabled boo
 	le.SyncTurboMode(expID, enabled)
 	summary := "Operator disabled Turbo mode; trading operations follow default governance policies."
 	if enabled {
-		summary = "Operator enabled Turbo mode; authorized trading skills (tether-wdk, polymarket_trade, kalshi_trade) may execute autonomously within enabled tool permissions."
+		summary = "Operator enabled Turbo mode; explicitly granted execution tools may run autonomously within task authorization and enabled tool permissions."
 	}
 	le.emitExpActivity(context.Background(), expID, db.Activity{
 		Worker:  "operator",

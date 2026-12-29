@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
 import { type Cadence, cadenceLabel, type Interval } from "@/lib/research-brief";
 import { runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+import { decimalAmount, toMicros, usdt } from "@/lib/usdt";
 
 import { CadenceFields } from "./cadence";
 
@@ -452,6 +453,13 @@ export function ResearchAutomation({
     });
   }
   function save(fd: FormData) {
+    let budget: number;
+    try {
+      budget = toMicros(String(fd.get("micros")));
+    } catch {
+      setError(t("请填写 USDT 金额，最多 6 位小数。", "Enter a USDT amount with up to six decimals."));
+      return;
+    }
     const num = (key: string) => Number(fd.get(key));
     const baselineMode = String(fd.get("baseline") ?? "latest");
     const fixed = baselineMode === "fixed";
@@ -472,7 +480,7 @@ export function ResearchAutomation({
       limits: {
         calls: num("calls"),
         tokens: num("tokens"),
-        micros: num("micros"),
+        micros: budget,
         workers: num("workers"),
         concurrent: num("concurrent"),
         minutes: num("minutes"),
@@ -620,7 +628,7 @@ export function ResearchAutomation({
               [
                 ["calls", t("每期调用次数（0 不限）", "Calls per period (0 off)"), 80, 0, 10000],
                 ["tokens", t("每期 Token（0 不限）", "Tokens per period (0 off)"), 500000, 0, 1000000000],
-                ["micros", t("金额上限（微单位，0 不限）", "Cost cap (microunits, 0 off)"), 0, 0, 1000000000000],
+                ["micros", t("金额上限（USDT，0 不限）", "Cost cap (USDT, 0 off)"), 0, 0, 1000000000000],
                 ["minutes", t("最长运行分钟数（0 不限）", "Runtime (minutes, 0 off)"), 60, 0, 10080],
                 ["workers", t("每期 Worker 数", "Workers per task"), 2, 1, 16],
                 ["concurrent", t("领域自动任务上限", "Concurrent domain tasks"), 1, 1, 32],
@@ -631,11 +639,14 @@ export function ResearchAutomation({
                 <Input
                   id={`period-${key}`}
                   type="number"
+                  inputMode={key === "micros" ? "decimal" : undefined}
+                  placeholder={key === "micros" ? "0.00" : undefined}
                   required
                   min={min}
-                  max={max}
+                  max={key === "micros" ? max / 1000000 : max}
                   name={key}
-                  defaultValue={c?.limits[key] ?? value}
+                  step={key === "micros" ? 0.000001 : 1}
+                  defaultValue={key === "micros" ? decimalAmount(c?.limits.micros ?? 0) : (c?.limits[key] ?? value)}
                 />
               </label>
             ))}
@@ -752,10 +763,8 @@ export function ResearchAutomation({
               ? `${p.config.limits.tokens.toLocaleString()} tokens`
               : t("Token 不限", "Unlimited tokens")}{" "}
             · {p.config.limits.workers} Workers · {t("领域并发", "Domain concurrency")} {p.config.limits.concurrent} ·{" "}
-            {p.config.limits.micros > 0
-              ? p.config.limits.micros.toLocaleString() + t(" 微单位", " microunits")
-              : t("未设金额上限", "No cost cap")}{" "}
-            · {p.config.approval === "review" ? t("需复核", "Review required") : t("本人确认", "Manual approval")}
+            {p.config.limits.micros > 0 ? usdt(p.config.limits.micros) : t("未设金额上限", "No cost cap")} ·{" "}
+            {p.config.approval === "review" ? t("需复核", "Review required") : t("本人确认", "Manual approval")}
           </p>
         </div>
       ))}
@@ -859,9 +868,7 @@ export function ResearchAutomation({
                 · V{f.source_version_id} · {f.limits.calls > 0 ? `${f.calls}/${f.limits.calls}` : f.calls}{" "}
                 {t("次调用", "calls")} · {f.limits.tokens > 0 ? `${f.tokens}/${f.limits.tokens}` : f.tokens} tokens{" "}
                 {f.estimated > 0 ? t("（含预留）", "(incl. reserves)") : ""} ·{" "}
-                {f.cost_micros == null
-                  ? t("费用未知", "Cost unavailable")
-                  : f.cost_micros + t(" 微单位", " microunits")}
+                {f.cost_micros == null ? t("费用未知", "Cost unavailable") : usdt(f.cost_micros)}
               </p>
             )}
           </div>

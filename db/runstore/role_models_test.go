@@ -66,7 +66,7 @@ func TestGlobalRoleModelMigration(t *testing.T) {
  ALTER TABLE public.projects DROP COLUMN session_tools, DROP COLUMN session_tools_revision;
  DROP TABLE public.global_role_models;
  ALTER TABLE public.conversations DROP COLUMN instance_model_id;
- `+approvalSchema53+`DELETE FROM public.schema_migrations WHERE version>=43;
+ `+approvalSchema53+`
  INSERT INTO public.projects(name) VALUES ('A'),('B');
  INSERT INTO public.agent_roles(project_id,role_key,current_version)
  SELECT p.id,k,1 FROM public.projects p CROSS JOIN unnest(ARRAY['main','planner','worker','worker.1']) k;
@@ -78,6 +78,7 @@ func TestGlobalRoleModelMigration(t *testing.T) {
  COMMIT;`); err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 43, 76)
 	upgraded, err := OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -159,9 +160,10 @@ func TestGlobalRoleUpgradeFrom50(t *testing.T) {
 	DELETE FROM public.global_role_models WHERE role_key IN ('auto','assistant','goals','research_planner');
 	ALTER TABLE public.global_role_models DROP COLUMN session_tools, DROP COLUMN tools_revision;
 	UPDATE public.global_role_models SET model='existing',model_locked=true WHERE role_key='planner';
-	`+approvalSchema53+`DELETE FROM public.schema_migrations WHERE version>=51;`); err != nil {
+	`+approvalSchema53); err != nil {
 		t.Fatal(err)
 	}
+	replayFixtureMigrations(t, ctx, pool, 51, 71)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

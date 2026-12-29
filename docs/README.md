@@ -4,6 +4,7 @@
 
 ## 一、用户与运维指南
 
+- [V3 · 分阶段升级与验收](Aegiss/V3.md) · Git 成果库、统一任务、事件监控、模拟与一次性执行授权
 - [11 · ReAct 工作台指南](Aegiss/11-WebUI.md)：任务探索、独立对话、领域资料、成果库、知识图谱、技能/MCP 与系统配置操作说明
 - [15 · 部署、配置、备份与恢复](Aegiss/15-Deployment.md)：原生部署、Docker Compose、沙箱隔离、Playwright CLI、密钥加密与 `aegiss-recovery` 灾备恢复演练
 - [08 · 权限、凭据与项目隔离](Aegiss/08-PermissionsAndIsolation.md)：全局工具审批规则、Jev 模型复核与策略模拟、凭据存储与域隔离机制

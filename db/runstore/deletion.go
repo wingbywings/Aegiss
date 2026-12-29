@@ -43,7 +43,7 @@ func projectDeletionBlockers(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, project int64) (DeletionBlockers, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id AS task_id,0::bigint AS run_id FROM public.explorations WHERE project_id=$1 AND status='open'
-		UNION ALL SELECT task_id,id FROM public.runs WHERE project_id=$1 AND state NOT IN ('completed','failed','cancelled','partial')
+		UNION SELECT task_id,id FROM public.runs WHERE project_id=$1 AND state NOT IN ('completed','failed','cancelled','partial')
 		ORDER BY run_id,task_id`, project)
 	if err != nil {
 		return nil, err
@@ -85,6 +85,23 @@ func (s *AegissStore) DeleteExploration(ctx context.Context, id int64, hooks Del
 	}
 	if status == "open" {
 		return DeletionBlockers{{Task: id}}
+	}
+	// A parent with surviving executions also owns their accounting and history.
+	var installed bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.workbench_triggers') IS NOT NULL").Scan(&installed); err != nil {
+		return err
+	}
+	if installed {
+		var busy bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.workbench_triggers g LEFT JOIN public.research_fires f ON f.trigger_id=g.id WHERE g.root_id=$1 AND ((g.kind<>'manual' AND g.enabled) OR f.exploration_id IS NOT NULL))`, id).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return ErrAegissConflict
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM public.workbench_triggers WHERE root_id=$1", id); err != nil {
+			return err
+		}
 	}
 	if err := deleteOptionalExplorationResearch(ctx, tx, id); err != nil {
 		return err
@@ -256,7 +273,7 @@ const projectDeleteOrder = `
 	chat_threads credential_redaction_marks project_credentials mcp_document_approvals request_keys`
 
 func deleteProjectRows(ctx context.Context, tx *sql.Tx, id int64) error {
-	for _, table := range []string{"project_index_documents", "memory_embedding_chunks"} {
+	for _, table := range []string{"workbench_triggers", "project_index_documents", "memory_embedding_chunks"} {
 		var installed bool
 		if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", "public."+table).Scan(&installed); err != nil {
 			return err
