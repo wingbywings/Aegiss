@@ -76,6 +76,7 @@ type targetState struct {
 	activeRuns   int
 	lastActive   time.Time
 	stopWhenIdle bool
+	stopGen      uint64
 }
 
 type cachedStats struct {
@@ -440,8 +441,9 @@ func (m *Manager) lockFor(t Target) *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
-// Acquire increments the active run counter for target and clears any pending
-// stop-when-idle flag. Every Acquire must be paired with Release.
+// Acquire increments the active run counter for target. Every Acquire must be
+// paired with Release. Pending idle-stop is left intact so a late worker cannot
+// cancel a pause/complete stop; Resume/Start must call ClearIdleStop.
 func (m *Manager) Acquire(t Target) {
 	if m == nil || !t.Valid() {
 		return
@@ -455,10 +457,9 @@ func (m *Manager) Acquire(t Target) {
 	}
 	st.activeRuns++
 	st.lastActive = time.Now()
-	st.stopWhenIdle = false
 }
 
-// Release decrements activeRuns. If activeRuns hits 0 and MarkIdleStop was
+// Release decrements activeRuns. If activeRuns hits 0 and idle-stop was
 // requested (e.g. task paused/completed while finishing settlement), it stops
 // the container asynchronously.
 func (m *Manager) Release(t Target) {
@@ -466,6 +467,7 @@ func (m *Manager) Release(t Target) {
 		return
 	}
 	var shouldStop bool
+	var gen uint64
 	m.stateMu.Lock()
 	st := m.states[t.Key()]
 	if st != nil {
@@ -475,18 +477,12 @@ func (m *Manager) Release(t Target) {
 		st.lastActive = time.Now()
 		if st.activeRuns == 0 && st.stopWhenIdle {
 			shouldStop = true
-			st.stopWhenIdle = false
+			gen = st.stopGen
 		}
 	}
 	m.stateMu.Unlock()
 	if shouldStop && m.Enabled() && m.Config().AutoStopOnComplete {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := m.Stop(ctx, t); err != nil {
-				log.Printf("[sandbox] auto-stop %s failed: %v", t.Key(), err)
-			}
-		}()
+		go m.stopIfIdle(t, gen, "auto-stop")
 	}
 }
 
@@ -513,22 +509,19 @@ func (m *Manager) RequestIdleStop(t Target) {
 		return
 	}
 	var stopNow bool
+	var gen uint64
 	m.stateMu.Lock()
 	st := m.states[t.Key()]
-	if st == nil || st.activeRuns == 0 {
-		stopNow = true
-	} else {
-		st.stopWhenIdle = true
+	if st == nil {
+		st = &targetState{}
+		m.states[t.Key()] = st
 	}
+	st.stopWhenIdle = true
+	gen = st.stopGen
+	stopNow = st.activeRuns == 0
 	m.stateMu.Unlock()
 	if stopNow {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := m.Stop(ctx, t); err != nil {
-				log.Printf("[sandbox] idle-stop %s failed: %v", t.Key(), err)
-			}
-		}()
+		go m.stopIfIdle(t, gen, "idle-stop")
 	}
 }
 
@@ -539,9 +532,41 @@ func (m *Manager) ClearIdleStop(t Target) {
 	}
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
-	if st := m.states[t.Key()]; st != nil {
-		st.stopWhenIdle = false
+	st := m.states[t.Key()]
+	if st == nil {
+		st = &targetState{}
+		m.states[t.Key()] = st
 	}
+	st.stopWhenIdle = false
+	st.stopGen++
+}
+
+func (m *Manager) stopIfIdle(t Target, gen uint64, reason string) {
+	if m == nil || !m.Enabled() || !t.Valid() {
+		return
+	}
+	mu := m.lockFor(t)
+	mu.Lock()
+	defer mu.Unlock()
+	if !m.Config().AutoStopOnComplete {
+		return
+	}
+	m.stateMu.Lock()
+	st := m.states[t.Key()]
+	ok := st != nil && st.activeRuns == 0 && st.stopWhenIdle && st.stopGen == gen
+	m.stateMu.Unlock()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	name := m.Config().ContainerName(t)
+	if err := m.docker.StopContainer(ctx, name, 5); err != nil {
+		log.Printf("[sandbox] %s %s failed: %v", reason, t.Key(), err)
+		return
+	}
+	m.dropStatsCache(name)
+	m.evictContainerIP(name)
 }
 
 // StartBackgroundReaper periodically stops idle session containers.

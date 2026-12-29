@@ -351,6 +351,7 @@ func (le *LiveEngine) holdUncertainPause(rt *expRuntime, expID int64, cause stri
 			rt.cancelExec(agentrt.AbortUserPause)
 		}
 	}
+	le.stopTaskSandboxWhenIdle(expID)
 	le.notifyUncertainPause(context.Background(), exp, cause)
 	return true
 }

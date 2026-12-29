@@ -358,6 +358,44 @@ func (s *AegissStore) UpdateExplorationDetails(ctx context.Context, id int64, go
 	return r.Task, err
 }
 
+// SandboxOwnerIDs returns existing task and conversation sandbox owner IDs.
+// Session owners use the conv-<id> form mounted by chat sandboxes.
+func (s *AegissStore) SandboxOwnerIDs(ctx context.Context) (map[string]bool, map[string]bool, error) {
+	tasks := map[string]bool{}
+	sessions := map[string]bool{}
+	if s == nil || s.pool == nil {
+		return tasks, sessions, nil
+	}
+	taskRows, err := s.pool.QueryContext(ctx, `SELECT id FROM public.explorations`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer taskRows.Close()
+	for taskRows.Next() {
+		var id int64
+		if err := taskRows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		tasks[strconv.FormatInt(id, 10)] = true
+	}
+	if err := taskRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	sessionRows, err := s.pool.QueryContext(ctx, `SELECT id FROM public.conversations`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer sessionRows.Close()
+	for sessionRows.Next() {
+		var id int64
+		if err := sessionRows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		sessions["conv-"+strconv.FormatInt(id, 10)] = true
+	}
+	return tasks, sessions, sessionRows.Err()
+}
+
 func (s *AegissStore) GetExploration(ctx context.Context, id int64) (*Exploration, error) {
 	e, err := scanExploration(s.pool.QueryRowContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {

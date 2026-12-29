@@ -23,6 +23,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/guard"
 	"github.com/wingbywings/Aegiss/internal/intercept"
 	"github.com/wingbywings/Aegiss/internal/modelprovider"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/settings"
 	"github.com/wingbywings/Aegiss/llmrec"
 	"github.com/wingbywings/Aegiss/sidequestion"
@@ -214,6 +215,33 @@ func NewLiveEngine(store *db.AegissStore, engine execution.Engine, bc *Broadcast
 // Existing calls retain their provider and keep their event subscriptions.
 func (le *LiveEngine) ApplyEngine(engine execution.Engine) {
 	le.engine.Store(&engine)
+}
+
+func taskSandboxTarget(expID int64) sandbox.Target {
+	return sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(expID, 10)}
+}
+
+func (le *LiveEngine) taskSandbox() *sandbox.Manager {
+	if le == nil {
+		return nil
+	}
+	engine := le.engine.Load()
+	if engine == nil {
+		return nil
+	}
+	return engine.Sandbox
+}
+
+func (le *LiveEngine) stopTaskSandboxWhenIdle(expID int64) {
+	if sb := le.taskSandbox(); sb != nil {
+		sb.RequestIdleStop(taskSandboxTarget(expID))
+	}
+}
+
+func (le *LiveEngine) keepTaskSandbox(expID int64) {
+	if sb := le.taskSandbox(); sb != nil {
+		sb.ClearIdleStop(taskSandboxTarget(expID))
+	}
 }
 
 // PlannerPhase is a live snapshot, including for clients joining mid-round.
@@ -652,8 +680,10 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 		delete(le.runtimes, exp.ID)
 		le.mu.Unlock()
 		close(rt.done)
+		le.stopTaskSandboxWhenIdle(exp.ID)
 		return false
 	}
+	le.keepTaskSandbox(exp.ID)
 	exp = current
 	rt.turbo.Store(exp.TurboMode)
 	if isResearch {
@@ -788,6 +818,9 @@ func (le *LiveEngine) startRuntime(rootCtx context.Context, exp *db.Exploration,
 			delete(le.runtimes, exp.ID)
 		}
 		le.mu.Unlock()
+		if current, err := le.store.GetExploration(context.Background(), exp.ID); err == nil && (current == nil || current.Status != "open") {
+			le.stopTaskSandboxWhenIdle(exp.ID)
+		}
 		close(rt.done)
 	}()
 
@@ -947,6 +980,7 @@ func (le *LiveEngine) Pause(expID int64) error {
 		rt.execMu.Unlock()
 		rt.cancelExec(agentrt.AbortUserPause)
 	}
+	le.stopTaskSandboxWhenIdle(expID)
 	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "paused"})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "paused"})
 	return nil
@@ -956,6 +990,7 @@ func (le *LiveEngine) Resume(expID int64) error {
 	if err := le.store.SetExplorationStatus(context.Background(), expID, "open", ""); err != nil {
 		return err
 	}
+	le.keepTaskSandbox(expID)
 	le.mu.Lock()
 	rt := le.runtimes[expID]
 	le.mu.Unlock()
@@ -989,6 +1024,7 @@ func (le *LiveEngine) Cancel(expID int64, cause error) error {
 		rt.cancelExec(cause)
 		rt.cancel()
 	}
+	le.stopTaskSandboxWhenIdle(expID)
 	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "cancelled", Summary: cause.Error()})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "cancelled", Summary: cause.Error()})
 	return nil
@@ -1501,6 +1537,7 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 			}
 			le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "achieved", Summary: summary})
 			le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "achieved", Summary: summary})
+			le.stopTaskSandboxWhenIdle(expID)
 			rt.finalOnce.Do(func() { close(rt.finalDone) })
 			rt.cancel()
 			return

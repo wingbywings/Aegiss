@@ -469,6 +469,14 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 			return fmt.Errorf("initialize approvals: %w", err)
 		}
 		if engine.Sandbox != nil {
+			if engine.Sandbox.Enabled() && store != nil {
+				tasks, sessions, ownerErr := store.SandboxOwnerIDs(startup)
+				if ownerErr != nil {
+					log.Printf("[sandbox] list owners for reconcile: %v", ownerErr)
+				} else if recErr := engine.Sandbox.ReconcileOnStartup(startup, tasks, sessions); recErr != nil {
+					log.Printf("[sandbox] reconcile on startup: %v", recErr)
+				}
+			}
 			engine.Sandbox.StartBackgroundReaper(manager.liveCtx)
 		}
 		if recovered := manager.live.RecoverOpen(manager.liveCtx); recovered > 0 {
