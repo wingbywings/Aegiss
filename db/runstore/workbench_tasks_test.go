@@ -141,6 +141,12 @@ func TestContinuousTriggerLifecycleAndHandoff(t *testing.T) {
 	if !strings.Contains(run2.Description, "found candidate pair A") || !strings.Contains(run2.Description, "state.json") {
 		t.Fatalf("expected handoff & inherited files in description: %s", run2.Description)
 	}
+	var rootReq, run2Req string
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT requirements::text FROM public.exploration_requirements WHERE exploration_id=$1 AND revision=1 AND goal_id=0`, root.ID).Scan(&rootReq))
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT requirements::text FROM public.exploration_requirements WHERE exploration_id=$1 AND revision=1 AND goal_id=0`, run2.ID).Scan(&run2Req))
+	if run2Req != rootReq {
+		t.Fatalf("expected appended continuous context not to alter frozen root requirements: root=%s run2=%s", rootReq, run2Req)
+	}
 
 	// Same-lineage report authorization allows run2 to reference root.ID.
 	if _, err := s.RelatedReport(ctx, p, run2.ID, 0, root.ID); errors.Is(err, ErrReportUnauthorized) {

@@ -229,9 +229,7 @@ func TestContinuousInheritWithImportedDependency(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rootWS, "ledger.json"), []byte(`{"round":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetExplorationStatus(ctx, root.ID, "achieved", "done"); err != nil {
-		t.Fatal(err)
-	}
+	achieveRuntimeExploration(t, ctx, s, root.ID)
 
 	now := time.Now().UTC()
 	tr, err := s.SaveTaskTrigger(ctx, p.ID, root.ID, db.TriggerConfig{
