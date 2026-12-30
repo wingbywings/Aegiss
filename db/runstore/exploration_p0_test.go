@@ -235,6 +235,87 @@ func TestP0WriteReceiptStillPauses(t *testing.T) {
 		t.Fatal("write interrupt continued", cur)
 	}
 }
+
+func TestWorkerTimeoutTieredRecovery(t *testing.T) {
+	// 1. Local Write + non-read-only Bash on worker_timeout stay open with kind='inspect'.
+	t.Setenv("AEGISS_STRICT_TIMEOUT_PAUSE", "")
+	ctx, s, e := p0Task(t)
+	g := s.ExplorationGraph(e.ID)
+	_, n1 := p0Claim(t, ctx, g)
+	c1 := WithExecution(ctx, n1.Revision, n1.AttemptID)
+	wID, err := g.BeginReceipt(c1, n1.ID, "Write")
+	requireP0(t, err)
+	requireP0(t, g.FinishReceipt(c1, wID, "unknown", toolreceipt.Result{Target: "out.txt"}))
+	requireP0(t, g.SetIntentStateWithCause(c1, n1.ID, []string{"running"}, "exhausted", "timeout", "worker_timeout"))
+
+	cur, err := s.GetExploration(ctx, e.ID)
+	requireP0(t, err)
+	if cur.Status != "open" {
+		t.Fatalf("local Write timeout paused task: %+v", cur)
+	}
+	var kind string
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT kind FROM public.exploration_interrupts WHERE exploration_id=$1 AND event_id=$2`, e.ID, wID).Scan(&kind))
+	if kind != "inspect" {
+		t.Fatalf("Write timeout interrupt kind = %q, want inspect", kind)
+	}
+
+	_, n2 := p0Claim(t, ctx, g)
+	cmd := "python3 scan.py > out.txt"
+	recordBashCommand(t, g, n2, cmd)
+	c2 := WithExecution(ctx, n2.Revision, n2.AttemptID)
+	bID, err := g.BeginBashReceipt(c2, n2.ID, cmd)
+	requireP0(t, err)
+	requireP0(t, g.FinishReceipt(c2, bID, "unknown", toolreceipt.Result{Target: toolreceipt.Hash([]byte(cmd))}))
+	requireP0(t, g.SetIntentStateWithCause(c2, n2.ID, []string{"running"}, "exhausted", "timeout", "worker_timeout"))
+
+	cur, err = s.GetExploration(ctx, e.ID)
+	requireP0(t, err)
+	if cur.Status != "open" {
+		t.Fatalf("local Bash timeout paused task: %+v", cur)
+	}
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT kind FROM public.exploration_interrupts WHERE exploration_id=$1 AND event_id=$2`, e.ID, bID).Scan(&kind))
+	if kind != "inspect" {
+		t.Fatalf("Bash timeout interrupt kind = %q, want inspect", kind)
+	}
+
+	// 2. High-risk external write tools pause even on worker_timeout.
+	for _, tool := range []string{"kalshi_trade", "mcp:1:place_order"} {
+		ctx2, s2, e2 := p0Task(t)
+		g2 := s2.ExplorationGraph(e2.ID)
+		_, n := p0Claim(t, ctx2, g2)
+		c := WithExecution(ctx2, n.Revision, n.AttemptID)
+		rid, err := g2.BeginReceipt(c, n.ID, tool)
+		requireP0(t, err)
+		requireP0(t, g2.FinishReceipt(c, rid, "unknown", toolreceipt.Result{}))
+		requireP0(t, g2.SetIntentStateWithCause(c, n.ID, []string{"running"}, "exhausted", "timeout", "worker_timeout"))
+		got, err := s2.GetExploration(ctx2, e2.ID)
+		requireP0(t, err)
+		if got.Status != "paused" {
+			t.Fatalf("tool %s timeout did not pause task: %+v", tool, got)
+		}
+		var k string
+		requireP0(t, s2.pool.QueryRowContext(ctx2, `SELECT kind FROM public.exploration_interrupts WHERE exploration_id=$1 AND event_id=$2`, e2.ID, rid).Scan(&k))
+		if k != "pause" {
+			t.Fatalf("tool %s timeout interrupt kind = %q, want pause", tool, k)
+		}
+	}
+
+	// 3. Strict mode pauses local Write on worker_timeout as well.
+	t.Setenv("AEGISS_STRICT_TIMEOUT_PAUSE", "1")
+	ctx3, s3, e3 := p0Task(t)
+	g3 := s3.ExplorationGraph(e3.ID)
+	_, n3 := p0Claim(t, ctx3, g3)
+	c3 := WithExecution(ctx3, n3.Revision, n3.AttemptID)
+	rid3, err := g3.BeginReceipt(c3, n3.ID, "Write")
+	requireP0(t, err)
+	requireP0(t, g3.FinishReceipt(c3, rid3, "unknown", toolreceipt.Result{Target: "strict.txt"}))
+	requireP0(t, g3.SetIntentStateWithCause(c3, n3.ID, []string{"running"}, "exhausted", "timeout", "worker_timeout"))
+	got3, err := s3.GetExploration(ctx3, e3.ID)
+	requireP0(t, err)
+	if got3.Status != "paused" {
+		t.Fatalf("strict mode Write timeout did not pause task: %+v", got3)
+	}
+}
 func TestP0RecoveryPages(t *testing.T) {
 	ctx, s, e := p0Task(t)
 	p, err := s.CreateProject(ctx, "second", "second")

@@ -491,12 +491,12 @@ func TestDomainLibraryRead(t *testing.T) {
 		t.Fatal("agent may not read a withdrawn version")
 	}
 
-	// Non-task roles (e.g. research_planner) must not advertise source_task in domain_library schema.
-	conversation, err := s.CreateConversation(ctx, &a.ID, "research_planner", "test", nil)
+	// Non-task roles (e.g. auto) must not advertise source_task in domain_library schema.
+	conversation, err := s.CreateConversation(ctx, &a.ID, "auto", "test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chatCfg := AssemblyConfig{Store: s, ProjectID: a.ID, ConversationID: conversation.ID, AgentRole: "research_planner", WorkDir: t.TempDir()}
+	chatCfg := AssemblyConfig{Store: s, ProjectID: a.ID, ConversationID: conversation.ID, AgentRole: "auto", WorkDir: t.TempDir()}
 	chatTools, err := AssembleSessionTools(ctx, chatCfg)
 	if err != nil {
 		t.Fatal(err)

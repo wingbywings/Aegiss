@@ -110,14 +110,99 @@ func (fsys snapshotFS) pythonModuleReferences(name, module, dir string, args, wr
 			roots = append(roots, root)
 		}
 	}
-	refs, err := fsys.moduleEntryReferences(module, roots, generated)
+	refs, pkgDirs, err := fsys.moduleEntryReferences(module, roots, generated)
 	if err != nil {
 		return problem(err.Error())
+	}
+	if issue := fsys.pythonShadowArtifactProblem(roots, pkgDirs); issue != "" {
+		return problem(issue)
 	}
 	return refs
 }
 
-func (fsys snapshotFS) moduleEntryReferences(module string, roots []string, generated map[string]scriptReference) ([]scriptReference, error) {
+func (fsys snapshotFS) readDir(path string) ([]os.DirEntry, error) {
+	rel, err := fsys.relative(path)
+	if err != nil {
+		return nil, err
+	}
+	f, err := fsys.root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.ReadDir(-1)
+}
+
+func isPythonNativeOrBytecodeName(lower string) bool {
+	if strings.Contains(lower, ".so.") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(lower)) {
+	case ".pyc", ".pyo", ".so", ".pyd":
+		return true
+	}
+	return false
+}
+
+// pythonShadowArtifactProblem detects unreviewed bytecode caches (__pycache__),
+// precompiled Python bytecode/native extensions (.pyc/.pyo/.so/.pyd), and
+// implicit startup hooks (sitecustomize.py/usercustomize.py/*.pth) inside the
+// workspace search roots or target module directories.
+func (fsys snapshotFS) pythonShadowArtifactProblem(searchRoots, pkgDirs []string) string {
+	seenRoots := map[string]bool{}
+	for _, root := range searchRoots {
+		if root == "" {
+			continue
+		}
+		clean := filepath.Clean(root)
+		if seenRoots[clean] {
+			continue
+		}
+		seenRoots[clean] = true
+		entries, err := fsys.readDir(clean)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			lower := strings.ToLower(entry.Name())
+			if lower == "sitecustomize.py" || lower == "usercustomize.py" || strings.HasSuffix(lower, ".pth") {
+				return fmt.Sprintf("检测到 Python 隐式启动钩子 (%s)，无法仅凭目标源码确认实际执行内容", entry.Name())
+			}
+		}
+	}
+	seenDirs := map[string]bool{}
+	for _, dir := range pkgDirs {
+		if dir == "" {
+			continue
+		}
+		clean := filepath.Clean(dir)
+		if seenDirs[clean] {
+			continue
+		}
+		seenDirs[clean] = true
+		entries, err := fsys.readDir(clean)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			lower := strings.ToLower(name)
+			if lower == "__pycache__" && entry.IsDir() {
+				cacheEntries, cerr := fsys.readDir(filepath.Join(clean, name))
+				if cerr == nil && len(cacheEntries) > 0 {
+					return "检测到工作区存在未审查的 Python 预编译字节码 (__pycache__/*.pyc)，无法确认实际执行代码"
+				}
+				continue
+			}
+			if !entry.IsDir() && isPythonNativeOrBytecodeName(lower) {
+				return fmt.Sprintf("检测到工作区存在未审查的 Python 字节码或原生扩展 (%s)，无法确认实际执行代码", name)
+			}
+		}
+	}
+	return ""
+}
+
+func (fsys snapshotFS) moduleEntryReferences(module string, roots []string, generated map[string]scriptReference) ([]scriptReference, []string, error) {
 	exists := func(path string) bool {
 		if _, ok := generated[path]; ok {
 			return true
@@ -133,10 +218,11 @@ func (fsys snapshotFS) moduleEntryReferences(module string, roots []string, gene
 	}
 	parts := strings.Split(module, ".")
 	if len(parts) > 64 {
-		return nil, fmt.Errorf("Python 模块层级过深")
+		return nil, nil, fmt.Errorf("Python 模块层级过深")
 	}
 	for _, root := range roots {
 		var refs []scriptReference
+		pkgDirs := []string{root}
 		dir := root
 		matched := true
 		for i, part := range parts {
@@ -145,37 +231,38 @@ func (fsys snapshotFS) moduleEntryReferences(module string, roots []string, gene
 			if exists(init) {
 				refs = append(refs, reference(init))
 				dir = packageDir
+				pkgDirs = append(pkgDirs, dir)
 				if i == len(parts)-1 {
 					main := filepath.Join(dir, "__main__.py")
 					if !exists(main) {
-						return nil, fmt.Errorf("Python 模块 %s 缺少可读取的 __main__.py", module)
+						return nil, nil, fmt.Errorf("Python 模块 %s 缺少可读取的 __main__.py", module)
 					}
 					refs = append(refs, reference(main))
-					return refs, nil
+					return refs, pkgDirs, nil
 				}
 				continue
 			}
 			source := filepath.Join(dir, part+".py")
 			if exists(source) {
 				if i != len(parts)-1 {
-					return nil, fmt.Errorf("Python 模块 %s 的父模块不是可读取的包", module)
+					return nil, nil, fmt.Errorf("Python 模块 %s 的父模块不是可读取的包", module)
 				}
 				refs = append(refs, reference(source))
-				return refs, nil
+				return refs, pkgDirs, nil
 			}
 			// A regular parent package shadows later search roots even when the
 			// requested child is absent; do not substitute an unrelated module.
 			if len(refs) > 0 {
-				return nil, fmt.Errorf("无法定位 Python 模块 %s 的源码", module)
+				return nil, nil, fmt.Errorf("无法定位 Python 模块 %s 的源码", module)
 			}
 			matched = false
 			break
 		}
 		if matched {
-			return refs, nil
+			return refs, pkgDirs, nil
 		}
 	}
-	return nil, fmt.Errorf("无法定位 Python 模块 %s 的源码", module)
+	return nil, nil, fmt.Errorf("无法定位 Python 模块 %s 的源码", module)
 }
 
 func nativeInterpreterFile(path string) bool {

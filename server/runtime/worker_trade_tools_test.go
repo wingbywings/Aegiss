@@ -152,7 +152,7 @@ func TestWorkerTradeToolsEndpointAndExplorationDetail(t *testing.T) {
 		t.Fatalf("expected read_only_directive, got %q", detail.TradeWritesBlockReason)
 	}
 
-	restrictedExp, err := s.CreateExplorationWithFilesLocaleAndTurbo(ctx, p.ID, nil, "", "trade check", 1, 0, true, nil, "zh", false)
+	restrictedExp, err := s.CreateExplorationWithPolicy(ctx, p.ID, nil, "", "trade check", 1, 0, false, nil, "zh", false, true)
 	if err != nil {
 		t.Fatal(err)
 	}

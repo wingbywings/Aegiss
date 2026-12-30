@@ -142,7 +142,7 @@ func TestSummaryReportPromptRequirements(t *testing.T) {
 		"separate companion report file",
 		"final, decision-useful data",
 		"plain, human-friendly language",
-		"next_period_notes",
+		"save_continuity_state",
 	} {
 		if !strings.Contains(plannerDefaultPrompt, want) {
 			t.Fatalf("plannerDefaultPrompt missing %q", want)
@@ -165,16 +165,6 @@ func TestSummaryReportPromptRequirements(t *testing.T) {
 	} {
 		if !strings.Contains(mainAgentDefaultPrompt, want) {
 			t.Fatalf("mainAgentDefaultPrompt missing %q", want)
-		}
-	}
-	for _, want := range []string{
-		"plain-language main summary report",
-		"omits all process/intermediate data",
-		"final decision-useful data",
-		"separate companion report or next_period_notes",
-	} {
-		if !strings.Contains(researchPlanningPrompt, want) {
-			t.Fatalf("researchPlanningPrompt missing %q", want)
 		}
 	}
 	schemaRaw, err := json.Marshal(NewToolSet(nil, "planner").proveGoalTool().InputSchema())

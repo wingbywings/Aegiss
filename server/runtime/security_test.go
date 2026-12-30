@@ -3,6 +3,7 @@ package runtimeapi
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wingbywings/Aegiss/internal/execution"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
 
 func TestTrustProxyOriginAndHTTPS(t *testing.T) {
@@ -203,6 +205,63 @@ func TestSecurityHeaders(t *testing.T) {
 	for _, directive := range []string{"default-src 'self'", "object-src 'none'", "frame-ancestors 'self'"} {
 		if !strings.Contains(csp, directive) {
 			t.Errorf("UI CSP %q missing %q", csp, directive)
+		}
+	}
+}
+
+func TestNewAegissHandlerBlocksSandboxSourceIP(t *testing.T) {
+	dockerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_ping"):
+			_, _ = w.Write([]byte("OK"))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/networks/"):
+			_, _ = w.Write([]byte(`{"Name":"aegiss-sandbox","IPAM":{"Config":[{"Subnet":"172.30.0.0/16","Gateway":"172.30.0.1"}]}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/json"):
+			_ = json.NewEncoder(w).Encode([]any{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer dockerSrv.Close()
+
+	sb, err := sandbox.New(sandbox.Config{
+		Mode:        sandbox.ModeDocker,
+		DockerHost:  dockerSrv.URL,
+		Network:     "aegiss-sandbox",
+		InstanceID:  "sec-test",
+		DataDir:     t.TempDir(),
+		HostDataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sb.ReconcileOnStartup(t.Context(), map[string]bool{}, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewAegissHandler(execution.Engine{Sandbox: sb}, "test", nil, ResourceBindings{})
+
+	for _, path := range []string{"/api/health", "/api/v1/sessions", "/api/v1/mcp"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8585"+path, nil)
+		if path == "/api/health" {
+			req.Method = http.MethodGet
+		}
+		req.RemoteAddr = "172.30.0.5:54321"
+		req.Header.Set("X-Forwarded-For", "127.0.0.1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "sandbox_access_forbidden") {
+			t.Errorf("sandbox IP %s: got %d (%s), want 403 sandbox_access_forbidden", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, allowedAddr := range []string{"172.30.0.1:54321", "127.0.0.1:54321"} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8585/api/v1/projects", nil)
+		req.RemoteAddr = allowedAddr
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusForbidden && strings.Contains(rec.Body.String(), "sandbox_access_forbidden") {
+			t.Errorf("allowed IP %s was wrongly blocked as sandbox source", allowedAddr)
 		}
 	}
 }

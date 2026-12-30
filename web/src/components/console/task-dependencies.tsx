@@ -76,7 +76,7 @@ export function DependencyList({ items }: { items?: TaskDependency[] }) {
             {d.source_task && (zh ? " · 来源任务 #" : " · Source task #") + d.source_task}
           </span>
           <div className="text-muted-foreground text-xs">
-            {d.workspace_path || (zh ? "仅引用" : "Reference only")}
+            {d.workspace_path ? d.workspace_path : zh ? "仅引用" : "Reference only"}
             {d.inherit &&
               (d.latest
                 ? zh
@@ -95,13 +95,11 @@ export function DependencyList({ items }: { items?: TaskDependency[] }) {
 
 export function DependencyPicker({
   project,
-  research = false,
   value,
   onChange,
   disabled,
 }: {
   project: string;
-  research?: boolean;
   value: Selected[];
   onChange: (items: Selected[]) => void;
   disabled?: boolean;
@@ -208,7 +206,7 @@ export function DependencyPicker({
                               artifact_id: item.id,
                               item,
                               import: item.kind === "file",
-                              inherit: research,
+                              inherit: true,
                               latest: false,
                             },
                           ])
@@ -262,23 +260,21 @@ export function DependencyPicker({
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <span>{d.import ? t("导入工作区", "Import into workspace") : t("引用资料", "Reference material")}</span>
-            {research && (
-              <label className="flex items-center gap-1.5">
-                {t("后续期次", "Later periods")}
-                <select
-                  name="inheritArtifact"
-                  className="rounded-md border bg-background p-1.5"
-                  value={!d.inherit ? "none" : d.latest ? "latest" : "fixed"}
-                  onChange={(e) =>
-                    patch(d.artifact_id, { inherit: e.target.value !== "none", latest: e.target.value === "latest" })
-                  }
-                >
-                  <option value="fixed">{t("固定此版本", "Pin version")}</option>
-                  <option value="latest">{t("跟随同来源最新版", "Latest from same source")}</option>
-                  <option value="none">{t("不继承", "Do not inherit")}</option>
-                </select>
-              </label>
-            )}
+            <label className="flex items-center gap-1.5">
+              {t("后续轮次", "Later runs")}
+              <select
+                name="inheritArtifact"
+                className="rounded-md border bg-background p-1.5"
+                value={!d.inherit ? "none" : d.latest ? "latest" : "fixed"}
+                onChange={(e) =>
+                  patch(d.artifact_id, { inherit: e.target.value !== "none", latest: e.target.value === "latest" })
+                }
+              >
+                <option value="fixed">{t("固定此版本", "Pin version")}</option>
+                <option value="latest">{t("跟随同来源最新版", "Latest from same source")}</option>
+                <option value="none">{t("不继承", "Do not inherit")}</option>
+              </select>
+            </label>
           </div>
         </div>
       ))}

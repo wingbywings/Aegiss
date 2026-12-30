@@ -123,6 +123,11 @@ func serve(ctx context.Context, addr, data string, probe, pending bool, onRestar
 	for _, listener := range listeners {
 		defer listener.Close()
 	}
+	var actualListen []string
+	for _, listener := range listeners {
+		actualListen = append(actualListen, listener.Addr().String())
+	}
+	toolguard.SetProtectedLocalPorts(toolguard.CollectProtectedLocalPorts(strings.Join(actualListen, ","), dsn))
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	release, err := db.LockMaintenance(startup, dsn, false)
@@ -261,8 +266,17 @@ func listenHTTP(addr string) ([]net.Listener, error) {
 }
 
 func serveHTTP(ctx context.Context, listeners []net.Listener, schema int, handler http.Handler) error {
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sb := sandbox.Default(); sb != nil && sb.IsSandboxSourceIP(r.RemoteAddr) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"sandbox_access_forbidden"}`))
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
 	httpServer := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		Handler: guarded, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: time.Minute,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}

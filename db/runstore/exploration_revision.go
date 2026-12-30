@@ -152,6 +152,9 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 		e.MaxWorkers = in.Workers
 	}
 	if in.Restart {
+		if err = recordInterruptResume(ctx, tx, id, e.Revision); err != nil {
+			return out, err
+		}
 		e.Status = "open"
 	}
 	out.Replaced = goal != e.Goal || desc != e.Description || len(in.Constraints) > 0 || in.Files != nil || in.Unpin != nil
@@ -227,7 +230,11 @@ func (s *AegissStore) ReviseExploration(ctx context.Context, id int64, in Explor
 	if err != nil {
 		return out, err
 	}
-	return out, tx.Commit()
+	err = tx.Commit()
+	if err == nil && in.Restart {
+		s.ExplorationGraph(id).notifyPause()
+	}
+	return out, err
 }
 
 func archiveRevision(ctx context.Context, tx *sql.Tx, id int64) error {

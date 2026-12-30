@@ -12,7 +12,11 @@ import { useConsoleContext } from "@/components/console/console-shell";
 import { moduleToneClass } from "@/components/console/detail-layout";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl } from "@/components/console/session-todos-dialog";
-import { SIDE_QUESTION_DIALOG_CLASS, SideQuestionWorkspace } from "@/components/console/side-question-workspace";
+import {
+  SIDE_QUESTION_DIALOG_CLASS,
+  SideQuestionWorkspace,
+  SideTrigger,
+} from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
@@ -77,14 +81,11 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
   const [agents, setAgents] = useState<ChatAgent[]>([]);
   const defaultAgent = projectId ? "auto" : "assistant";
   const [agentKey, setAgentKey] = useState(initialAgent ? initialAgent : defaultAgent);
-  const custom = agentKey !== "assistant" && agentKey !== "auto" && agentKey !== "research_planner";
+  const custom = agentKey !== "assistant" && agentKey !== "auto";
   const chosenAgent = agents.find((agent) => agent.key === agentKey);
   const [modelOverride, setModelOverride] = useState<string | null>(null);
   const agentModel = chosenAgent?.llm_profile_id?.toString() ?? "";
-  const role =
-    agentKey === "auto" || agentKey === "assistant" || agentKey === "research_planner"
-      ? chatRoles[agentKey]
-      : undefined;
+  const role = agentKey === "auto" || agentKey === "assistant" ? chatRoles[agentKey] : undefined;
   const modelKey = role?.locked ? "" : (modelOverride ?? agentModel);
   const selectedModel = models.find((m) => m.key === modelKey);
   const missingModel = (!!modelKey && !selectedModel) || (!!role?.locked && !role.model);
@@ -322,22 +323,16 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
 
   function agentLabel(conv: Conversation) {
     if (conv.agent_kind === "auto") return `${cCopy.expert} · @auto`;
-    if (conv.agent_kind === "research_planner") return `${cCopy.researchPlanner} · @research_planner`;
     if (conv.agent_kind === "assistant") return `${cCopy.assistant} · @assistant`;
     return `${conv.agent_name ? `${conv.agent_name} · ` : ""}@${conv.agent_key}`;
   }
 
-  let agentHint: string = cCopy.assistantHint;
-  if (agentKey === "auto") agentHint = cCopy.expertHint;
-  else if (agentKey === "research_planner") agentHint = cCopy.researchPlannerHint;
+  const agentHint: string = agentKey === "auto" ? cCopy.expertHint : cCopy.assistantHint;
   const conversations = items.map((c) => {
     // A replay can start before the latest model returned by the list.
     const live = liveModels[c.id];
     const model = live && live.id > (c.model_activity_id ?? 0) ? live.model : c.last_model;
-    const binding =
-      c.agent_kind === "auto" || c.agent_kind === "assistant" || c.agent_kind === "research_planner"
-        ? chatRoles[c.agent_kind]
-        : undefined;
+    const binding = c.agent_kind === "auto" || c.agent_kind === "assistant" ? chatRoles[c.agent_kind] : undefined;
     const preset = binding?.locked
       ? binding.model
       : (models.find((m) =>
@@ -355,21 +350,17 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
   const current = conversations.find((c) => c.id === selectedId);
   const showAutoEmpty =
     !!current && current.agent_kind === "auto" && loaded && !activities.length && !hasMore && !historyError;
-  const showResearchPlannerEmpty =
-    !!current && current.agent_kind === "research_planner" && loaded && !activities.length && !hasMore && !historyError;
   let bodyContent = null;
   if (current) {
     if (!loaded && !activities.length && !historyError) {
       bodyContent = <p className="py-8 text-center text-muted-foreground text-sm">{copy.loading}</p>;
-    } else if (showAutoEmpty || showResearchPlannerEmpty) {
-      const examples = showResearchPlannerEmpty
-        ? [cCopy.researchExample1, cCopy.researchExample2]
-        : [cCopy.taskExample, cCopy.toolExample];
+    } else if (showAutoEmpty) {
+      const examples = [cCopy.taskExample, cCopy.toolExample];
       bodyContent = (
         <div className="mx-auto flex max-w-md flex-col gap-2 py-10 text-sm">
           <h3 className="mb-2 flex items-center gap-2 font-medium">
             <Bot className="size-5" />
-            {showResearchPlannerEmpty ? cCopy.researchPlanner : cCopy.expert}
+            {cCopy.expert}
           </h3>
           {examples.map((text) => (
             <button
@@ -434,7 +425,6 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
                   </option>
                 )}
                 {projectId && <option value="auto">{cCopy.expert} · @auto</option>}
-                {projectId && <option value="research_planner">{cCopy.researchPlanner} · @research_planner</option>}
                 <option value="assistant">{cCopy.assistant} · @assistant</option>
                 {agents.map((a) => (
                   <option key={a.key} value={a.key}>
@@ -562,9 +552,7 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
                     <Files className="mr-1.5 size-3.5" />
                     {cCopy.filesTitle}
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => setShowSide(true)}>
-                    {cCopy.sideTitle}
-                  </Button>
+                  <SideTrigger busy={running} open={() => setShowSide(true)} />
                 </div>
               </div>
               <div className="shrink-0">
@@ -694,7 +682,17 @@ function DomainChat({ projectId, initialAgent }: { projectId: string; initialAge
               {current ? ` · ${current.title}` : ""}
             </DialogTitle>
           </DialogHeader>
-          {current && <SideQuestionWorkspace key={current.id} mode="conversation" targetId={current.id} />}
+          {current && (
+            <SideQuestionWorkspace
+              key={current.id}
+              mode="conversation"
+              targetId={current.id}
+              onDraft={(text) => {
+                setMessage((old) => [old, text].filter(Boolean).join("\n"));
+                setShowSide(false);
+              }}
+            />
+          )}
           <DialogFooter className="mx-0 mb-0 shrink-0 border-violet-200/70 border-t px-5 py-3 dark:border-violet-400/20">
             <Button type="button" variant="outline" onClick={() => setShowSide(false)}>
               {locale === "zh" ? "关闭" : "Close"}

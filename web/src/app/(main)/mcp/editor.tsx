@@ -235,7 +235,7 @@ export function MCPDialog({ server, close, saved }: { server?: MCPServer; close:
             {server && (
               <div className="space-y-1.5">
                 <p className="font-medium">
-                  {server.transport} · {server.url || t("本地命令", "Local command")}
+                  {server.transport} · {server.url ? server.url : t("本地命令", "Local command")}
                 </p>
                 <select
                   className={selectClass}

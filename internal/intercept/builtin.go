@@ -119,10 +119,44 @@ func systemRules() []*db.ApprovalRule {
 	}}
 }
 
+func supplyChainOptionalRules() []*db.ApprovalRule {
+	return []*db.ApprovalRule{
+		{
+			Name:           "[可选] Python 不安全反序列化（pickle / marshal / yaml）",
+			ToolPattern:    "Bash,shell_open,shell_send,Write,Edit,MultiEdit",
+			ArgPattern:     `(?i)\b(?:c?|_)?pickle\.loads?\s*\(|\bmarshal\.loads?\s*\(|\byaml\.(?:unsafe_load|full_load|load)\s*\(|\bshelve\.open\s*\(|\b(?:dill|cloudpickle)\.loads?\s*\(`,
+			Message:        "检测到可能执行任意代码的 Python 反序列化调用，请改用 pickletools.dis / yaml.safe_load 等静态安全解析或人工确认",
+			Action:         "ask",
+			Enabled:        false,
+			Priority:       75,
+			TimeoutEnabled: true,
+			TimeoutSeconds: 600,
+			TimeoutAction:  "deny",
+			MatchType:      "regex",
+			ToolMatch:      "glob",
+		},
+		{
+			Name:           "[可选] 高危 Git 恢复与不可信包安装/原生扩展编译",
+			ToolPattern:    "Bash,shell_open,shell_send",
+			ArgPattern:     `(?i)\bgit[-_]dumper\b|\bpip3?\s+install\b[^|\n&;]*(?:--extra-index-url|--index-url|--find-links|\bgit\+|\s-e\s|\s\.(?:/|\s|$)|\s/(?:workspace|tmp)/)|\bpython3?\s+setup\.py\b|\b(?:gcc|clang|g\+\+|cc)\b[^|\n&;]*-shared\b`,
+			Message:        "检测到 git-dumper、自定义源/本地路径包安装、setup.py 或原生共享库编译，请确认来源可信",
+			Action:         "ask",
+			Enabled:        false,
+			Priority:       75,
+			TimeoutEnabled: true,
+			TimeoutSeconds: 600,
+			TimeoutAction:  "deny",
+			MatchType:      "regex",
+			ToolMatch:      "glob",
+		},
+	}
+}
+
 func BuiltinApprovalRules() []*db.ApprovalRule {
 	rules := append(originalRules(), standardRules()...)
 	rules = append(rules, optionalRules()...)
-	return append(rules, systemRules()...)
+	rules = append(rules, systemRules()...)
+	return append(rules, supplyChainOptionalRules()...)
 }
 func EnsureBuiltinApprovalRules(ctx context.Context, store *db.AegissStore) error {
 	if store == nil {
@@ -136,6 +170,7 @@ func EnsureBuiltinApprovalRules(ctx context.Context, store *db.AegissStore) erro
 		{"builtin_approval_rules_v2", standardRules()},
 		{"builtin_approval_rules_v3", optionalRules()},
 		{"builtin_approval_rules_v4", systemRules()},
+		{"builtin_approval_rules_v5", supplyChainOptionalRules()},
 	} {
 		for _, rule := range b.rules {
 			if err := ValidateRule(rule); err != nil {

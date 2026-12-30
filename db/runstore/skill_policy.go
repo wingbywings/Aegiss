@@ -145,8 +145,8 @@ func (s *AegissStore) SensitiveWritePolicy(ctx context.Context, project, task in
 	var restrictedWrites bool
 	var text string
 	err := s.pool.QueryRowContext(ctx, `SELECT e.status, e.restricted_writes,
- concat_ws(E'\n', e.goal, e.description, p.frozen_input #>> '{scope,objective}', p.frozen_input #>> '{scope,methodology}', p.extra_requirements)
- FROM public.explorations e LEFT JOIN public.research_periods p ON p.exploration_id=e.id WHERE e.project_id=$1 AND e.id=$2`, project, task).Scan(&status, &restrictedWrites, &text)
+ concat_ws(E'\n', e.goal, e.description)
+ FROM public.explorations e WHERE e.project_id=$1 AND e.id=$2`, project, task).Scan(&status, &restrictedWrites, &text)
 	if err != nil {
 		return false, "task_unavailable"
 	}
@@ -171,8 +171,8 @@ func (s *AegissStore) SensitiveWriteBlockReason(ctx context.Context, project, ta
 	var restrictedWrites bool
 	var text string
 	err := s.pool.QueryRowContext(ctx, `SELECT e.restricted_writes,
- concat_ws(E'\n', e.goal, e.description, p.frozen_input #>> '{scope,objective}', p.frozen_input #>> '{scope,methodology}', p.extra_requirements)
- FROM public.explorations e LEFT JOIN public.research_periods p ON p.exploration_id=e.id WHERE e.project_id=$1 AND e.id=$2`, project, task).Scan(&restrictedWrites, &text)
+ concat_ws(E'\n', e.goal, e.description)
+ FROM public.explorations e WHERE e.project_id=$1 AND e.id=$2`, project, task).Scan(&restrictedWrites, &text)
 	if err != nil {
 		return ""
 	}

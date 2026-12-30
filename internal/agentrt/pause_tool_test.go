@@ -38,7 +38,7 @@ func TestPlannerPromptRequiresLiveRecheckAfterResume(t *testing.T) {
 	for _, want := range []string{
 		"pause_for_operator",
 		"resume or server-restart",
-		"unchanged research_context",
+		"past conversation memory",
 		"live re-check",
 		"prove_goal",
 	} {

@@ -164,7 +164,7 @@ func (m *MainAgent) Chat(ctx context.Context, exp *db.Exploration, message strin
 		opts.SessionID = sessionID
 	}
 	configureSessionExtras(&opts, assembled.Selection, "mainagent", nil, m.cfg.NoaEnabled, m.cfg.DataDir, sessionID)
-	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, Role: "mainagent"}, m.cfg.Model, m.cfg.WindowTokens)
+	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{Revision: exp.Revision, TaskID: exp.ID, ExplorationID: exp.ID, Role: "mainagent"}, m.cfg.Model, m.cfg.WindowTokens)
 
 	s := agentcore.NewSession(opts)
 	defer s.Close()

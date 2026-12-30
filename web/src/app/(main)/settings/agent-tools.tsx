@@ -84,12 +84,12 @@ const labels: Record<string, string> = {
   inspect_platform: "查看平台配置",
   get_domain_overview: "查看领域概览",
   get_task_detail: "查看任务详情",
+  get_task_executions: "查看任务轮次历史",
+  configure_task_trigger: "配置持续运行触发器",
+  save_continuity_state: "保存跨轮交接状态",
   list_task_files: "列出任务文件",
   read_task_file: "读取任务文件",
   copy_task_files: "复制任务文件到会话",
-  list_research_series: "列出连续研究",
-  get_research_series: "查看连续研究详情",
-  create_research_series: "创建连续研究",
   polymarket_market: "Polymarket 公开行情与市场研究（只读）",
   polymarket_portfolio: "Polymarket 账户持仓与订单预览（只读）",
   polymarket_trade: "Polymarket 下单交易与链上操作（写操作）",
@@ -111,7 +111,6 @@ export function useRoleTitles(): Record<string, string> {
     worker: t("执行者（Worker）", "Worker"),
     auto: t("技术专家（Auto）", "Technical expert"),
     assistant: t("通用助手（Assistant）", "General assistant"),
-    research_planner: t("研究规划助手", "Research planning agent"),
     memory: t("记忆管理助手（Memory）", "Memory agent"),
   };
 }

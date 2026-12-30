@@ -613,3 +613,113 @@ func TestStatusWithStatsLocalAvailability(t *testing.T) {
 		t.Fatalf("expected available local status, got %+v", st)
 	}
 }
+
+func TestEnsureHardeningEnvReadonlyRootfsAndFallback(t *testing.T) {
+	var createCalls int
+	var capturedPayloads []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/aegiss-sbx-"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/networks/"):
+			_, _ = w.Write([]byte(`{"Name":"aegiss-sandbox","IPAM":{"Config":[{"Subnet":"172.30.0.0/16","Gateway":"172.30.0.1"}]}}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/containers/create"):
+			createCalls++
+			raw, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			_ = json.Unmarshal(raw, &payload)
+			capturedPayloads = append(capturedPayloads, payload)
+			if createCalls == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"forbidden container create payload: json: unknown field \"ReadonlyRootfs\""}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"cid-harden"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/cid-harden/json"):
+			_, _ = w.Write([]byte(`{"Id":"cid-harden","State":{"Running":true}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dc, err := newDockerClient(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	m := &Manager{
+		cfg: Config{
+			Mode:        ModeDocker,
+			Image:       "aegiss-sandbox:local",
+			Network:     "aegiss-sandbox",
+			DataDir:     dir,
+			HostDataDir: dir,
+			User:        "1000:1000",
+			InstanceID:  "hardeninst",
+			MemoryMB:    512,
+			CPUs:        1,
+			PidsLimit:   64,
+			ShmSizeMB:   64,
+			TmpSizeMB:   64,
+		},
+		docker:        dc,
+		states:        map[string]*targetState{},
+		statsCache:    map[string]cachedStats{},
+		statsInFlight: map[string]struct{}{},
+		ipMap:         map[string]ContainerIdentity{},
+	}
+	id, err := m.Ensure(t.Context(), Target{Scope: ScopeSession, OwnerID: "99"})
+	if err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if id != "cid-harden" || createCalls != 2 || len(capturedPayloads) != 2 {
+		t.Fatalf("unexpected fallback sequence: id=%q calls=%d", id, createCalls)
+	}
+	first := capturedPayloads[0]
+	envList, _ := first["Env"].([]any)
+	envSet := map[string]bool{}
+	for _, item := range envList {
+		if s, ok := item.(string); ok {
+			envSet[s] = true
+			if strings.HasPrefix(s, "PYTHONSAFEPATH=") {
+				t.Fatalf("must not set PYTHONSAFEPATH in sandbox env: %q", s)
+			}
+		}
+	}
+	for _, wantEnv := range []string{
+		"PYTHONPYCACHEPREFIX=/tmp/.aegiss-pycache",
+		"PYTHONDONTWRITEBYTECODE=1",
+		"GIT_CONFIG_COUNT=3",
+		"GIT_CONFIG_KEY_0=core.hooksPath",
+		"GIT_CONFIG_VALUE_0=/dev/null",
+		"GIT_CONFIG_KEY_1=core.fsmonitor",
+		"GIT_CONFIG_VALUE_1=false",
+		"GIT_CONFIG_KEY_2=protocol.file.allow",
+		"GIT_CONFIG_VALUE_2=user",
+	} {
+		if !envSet[wantEnv] {
+			t.Fatalf("missing required hardened env %q in %v", wantEnv, envList)
+		}
+	}
+	hc1, _ := first["HostConfig"].(map[string]any)
+	if ro, _ := hc1["ReadonlyRootfs"].(bool); !ro {
+		t.Fatalf("expected first create request to set ReadonlyRootfs=true, got %+v", hc1["ReadonlyRootfs"])
+	}
+	tmpfs, _ := hc1["Tmpfs"].(map[string]any)
+	if _, ok := tmpfs["/tmp"]; !ok {
+		t.Fatalf("missing /tmp tmpfs: %+v", tmpfs)
+	}
+	if v, ok := tmpfs["/var/tmp"].(string); !ok || !strings.Contains(v, "nosuid") || !strings.Contains(v, "nodev") {
+		t.Fatalf("missing hardened /var/tmp tmpfs: %+v", tmpfs)
+	}
+	hc2, _ := capturedPayloads[1]["HostConfig"].(map[string]any)
+	if _, exists := hc2["ReadonlyRootfs"]; exists {
+		t.Fatalf("expected fallback create request to drop ReadonlyRootfs, got %+v", hc2["ReadonlyRootfs"])
+	}
+}

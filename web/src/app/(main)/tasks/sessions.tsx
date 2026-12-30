@@ -20,7 +20,11 @@ import { ModuleBlock, moduleToneClass } from "@/components/console/detail-layout
 import { IntentControls } from "@/components/console/exploration-graph";
 import { MessageInput } from "@/components/console/message-input";
 import { SessionTodosControl, type TodoGroup } from "@/components/console/session-todos-dialog";
-import { SIDE_QUESTION_DIALOG_CLASS, SideQuestionWorkspace } from "@/components/console/side-question-workspace";
+import {
+  SIDE_QUESTION_DIALOG_CLASS,
+  SideQuestionWorkspace,
+  SideTrigger,
+} from "@/components/console/side-question-workspace";
 import { ActivityTranscript } from "@/components/console/transcript";
 import { TranscriptHistory } from "@/components/console/transcript-history";
 import { Button } from "@/components/ui/button";
@@ -183,6 +187,14 @@ export function Sessions({
     ? `#${historical.intent_id} ${historical.summary || t("历史执行者", "Historical worker")}`
     : undefined;
   const title = selected?.title ?? historicalTitle;
+  const sideLabel =
+    session === "planner"
+      ? t("询问规划者", "Ask Planner")
+      : session === "mainagent"
+        ? t("只读追问", "Read-only question")
+        : historical || active?.state === "stopped"
+          ? t("历史复盘", "Review history")
+          : t("询问执行者", "Ask Worker");
   const sessionTodos = summary.todos;
   const knownTodoKeys = new Set<string>();
   const allTodoGroups: TodoGroup[] = [];
@@ -362,7 +374,7 @@ export function Sessions({
           {history.items.map((item) => (
             <option value={String(item.intent_id)} key={`history-${item.intent_id}`}>
               [{stateLabel(item.state, locale)}] #{item.intent_id}{" "}
-              {item.summary || t("历史执行者", "Historical worker")} · {t("修订", "Rev")} {item.revision}
+              {item.summary ? item.summary : t("历史执行者", "Historical worker")} · {t("修订", "Rev")} {item.revision}
             </option>
           ))}
         </select>
@@ -524,15 +536,15 @@ export function Sessions({
                     <History className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
                       <span className="wrap-anywhere line-clamp-2">
-                        #{item.intent_id} {item.summary || t("历史执行者", "Historical worker")}
+                        #{item.intent_id} {item.summary ? item.summary : t("历史执行者", "Historical worker")}
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
                         {t("修订", "Rev")} {item.revision} · {taskAgentLabel(locale, item.owner)} ·{" "}
                         <AgentStatus state={item.state} />
                       </span>
-                      {(item.output || item.last_error || item.latest) && (
+                      {(Boolean(item.output) || Boolean(item.last_error) || Boolean(item.latest)) && (
                         <span className="mt-1 line-clamp-2 text-muted-foreground text-xs">
-                          {item.last_error || item.output || item.latest}
+                          {item.last_error ? item.last_error : item.output ? item.output : item.latest}
                         </span>
                       )}
                     </span>
@@ -587,11 +599,15 @@ export function Sessions({
             todos={activeTodos}
             groups={session === "all" ? allTodoGroups : undefined}
           />
-          {session !== "all" && (
-            <Button size="sm" variant="outline" onClick={() => setSide(true)}>
-              <CircleHelp />
-              {copy.tasks.tabSide}
-            </Button>
+          {session === "mainagent" ? (
+            <SideTrigger busy={running} open={() => setSide(true)} />
+          ) : (
+            (session === "planner" || active || historical) && (
+              <Button size="sm" variant="outline" onClick={() => setSide(true)}>
+                <CircleHelp />
+                {sideLabel}
+              </Button>
+            )
           )}
         </header>
         {error && (
@@ -699,15 +715,20 @@ export function Sessions({
         <DialogContent className={SIDE_QUESTION_DIALOG_CLASS} aria-describedby={undefined}>
           <DialogHeader className="shrink-0 border-violet-200/70 border-b px-5 py-4 pr-12 dark:border-violet-400/20">
             <DialogTitle className="min-w-0 wrap-anywhere leading-snug">
-              {copy.tasks.tabSide} · {title}
+              {sideLabel} · {title}
             </DialogTitle>
           </DialogHeader>
           <SideQuestionWorkspace
-            key={session}
+            key={`${task.id}/${session}/${task.revision}/${active?.attempt_id ?? historical?.attempt_id ?? 0}`}
             mode="exploration"
             targetId={task.id}
             intentId={active?.id ?? historical?.intent_id}
             role={session}
+            stateLabel={stateLabel}
+            onDraft={(text) => {
+              setInput((old) => [old, text].filter(Boolean).join("\n"));
+              choose("mainagent");
+            }}
           />
           <DialogFooter className="mx-0 mb-0 shrink-0 border-violet-200/70 border-t px-5 py-3 dark:border-violet-400/20">
             <Button type="button" variant="outline" onClick={() => setSide(false)}>

@@ -270,8 +270,8 @@ func TestBuiltinPredictionArbitrageUpgradeFromV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Manifest.Version != "3" {
-		t.Fatalf("prediction-arbitrage version = %q, want 3", got.Manifest.Version)
+	if got.Manifest.Version != "4" {
+		t.Fatalf("prediction-arbitrage version = %q, want 4", got.Manifest.Version)
 	}
 	if got.ReviewState != "enabled" {
 		t.Fatalf("prediction-arbitrage review_state = %q, want enabled", got.ReviewState)

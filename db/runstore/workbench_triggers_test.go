@@ -148,9 +148,4 @@ func TestTaskTriggerDependencyWithdrawalAndIsolation(t *testing.T) {
 	if f.State != "skipped" || f.Task != 0 || f.Reason != "dependency_unavailable" {
 		t.Fatal(f)
 	}
-	_, _, research, err := s.CreateResearch(ctx, ResearchStart{ProjectID: p, Title: "research", Scope: m2Scope(1)})
-	requireP0(t, err)
-	if _, err = s.SaveTaskTrigger(ctx, p, research.ID, cfg, now); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal("research task accepted", err)
-	}
 }

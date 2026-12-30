@@ -25,6 +25,16 @@ type Memory struct {
 }
 
 type ContextInfo struct {
+	Truncated       bool     `json:"truncated,omitempty"`
+	LookupFailed    bool     `json:"lookup_failed,omitempty"`
+	Revision        int64    `json:"revision,omitempty"`
+	AttemptID       int64    `json:"attempt_id,omitempty"`
+	Historical      bool     `json:"historical,omitempty"`
+	MissingSnapshot bool     `json:"missing_snapshot,omitempty"`
+	ReadFailed      bool     `json:"read_failed,omitempty"`
+	Sources         []Source `json:"sources,omitempty"`
+
+	ReportAsOf           string `json:"report_as_of,omitempty"`
 	Phase                string `json:"phase,omitempty"`
 	AnswerModel          string `json:"answer_model,omitempty"`
 	RecentExchanges      int    `json:"recent_exchanges"`
@@ -303,7 +313,8 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 		return req, err
 	}
 	req.MaxTokens = outputBudget(req, options.OutputTokens)
-	base := llm.MessagesForAPI(req.Messages)
+	req.Tools = nil
+	base := observationMessages(req.Messages)
 	limit := inputBudget(snapshot, req.MaxTokens)
 	if force {
 		limit /= 2

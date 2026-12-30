@@ -3,19 +3,16 @@ package runstore
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
-
-	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
 var namedPrimary = regexp.MustCompile(`(?i)(?:\bprimary_report|主报告)\s*[:：=]\s*([^\s，。；,;]+\.(?:md|txt))\b`)
 
 // A non-nil index with no name explicitly disables the historical summary
 // fallback. Only ambiguous new settlements get this marker.
-func (g *EvidenceGraph) primaryReport(ctx context.Context, tx *sql.Tx, task int64, primary string, cited map[int64]bool, outputs []TaskReport) (*TaskReport, error) {
+func (g *EvidenceGraph) primaryReport(ctx context.Context, _ *sql.Tx, task int64, primary string, cited map[int64]bool, outputs []TaskReport) (*TaskReport, error) {
 	names := map[string]string{}
 	for f := range cited {
 		v := g.fields[f]
@@ -35,23 +32,6 @@ func (g *EvidenceGraph) primaryReport(ctx context.Context, tx *sql.Tx, task int6
 			}
 		}
 		return nil, &ProofGap{Code: "primary_missing", Message: fmt.Sprintf("missing verified primary report %q", primary), Action: "cite its current delivery fact"}
-	}
-	// Continuous research has an immutable server-generated report. Do not
-	// publish a checklist just because its proof closed the last open goal.
-	var id int64
-	var report string
-	err := tx.QueryRowContext(ctx, `SELECT v.id,v.report FROM public.research_versions v
- JOIN public.explorations e ON e.id=v.exploration_id AND e.revision=v.revision AND e.project_id=v.project_id
- JOIN public.research_periods p ON p.id=v.period_id AND p.exploration_id=e.id
- WHERE e.id=$1 AND v.status='validated' AND v.withdrawn_at IS NULL ORDER BY v.id DESC LIMIT 1`, task).Scan(&id, &report)
-	switch {
-	case err == nil:
-		if len(report) == 0 || len(report) > reportLimit {
-			return &TaskReport{Task: task}, nil
-		}
-		return &TaskReport{Task: task, ResearchVersion: id, Name: fmt.Sprintf("research-v%d.md", id), Digest: toolreceipt.Hash([]byte(report))}, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return nil, err
 	}
 	if len(outputs) == 1 {
 		return &outputs[0], nil

@@ -23,7 +23,12 @@ func (a *aegissAPI) listReceipts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	items, err := a.store.ExplorationGraph(id).Receipts(r.Context(), before)
+	graph := a.store.ExplorationGraph(id)
+	list := graph.Receipts
+	if r.URL.Query().Get("interrupt") == "pause" {
+		list = graph.PauseReceipts
+	}
+	items, err := list(r.Context(), before)
 	if err != nil {
 		aegissStoreError(w, err)
 		return
@@ -111,4 +116,31 @@ func (a *aegissAPI) decideGoal(w http.ResponseWriter, r *http.Request) {
 		a.broadcaster.PublishStatus(expStreamKey(id), StreamStatus{Status: "open"})
 	}
 	aegissJSON(w, 200, map[string]bool{"approved": *req.Approve})
+}
+
+func (a *aegissAPI) reviewReceipt(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	receipt, ok := aegissID(w, r, "receipt")
+	if !ok {
+		return
+	}
+	var req struct {
+		Revision int64 `json:"revision"`
+		Applied  *bool `json:"applied"`
+	}
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if req.Revision < 1 || req.Applied == nil {
+		aegissError(w, 422, "revision_and_observation_required")
+		return
+	}
+	if err := a.store.ExplorationGraph(id).ReviewInterrupt(r.Context(), req.Revision, receipt, *req.Applied); err != nil {
+		aegissStoreError(w, err)
+		return
+	}
+	aegissJSON(w, 200, map[string]bool{"reviewed": true})
 }

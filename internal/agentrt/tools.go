@@ -59,9 +59,10 @@ type ToolSet struct {
 	FactsWritten int
 	IntentsAdded int
 
-	killWork    func(intentID int64) error
+	killWork    func(intentID int64, reason string) error
 	steerWork   func(intentID int64, msg string) error
 	pauseTask   func(reason string) error
+	saveHandoff func(ctx context.Context, h db.TaskHandoff) error
 	notifyWake  func()
 	requireOpen func(context.Context) error
 
@@ -73,11 +74,12 @@ func NewToolSet(ts graphStore, worker string) *ToolSet {
 	return &ToolSet{ts: ts, worker: worker}
 }
 
-func (t *ToolSet) SetOwnerNode(id int64)                     { t.ownerNode = id }
-func (t *ToolSet) SetKillWork(fn func(int64) error)          { t.killWork = fn }
-func (t *ToolSet) SetSteerWork(fn func(int64, string) error) { t.steerWork = fn }
-func (t *ToolSet) SetPauseTask(fn func(string) error)        { t.pauseTask = fn }
-func (t *ToolSet) SetNotify(fn func())                       { t.notifyWake = fn }
+func (t *ToolSet) SetOwnerNode(id int64)                                         { t.ownerNode = id }
+func (t *ToolSet) SetKillWork(fn func(int64, string) error)                      { t.killWork = fn }
+func (t *ToolSet) SetSteerWork(fn func(int64, string) error)                     { t.steerWork = fn }
+func (t *ToolSet) SetPauseTask(fn func(string) error)                            { t.pauseTask = fn }
+func (t *ToolSet) SetSaveHandoff(fn func(context.Context, db.TaskHandoff) error) { t.saveHandoff = fn }
+func (t *ToolSet) SetNotify(fn func())                                           { t.notifyWake = fn }
 func (t *ToolSet) SetRequireOpen(fn func(context.Context) error) {
 	t.requireOpen = fn
 }
@@ -118,6 +120,9 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	}
 	if t.pauseTask != nil {
 		tools = append(tools, t.pauseForOperatorTool())
+	}
+	if t.saveHandoff != nil {
+		tools = append(tools, t.saveContinuityStateTool())
 	}
 	return tools
 }
@@ -989,16 +994,23 @@ func (t *ToolSet) killWorkerTool() actool.CoreTool {
 		Description: "Terminate an active worker running the specified intent_id.",
 		Schema: objSchema(map[string]any{
 			"intent_id": map[string]any{"type": "integer"},
+			"reason":    map[string]any{"type": "string", "description": "Optional audit category", "enum": []string{"duplicate", "capacity", "operator_request", "other"}},
 		}, "intent_id"),
 		Permissions: allowAll,
 		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var args struct {
-				IntentID int64 `json:"intent_id"`
+				IntentID int64  `json:"intent_id"`
+				Reason   string `json:"reason"`
 			}
 			if err := json.Unmarshal(in, &args); err != nil || args.IntentID <= 0 {
 				return actool.Errorf("valid intent_id required"), nil
 			}
-			if err := t.killWork(args.IntentID); err != nil {
+			switch args.Reason {
+			case "duplicate", "capacity", "operator_request", "other":
+			default:
+				args.Reason = ""
+			}
+			if err := t.killWork(args.IntentID, args.Reason); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			return jsonText(map[string]any{"killed": args.IntentID})
@@ -1053,6 +1065,44 @@ func (t *ToolSet) pauseForOperatorTool() actool.CoreTool {
 			t.PausedForOperator = true
 			t.PauseReason = reason
 			return jsonText(map[string]any{"paused": true, "reason": reason})
+		},
+	})
+}
+
+func (t *ToolSet) saveContinuityStateTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "save_continuity_state",
+		Description: "Save structured continuity handoff state for future runs of this task (whether product tracking, arbitrage pursuit, ongoing pentesting, or any long-running objective). Record cumulative progress, optional persistent_state JSON (ledger, discovered endpoints, tested hypotheses, open positions, etc.), next_actions for the next run, and goal_fulfilled=true ONLY when the long-term objective is permanently complete so continuous auto-follow-up should stop.",
+		Schema: objSchema(map[string]any{
+			"progress_summary": map[string]any{"type": "string", "description": "Cumulative progress and this run's key findings (1-4000 chars)."},
+			"persistent_state": map[string]any{"type": "object", "description": "Optional structured JSON state ledger (<= 16 KiB) carried forward to the next run."},
+			"next_actions":     map[string]any{"type": "string", "description": "Concrete priority items for the next run to follow up (<= 4000 chars)."},
+			"goal_fulfilled":   map[string]any{"type": "boolean", "description": "Set true ONLY when the overarching long-term objective is fully and permanently satisfied."},
+		}, "progress_summary"),
+		Permissions: allowAll,
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			if err := t.checkOpen(ctx); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			var args struct {
+				ProgressSummary string          `json:"progress_summary"`
+				PersistentState json.RawMessage `json:"persistent_state"`
+				NextActions     string          `json:"next_actions"`
+				GoalFulfilled   bool            `json:"goal_fulfilled"`
+			}
+			if err := json.Unmarshal(in, &args); err != nil || strings.TrimSpace(args.ProgressSummary) == "" {
+				return actool.Errorf("non-empty progress_summary is required"), nil
+			}
+			h := db.TaskHandoff{
+				ProgressSummary: args.ProgressSummary,
+				PersistentState: args.PersistentState,
+				NextActions:     args.NextActions,
+				GoalFulfilled:   args.GoalFulfilled,
+			}
+			if err := t.saveHandoff(ctx, h); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return jsonText(map[string]any{"saved": true, "goal_fulfilled": h.GoalFulfilled})
 		},
 	})
 }

@@ -239,6 +239,9 @@ type ContainerIdentity struct {
 }
 
 type ContainerInfo struct {
+	FinishedAt       string  `json:"finished_at,omitempty"`
+	OOMKilled        bool    `json:"oom_killed,omitempty"`
+	ExitCode         *int    `json:"exit_code,omitempty"`
 	Scope            Scope   `json:"scope"`
 	OwnerID          string  `json:"owner_id"`
 	OwnerTitle       string  `json:"owner_title,omitempty"`

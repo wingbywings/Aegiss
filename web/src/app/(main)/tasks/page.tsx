@@ -5,8 +5,19 @@ import { type FormEvent, Suspense, useCallback, useEffect, useRef, useState } fr
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { AlertTriangle, ArrowUpDown, ChevronRight, ListChecks, Plus, RefreshCw, Search, Zap } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  ChevronRight,
+  ListChecks,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Search,
+  Zap,
+} from "lucide-react";
 
+import { CadenceFields } from "@/components/console/cadence-fields";
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
 import { DeleteResource } from "@/components/console/delete-resource";
 import { TaskFilePicker, taskUploadError, useTaskAttachments } from "@/components/console/task-attachments";
@@ -16,14 +27,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import type { Cadence } from "@/lib/cadence";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
 import { type Exploration, getWorkerTradeTools, listExplorations, runtimeFetch } from "@/lib/runtime-api";
 import { createTaskWithFiles } from "@/lib/task-files";
 
-import { ResearchCreator } from "../research/create";
+import { ExtensionPicker } from "../settings/domain-extensions";
 import { AcceptanceFields, acceptanceFrom } from "./acceptance";
-import { ExecutionHistory, tasksURL, taskURL, type UnifiedTask } from "./execution-history";
+import type { TriggerConfig } from "./automation";
+import { ExecutionHistory, tasksURL, type UnifiedTask } from "./execution-history";
 import { stateLabel, TaskControls, TaskStatus } from "./task-controls";
 import { TaskDetail } from "./task-detail";
 
@@ -34,15 +47,19 @@ function TaskIndex({ project }: { project: string }) {
   const router = useRouter();
   const [items, setItems] = useState<UnifiedTask[] | null>(null);
   const [ordinary, setOrdinary] = useState(new Map<number, Exploration>());
-  const [research, setResearch] = useState(false);
   const [historyKey, setHistoryKey] = useState<string>();
-  const [kind, setKind] = useState("");
   const [restricted, setRestricted] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<"created_at" | "updated_at">("created_at");
   const [desc, setDesc] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [enableContinuity, setEnableContinuity] = useState(false);
+  const [contKind, setContKind] = useState<"continuous" | "schedule" | "event">("continuous");
+  const [contCadence, setContCadence] = useState<Cadence>({ weekday: 1, at: "09:00" });
+  const [contWorkspaceMode, setContWorkspaceMode] = useState<"inherit" | "clean">("inherit");
+  const [contCarryover, setContCarryover] = useState(true);
+  const [contActivateNow, setContActivateNow] = useState(true);
   const { files: attachments, change: setAttachments, error: invalid } = useTaskAttachments();
   const [deps, setDeps] = useState<Selected[]>([]);
   const [saving, setSaving] = useState(false);
@@ -110,41 +127,81 @@ function TaskIndex({ project }: { project: string }) {
         "#" + task.key.split(":")[1],
         exp?.goal,
         exp?.description,
-        task.kind === "research" ? "连续研究 continuous research" : "普通任务 react",
+        task.triggers.map((tr) => tr.type).join(" "),
         run?.turbo_mode ? "turbo" : "",
         run?.restricted_writes ? "限制写入 restricted writes" : "",
       ]
         .join(" ")
         .toLowerCase();
-      return (
-        (!kind || task.kind === kind) &&
-        (!filter || (run?.status || "waiting") === filter) &&
-        text.includes(query.trim().toLowerCase())
-      );
+      return (!filter || (run?.status || "waiting") === filter) && text.includes(query.trim().toLowerCase());
     })
     .sort((a, b) => (Date.parse(a[sort]) - Date.parse(b[sort])) * (desc ? -1 : 1));
   const href = (id: number) => `/tasks/?project=${project}&id=${id}`;
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const goal = String(data.get("goal")).trim();
     if (!goal || saving || invalid) return;
     setSaving(true);
     setFormError("");
     try {
       const minutes = Number(data.get("minutes"));
+      const workers = Number(data.get("workers"));
+      const triggers: TriggerConfig[] = [];
+      if (enableContinuity) {
+        const picker = form.elements.namedItem("extension_id");
+        const topic = picker instanceof HTMLSelectElement ? picker.selectedOptions[0]?.dataset.topic : undefined;
+        const contCalls = Number(data.get("cont_calls") || 80);
+        const contTokens = Number(data.get("cont_tokens") || 500000);
+        const contMinutes = Number(data.get("cont_minutes") || 60);
+        const tz =
+          String(data.get("cont_timezone") ?? "").trim() || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+        triggers.push({
+          kind: contKind,
+          extension_id: contKind === "event" ? Number(data.get("extension_id")) : undefined,
+          topic: contKind === "event" ? topic : undefined,
+          min_seconds: contKind === "event" ? Number(data.get("min_seconds") || 60) : undefined,
+          cooldown_seconds: contKind === "continuous" ? Number(data.get("cooldown_seconds") || 60) : undefined,
+          max_runs: contKind === "continuous" ? Number(data.get("max_runs") || 0) : undefined,
+          workspace_mode: contWorkspaceMode,
+          extra_instructions: String(data.get("cont_extra_instructions") ?? "").trim() || undefined,
+          interval: contKind === "schedule" && "unit" in contCadence ? contCadence : undefined,
+          schedule:
+            contKind === "schedule"
+              ? {
+                  timezone: tz,
+                  at: "weekday" in contCadence ? contCadence.at : "",
+                  weekdays: "weekday" in contCadence ? [contCadence.weekday] : [],
+                  window_minutes: 60,
+                  misfire: "latest",
+                }
+              : undefined,
+          limits: {
+            calls: contCalls,
+            tokens: contTokens,
+            micros: 0,
+            minutes: contMinutes,
+            workers: Math.min(Math.max(workers || 2, 1), 16),
+            concurrent: 1,
+          },
+          carryover: contCarryover,
+          turbo_mode: !restricted && turboMode,
+        });
+      }
       const exp = await createTaskWithFiles(
         {
           project_id: Number(project),
           dependencies: choices(deps),
           goal,
           description: String(data.get("description")).trim(),
-          max_workers: Number(data.get("workers")),
+          max_workers: workers,
           deadline_unix: minutes ? Math.floor(Date.now() / 1000) + minutes * 60 : 0,
           auto_start: true,
           turbo_mode: turboMode,
           restricted_writes: restricted,
           acceptance: acceptanceFrom(data),
+          ...(triggers.length ? { triggers, enable_triggers: contActivateNow } : {}),
         },
         attachments,
       );
@@ -158,14 +215,6 @@ function TaskIndex({ project }: { project: string }) {
       setSaving(false);
     }
   }
-  if (research)
-    return (
-      <ResearchCreator
-        project={project}
-        onCancel={() => setResearch(false)}
-        onCreated={(id) => router.push(`/research/?project=${project}&series=${id}`)}
-      />
-    );
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -175,9 +224,13 @@ function TaskIndex({ project }: { project: string }) {
           <span className="text-sm font-normal text-muted-foreground">{items?.length}</span>
         </h1>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => setResearch(true)}>
-            <Plus />
-            {t("新建连续研究", "New research series")}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => router.push(`/chat/?project=${encodeURIComponent(project)}&agent=auto`)}
+          >
+            <MessageSquare />
+            {t("对话规划 (@auto)", "Plan with @auto")}
           </Button>
           <Button size="sm" variant="outline" onClick={() => void reload()}>
             <RefreshCw />
@@ -190,12 +243,18 @@ function TaskIndex({ project }: { project: string }) {
               setDeps([]);
               setTurboMode(false);
               setRestricted(false);
+              setEnableContinuity(false);
+              setContKind("continuous");
+              setContCadence({ weekday: 1, at: "09:00" });
+              setContWorkspaceMode("inherit");
+              setContCarryover(true);
+              setContActivateNow(true);
               setCreating(true);
               setFormError("");
             }}
           >
             <Plus />
-            {t("新建普通任务", "New standard task")}
+            {t("新建任务", "New task")}
           </Button>
         </div>
       </header>
@@ -211,16 +270,6 @@ function TaskIndex({ project }: { project: string }) {
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <select
-          aria-label={t("任务类型", "Task type")}
-          className="h-9 rounded-md border bg-background px-3 text-sm"
-          value={kind}
-          onChange={(ev) => setKind(ev.target.value)}
-        >
-          <option value="">{t("全部类型", "All types")}</option>
-          <option value="react">{t("普通任务", "Standard")}</option>
-          <option value="research">{t("连续研究", "Continuous research")}</option>
-        </select>
         <select
           aria-label={t("状态", "Status")}
           className="h-9 rounded-md border bg-background px-3 text-sm"
@@ -284,14 +333,19 @@ function TaskIndex({ project }: { project: string }) {
               {visible.map((row) => {
                 const { task, exp } = row;
                 const latest = task.latest_execution;
-                const single = task.kind === "react";
                 const rootId = task.key.split(":")[1];
                 const latestExpId = latest?.exploration_id;
-                const target =
-                  single && latestExpId
-                    ? `/tasks/?project=${project}&id=${latestExpId}&root=${rootId}`
-                    : taskURL(project, task);
+                const target = latestExpId
+                  ? `/tasks/?project=${project}&id=${latestExpId}&root=${rootId}`
+                  : `/tasks/?project=${project}&id=${rootId}`;
                 const id = rootId;
+                const autoTriggers = task.triggers.filter((item) => item.type !== "manual");
+                const activeAuto = autoTriggers.find((item) => item.enabled);
+                const triggerTypeLabel: Record<string, string> = {
+                  continuous: t("自动接续", "Auto-follow-up"),
+                  schedule: t("定时", "Scheduled"),
+                  event: t("事件", "Event"),
+                };
                 const schedule = task.triggers?.find((item) => item.enabled && item.next_at);
                 return (
                   <tr key={task.key} className="border-t hover:bg-muted/30 [&>td]:px-2 [&>td]:py-3 xl:[&>td]:px-3">
@@ -303,9 +357,15 @@ function TaskIndex({ project }: { project: string }) {
                     <td className="w-full max-w-0 min-w-32 xl:min-w-44">
                       <Link className="block hover:underline" href={target}>
                         <span className="mr-2 text-xs font-medium text-primary sm:hidden">#{id}</span>
-                        <Badge variant={single ? "outline" : "secondary"} className="mr-1 mb-1">
-                          {single ? t("普通任务", "Standard") : t("连续研究", "Continuous research")}
-                        </Badge>
+                        {activeAuto ? (
+                          <Badge variant="secondary" className="mr-1 mb-1">
+                            {t("持续运行", "Continuous")} · {triggerTypeLabel[activeAuto.type] ?? activeAuto.type}
+                          </Badge>
+                        ) : autoTriggers.length > 0 ? (
+                          <Badge variant="outline" className="mr-1 mb-1">
+                            {t("持续已暂停", "Continuity paused")}
+                          </Badge>
+                        ) : null}
                         {latest?.turbo_mode && (
                           <Badge
                             variant="secondary"
@@ -318,10 +378,8 @@ function TaskIndex({ project }: { project: string }) {
                         {latest?.restricted_writes && (
                           <Badge variant="secondary">{t("限制写入", "Restricted writes")}</Badge>
                         )}
-                        <div className="line-clamp-2 wrap-anywhere font-medium">
-                          {single ? exp?.goal || task.title : task.title}
-                        </div>
-                        {single && exp?.description && (
+                        <div className="line-clamp-2 wrap-anywhere font-medium">{exp?.goal || task.title}</div>
+                        {exp?.description && (
                           <div className="mt-1 truncate text-xs text-muted-foreground">{exp.description}</div>
                         )}
                         {schedule?.next_at && (
@@ -336,10 +394,9 @@ function TaskIndex({ project }: { project: string }) {
                         className="mt-1.5 h-8 border-primary/40 text-primary"
                         onClick={() => setHistoryKey(task.key)}
                       >
-                        {single ? t("重复与历史", "Repeat & history") : t("执行历史", "History")} ·{" "}
-                        {task.execution_count}
+                        {t("持续运行与历史", "Continuity & history")} · {task.execution_count}
                       </Button>
-                      {single && latestExpId && String(latestExpId) !== rootId && (
+                      {latestExpId && String(latestExpId) !== rootId && (
                         <span className="ml-2 text-xs text-muted-foreground">
                           {t(`最新 #${latestExpId}`, `Latest #${latestExpId}`)}
                         </span>
@@ -376,7 +433,7 @@ function TaskIndex({ project }: { project: string }) {
                     </td>
                     <td>
                       <div className="flex items-center justify-end gap-1 whitespace-nowrap">
-                        {single && exp && (
+                        {exp && (
                           <>
                             <TaskControls task={exp} reload={reload} compact />
                             <DeleteResource compact task={exp} onDeleted={() => void reload()} />
@@ -429,7 +486,7 @@ function TaskIndex({ project }: { project: string }) {
       >
         <SheetContent className="w-full! sm:max-w-xl!">
           <SheetHeader className="border-b p-5">
-            <SheetTitle>{t("新建普通任务", "New standard task")}</SheetTitle>
+            <SheetTitle>{t("新建任务", "New task")}</SheetTitle>
             <SheetDescription>{projects.find((p) => String(p.id) === project)?.name}</SheetDescription>
           </SheetHeader>
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={create}>
@@ -543,6 +600,180 @@ function TaskIndex({ project }: { project: string }) {
                     placeholder={t("不限时", "No limit")}
                   />
                 </label>
+              </div>
+              <div className="space-y-3 rounded-lg border p-3 text-sm">
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1 size-4"
+                    disabled={saving}
+                    checked={enableContinuity}
+                    onChange={(e) => setEnableContinuity(e.target.checked)}
+                  />
+                  <span className="space-y-0.5">
+                    <span className="font-medium">
+                      {t("持续运行与跨轮延续（可选）", "Continuous execution & handoff (optional)")}
+                    </span>
+                    <span className="block text-xs text-muted-foreground">
+                      {t(
+                        "适用于长期目标跟踪、套利追求、持续渗透测试等。创建后也可在「持续运行与历史」中随时修改。",
+                        "For long-term tracking, arbitrage pursuit, ongoing pentesting, etc. Editable anytime after creation.",
+                      )}
+                    </span>
+                  </span>
+                </label>
+                {enableContinuity && (
+                  <div className="space-y-3 border-t pt-3">
+                    <label htmlFor="cont-kind" className="grid gap-1">
+                      {t("持续驱动方式", "Continuation mode")}
+                      <select
+                        id="cont-kind"
+                        className="h-9 rounded-md border bg-background px-2 text-sm"
+                        value={contKind}
+                        onChange={(e) => setContKind(e.target.value as "continuous" | "schedule" | "event")}
+                      >
+                        <option value="continuous">
+                          {t("自动接续（上轮完成后自动推进下一轮）", "Continuous auto-follow-up")}
+                        </option>
+                        <option value="schedule">{t("定时周期（每周 / 天 / 小时）", "Scheduled cadence")}</option>
+                        <option value="event">
+                          {t("外部事件触发（监控器 / MCP 事件）", "External event trigger")}
+                        </option>
+                      </select>
+                    </label>
+                    {contKind === "continuous" && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <label htmlFor="cont-cooldown" className="grid gap-1">
+                          {t("冷却间隔（秒）", "Cooldown (seconds)")}
+                          <Input
+                            id="cont-cooldown"
+                            name="cooldown_seconds"
+                            type="number"
+                            min={0}
+                            max={86400}
+                            defaultValue={60}
+                          />
+                        </label>
+                        <label htmlFor="cont-max-runs" className="grid gap-1">
+                          {t("最大轮次（0 不限）", "Max runs (0 = unlimited)")}
+                          <Input
+                            id="cont-max-runs"
+                            name="max_runs"
+                            type="number"
+                            min={0}
+                            max={10000}
+                            defaultValue={0}
+                          />
+                        </label>
+                      </div>
+                    )}
+                    {contKind === "schedule" && (
+                      <>
+                        <CadenceFields
+                          value={contCadence}
+                          onChange={(next) => {
+                            if (next) setContCadence(next);
+                          }}
+                        />
+                        <label htmlFor="cont-timezone" className="grid gap-1">
+                          {t("时区", "Time zone")}
+                          <Input
+                            id="cont-timezone"
+                            name="cont_timezone"
+                            defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"}
+                          />
+                        </label>
+                      </>
+                    )}
+                    {contKind === "event" && (
+                      <>
+                        <ExtensionPicker project={project} />
+                        <label htmlFor="cont-min-seconds" className="grid gap-1">
+                          {t("最短触发间隔（秒）", "Minimum interval (seconds)")}
+                          <Input
+                            id="cont-min-seconds"
+                            name="min_seconds"
+                            type="number"
+                            min={1}
+                            max={86400}
+                            defaultValue={60}
+                          />
+                        </label>
+                      </>
+                    )}
+                    <label htmlFor="cont-workspace-mode" className="grid gap-1">
+                      {t("工作区延续方式", "Workspace continuity")}
+                      <select
+                        id="cont-workspace-mode"
+                        className="h-9 rounded-md border bg-background px-2 text-sm"
+                        value={contWorkspaceMode}
+                        onChange={(e) => setContWorkspaceMode(e.target.value as "inherit" | "clean")}
+                      >
+                        <option value="inherit">
+                          {t("继承上一轮工作区文件快照（推荐）", "Inherit previous workspace snapshot (recommended)")}
+                        </option>
+                        <option value="clean">{t("每轮使用干净工作区", "Fresh clean workspace each run")}</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={contCarryover}
+                        onChange={(e) => setContCarryover(e.target.checked)}
+                      />
+                      {t(
+                        "延续上一轮结构化进度与待办状态（Handoff）",
+                        "Carry over structured progress & next actions (Handoff)",
+                      )}
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <label htmlFor="cont-calls" className="grid gap-1 text-xs">
+                        {t("单轮调用", "Calls/run")}
+                        <Input id="cont-calls" name="cont_calls" type="number" min={0} max={10000} defaultValue={80} />
+                      </label>
+                      <label htmlFor="cont-tokens" className="grid gap-1 text-xs">
+                        Tokens
+                        <Input
+                          id="cont-tokens"
+                          name="cont_tokens"
+                          type="number"
+                          min={0}
+                          max={1000000000}
+                          defaultValue={500000}
+                        />
+                      </label>
+                      <label htmlFor="cont-minutes" className="grid gap-1 text-xs">
+                        {t("单轮分钟", "Min/run")}
+                        <Input
+                          id="cont-minutes"
+                          name="cont_minutes"
+                          type="number"
+                          min={0}
+                          max={10080}
+                          defaultValue={60}
+                        />
+                      </label>
+                    </div>
+                    <label htmlFor="cont-extra" className="grid gap-1 text-xs">
+                      {t("每轮补充指令（可选）", "Run instructions (optional)")}
+                      <Textarea
+                        id="cont-extra"
+                        name="cont_extra_instructions"
+                        rows={2}
+                        maxLength={4000}
+                        placeholder={t("后续轮次优先执行的指令", "Guidance passed to subsequent runs")}
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={contActivateNow}
+                        onChange={(e) => setContActivateNow(e.target.checked)}
+                      />
+                      {t("创建后立即启用持续运行", "Enable continuous trigger immediately")}
+                    </label>
+                  </div>
+                )}
               </div>
               {formError && (
                 <p role="alert" className="text-destructive">

@@ -73,7 +73,7 @@ export function CredentialPanel({
         setServices(servers);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setError(t("凭据加载失败。", "Failed to load credentials."));
+        if (!abort.signal.aborted) setError(locale === "zh" ? "凭据加载失败。" : "Failed to load credentials.");
       })
       .finally(() => {
         if (!abort.signal.aborted) {
@@ -82,7 +82,7 @@ export function CredentialPanel({
         }
       });
     return () => abort.abort();
-  }, [enabled, path, project]);
+  }, [enabled, locale, path, project]);
 
   function openModal(next: "create" | Credential) {
     if (busy) return;

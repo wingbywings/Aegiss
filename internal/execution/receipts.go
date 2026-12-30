@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -43,6 +44,7 @@ func (t receiptTool) Call(ctx context.Context, in json.RawMessage, tc *actool.To
 	}
 	var observation toolreceipt.Result
 	result, err := t.CoreTool.Call(toolreceipt.Capture(ctx, &observation), in, tc)
+	returnedAt := time.Now().UTC()
 	state := "ok"
 	if result.IsError || err != nil {
 		state = "failed"
@@ -68,12 +70,14 @@ func (t receiptTool) Call(ctx context.Context, in json.RawMessage, tc *actool.To
 			observation.Data([]byte(result.Flatten()))
 		}
 	}
+	obs := db.ReceiptObservation{ReturnedAt: returnedAt, Provisional: state}
 	if ctx.Err() != nil {
 		state = "unknown"
+		obs.Cancellation = receiptCancellation(ctx)
 	}
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if e := t.graph.FinishReceipt(finish, id, state, observation); e != nil {
+	if e := t.graph.FinishObservedReceipt(finish, id, state, observation, &obs); e != nil {
 		return actool.Errorf("Tool ran but the receipt could not be saved. Check the outcome before retrying."), nil
 	}
 	if t.Name() == "domain_library" && state == "ok" {
@@ -86,4 +90,17 @@ func (t receiptTool) Call(ctx context.Context, in json.RawMessage, tc *actool.To
 	}
 	result.Content = append(result.Content, llm.TextBlock(fmt.Sprintf("\n[system receipt_id=%d state=%s]", id, state)))
 	return result, err
+}
+
+// Only persist stable codes. Errors may carry command text or credentials.
+func receiptCancellation(ctx context.Context) string {
+	var coded interface{ CancellationCode() string }
+	cause := context.Cause(ctx)
+	if errors.As(cause, &coded) {
+		return coded.CancellationCode()
+	}
+	if errors.Is(cause, context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	return "canceled"
 }

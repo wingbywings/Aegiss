@@ -31,7 +31,7 @@ func TestSessionToolCatalogByRole(t *testing.T) {
 				t.Fatalf("duplicate tool %q", c.Key)
 			}
 			keys = append(keys, c.Key)
-			if c.Key == "get_worker_trace" && !slices.Equal(c.SupportedBy, []string{"mainagent", "planner", "auto", "research_planner"}) {
+			if c.Key == "get_worker_trace" && !slices.Equal(c.SupportedBy, []string{"mainagent", "planner", "auto"}) {
 				t.Fatalf("missing shared tool roles: %+v", c)
 			}
 			if tc.agent == "goals" && c.Unavailable == "" && c.Key != "set_constraints" && c.Key != "set_goals" {

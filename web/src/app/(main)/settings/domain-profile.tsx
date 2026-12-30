@@ -126,7 +126,9 @@ function SkillPolicyEditor({ project }: { project: string }) {
       if (err instanceof RuntimeAPIError && err.status === 409) {
         panel.refresh();
         set(undefined);
-        notice(t("策略已在别处更新，已自动刷新，请重新编辑。", "Policy was updated elsewhere. Refreshed — please retry."));
+        notice(
+          t("策略已在别处更新，已自动刷新，请重新编辑。", "Policy was updated elsewhere. Refreshed — please retry."),
+        );
       } else {
         notice(t("保存失败，请重新载入后再试。", "Save failed. Reload and try again."));
       }

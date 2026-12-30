@@ -166,7 +166,7 @@ func (s *AegissStore) DispatchExtensionFire(ctx context.Context, project, id int
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('research:'||$1::text,0))`, fmt.Sprint(project)); err != nil {
 		return f, err
 	}
-	f, err = t.admit(ctx, tx, f, now, false, batch, &in)
+	f, err = t.admit(ctx, tx, f, now, false, "", batch, &in)
 	if err != nil {
 		return f, err
 	}

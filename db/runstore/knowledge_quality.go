@@ -7,7 +7,7 @@ import (
 
 // KnowledgeQuality measures attribution within the current task revision.
 // Only a cited fact from a finished attempt counts as an evidenced citation.
-// A separate count requires that fact to be included in a validated result.
+// A separate count requires that fact to be cited as proof for a task goal.
 func (s *AegissStore) KnowledgeQuality(ctx context.Context, project, task int64) (json.RawMessage, error) {
 	return s.KnowledgeQualityAtRevision(ctx, project, task, 0)
 }
@@ -23,27 +23,11 @@ func (s *AegissStore) KnowledgeQualityAtRevision(ctx context.Context, project, t
  ), current_task AS (
  SELECT id,project_id,coalesce(nullif($3::bigint,0),revision) AS revision,revision AS current_revision,status FROM task
  WHERE $3=0 OR EXISTS(SELECT FROM revisions WHERE revision=$3)
- ), latest AS (
- SELECT v.id,v.data FROM public.research_versions v JOIN current_task t ON t.id=v.exploration_id AND t.project_id=v.project_id AND t.revision=v.revision
- WHERE v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL ORDER BY v.id DESC LIMIT 1
  ), metric_facts AS (
- SELECT DISTINCT n.id AS fact_id FROM latest l CROSS JOIN current_task t
- CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(l.data->'evidence'->'fact_ids','[]'::jsonb)) f
- JOIN public.exploration_nodes n ON n.id=f.value::bigint AND n.exploration_id=t.id AND n.revision=t.revision AND n.kind='fact' AND n.state='confirmed'
- WHERE EXISTS(SELECT FROM jsonb_array_elements(coalesce(l.data->'evidence'->'receipt_ids','[]'::jsonb)) r
- WHERE coalesce(n.payload->'receipt_ids','[]'::jsonb) @> jsonb_build_array(r))
- UNION
- SELECT DISTINCT n.id AS fact_id FROM latest l CROSS JOIN current_task t
- CROSS JOIN LATERAL jsonb_array_elements(coalesce(l.data->'records','[]'::jsonb)) rec
- CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(rec->'evidence'->'fact_ids','[]'::jsonb)) f
- JOIN public.exploration_nodes n ON n.id=f.value::bigint AND n.exploration_id=t.id AND n.revision=t.revision AND n.kind='fact' AND n.state='confirmed'
- WHERE EXISTS(SELECT FROM jsonb_array_elements(coalesce(rec->'evidence'->'receipt_ids','[]'::jsonb)) r
- WHERE coalesce(n.payload->'receipt_ids','[]'::jsonb) @> jsonb_build_array(r))
- UNION
- SELECT DISTINCT n.id FROM latest l CROSS JOIN current_task t
- CROSS JOIN LATERAL jsonb_array_elements(coalesce(l.data->'checks','[]'::jsonb)) c
- JOIN public.exploration_nodes n ON n.exploration_id=t.id AND n.revision=t.revision AND n.kind='fact' AND n.state='confirmed'
- WHERE c->>'status'='ok' AND c ? 'receipt_id' AND coalesce(n.payload->'receipt_ids','[]'::jsonb) @> jsonb_build_array(c->'receipt_id')
+ SELECT DISTINCT n.id AS fact_id
+ FROM current_task t
+ JOIN public.exploration_edges e ON e.exploration_id=t.id AND e.rel='proves'
+ JOIN public.exploration_nodes n ON n.id=e.src_id AND n.exploration_id=t.id AND n.revision=t.revision AND n.kind='fact' AND n.state='confirmed'
  ), recalled AS (
  SELECT u.version_id,count(*) AS recalls FROM public.knowledge_uses u JOIN current_task t ON t.id=u.exploration_id AND t.project_id=u.project_id AND t.revision=u.revision
  GROUP BY u.version_id
@@ -70,7 +54,7 @@ func (s *AegissStore) KnowledgeQualityAtRevision(ctx context.Context, project, t
  JOIN public.knowledge_live k ON k.id=ids.version_id AND k.project_id=$1
  LEFT JOIN recalled r ON r.version_id=k.id LEFT JOIN by_version v ON v.version_id=k.id
  )
- SELECT jsonb_build_object('task',t.id,'revision',t.revision,'current_revision',t.current_revision,'revisions',(SELECT jsonb_agg(revision ORDER BY revision DESC) FROM revisions),'task_status',t.status,'research_version',(SELECT id FROM latest),
+ SELECT jsonb_build_object('task',t.id,'revision',t.revision,'current_revision',t.current_revision,'revisions',(SELECT jsonb_agg(revision ORDER BY revision DESC) FROM revisions),'task_status',t.status,'research_version',NULL,
  'recalled_versions',(SELECT count(*) FROM details WHERE recalls>0),
  'cited_versions',(SELECT count(*) FROM details WHERE cited>0),
  'linked_versions',(SELECT count(*) FROM details WHERE linked>0),

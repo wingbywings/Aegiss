@@ -17,7 +17,7 @@ type RoleModel struct {
 }
 
 func thinkingRole(key string) bool {
-	return key == "memory" || key == "research_planner"
+	return key == "memory"
 }
 
 // RequestThinking maps the stored role switch to a per-request override.
@@ -30,7 +30,7 @@ func RequestThinking(disabled bool) string {
 
 var ErrInvalidRoleModel = errors.New("invalid_role_model")
 
-var globalRoleKeys = []string{"main", "goals", "planner", "worker", "auto", "assistant", "memory", "research_planner"}
+var globalRoleKeys = []string{"main", "goals", "planner", "worker", "auto", "assistant", "memory"}
 
 // Model keys predate session identifiers. Memory extraction has no interactive tool registry.
 func SessionAgentKey(role string) string {
@@ -102,7 +102,7 @@ func (s *AegissStore) SaveRoleModels(ctx context.Context, changes []RoleModel) (
 	defer tx.Rollback()
 	for i, r := range items {
 		res, err := tx.ExecContext(ctx, `UPDATE public.global_role_models SET model=$3,model_locked=$4,
-        thinking_disabled=CASE WHEN role_key IN ('memory','research_planner') THEN $5 ELSE thinking_disabled END,
+        thinking_disabled=CASE WHEN role_key = 'memory' THEN $5 ELSE thinking_disabled END,
         version=version+1 WHERE role_key=$1 AND version=$2`, r.Key, r.Version, r.Model, r.Locked, r.ThinkingDisabled)
 		if err != nil {
 			return nil, err

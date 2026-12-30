@@ -104,17 +104,82 @@ type expRuntime struct {
 	execCancel   context.CancelCauseFunc
 	execCtx      context.Context
 
-	workMu sync.Mutex
-	works  map[int64]context.CancelCauseFunc
+	workMu       sync.Mutex
+	works        map[int64]context.CancelCauseFunc
+	workAttempts map[int64]int64
 
 	steerMu  sync.Mutex
 	steerBox map[int64][]string
+
+	timeoutStreakMu    sync.Mutex
+	timeoutStreak      int
+	timeoutStreakFacts int
+}
+
+const defaultWorkerTimeoutStreakLimit = 3
+
+func workerTimeoutStreakLimit() int {
+	raw := strings.TrimSpace(os.Getenv("AEGISS_WORKER_TIMEOUT_STREAK_LIMIT"))
+	if raw == "" {
+		return defaultWorkerTimeoutStreakLimit
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return defaultWorkerTimeoutStreakLimit
+	}
+	if v > 20 {
+		return 20
+	}
+	return v
+}
+
+func (le *LiveEngine) recordWorkerOutcomeForStreak(rt *expRuntime, expID int64, state, cause string) (tripped bool, limit int) {
+	if rt == nil {
+		return false, 0
+	}
+	if state == db.StateIntentDone {
+		rt.timeoutStreakMu.Lock()
+		rt.timeoutStreak = 0
+		rt.timeoutStreakMu.Unlock()
+		return false, 0
+	}
+	if cause != "worker_timeout" {
+		return false, 0
+	}
+	limit = workerTimeoutStreakLimit()
+	if limit <= 0 {
+		return false, 0
+	}
+	facts := 0
+	if le != nil && le.store != nil {
+		if nodes, err := le.store.ExplorationGraph(expID).ListNodes(context.Background()); err == nil {
+			for _, n := range nodes {
+				if n.Kind == db.NodeKindFact && n.State == db.StateFactConfirmed {
+					facts++
+				}
+			}
+		}
+	}
+	rt.timeoutStreakMu.Lock()
+	defer rt.timeoutStreakMu.Unlock()
+	if rt.timeoutStreak == 0 || facts > rt.timeoutStreakFacts {
+		rt.timeoutStreak = 1
+		rt.timeoutStreakFacts = facts
+	} else {
+		rt.timeoutStreak++
+	}
+	if rt.timeoutStreak >= limit {
+		rt.timeoutStreak = 0
+		return true, limit
+	}
+	return false, limit
 }
 
 // LiveEngine drives event-driven exploration loops (debounced Planner + concurrent
 // Worker pool) for active explorations, emitting live updates via Broadcaster.
 type LiveEngine struct {
 	extensionWake chan struct{}
+	scheduleWake  chan struct{}
 	lifecycle     sync.RWMutex
 	discovery     discoveryQueue
 	store         *db.AegissStore
@@ -159,6 +224,7 @@ func NewLiveEngine(store *db.AegissStore, engine execution.Engine, bc *Broadcast
 	}
 	le := &LiveEngine{
 		extensionWake: make(chan struct{}, 1),
+		scheduleWake:  make(chan struct{}, 1),
 		discovery:     discoveryQueue{wake: make(chan struct{}, 1), states: make(map[int64]discoveryState)},
 		store:         store,
 		bc:            bc,
@@ -168,6 +234,11 @@ func NewLiveEngine(store *db.AegissStore, engine execution.Engine, bc *Broadcast
 		sideRuns:      map[*liveTurn]sidequestion.Parent{},
 		convRuns:      map[int64]*liveTurn{},
 		mainRuns:      map[int64]*liveTurn{},
+	}
+	if store != nil {
+		store.SetPauseNotifier(func(id int64) {
+			bc.Publish(expStreamKey(id), db.Activity{ExplorationID: id, Kind: "pause_report_changed"})
+		})
 	}
 	le.ApplyEngine(engine)
 	var seedErr error
@@ -546,7 +617,7 @@ func (le *LiveEngine) resolveLLM(ctx context.Context, chat *db.Conversation, rol
 	var pool *execution.PlanningModel
 	var models []execution.PlanningModel
 	var p llm.Provider
-	if chat != nil && (chat.AgentKind == "auto" || chat.AgentKind == "assistant" || chat.AgentKind == "research_planner") {
+	if chat != nil && (chat.AgentKind == "auto" || chat.AgentKind == "assistant") {
 		binding, err := le.store.GlobalRole(ctx, chat.AgentKind)
 		if err != nil {
 			return resolvedLLM{}, false
@@ -963,10 +1034,15 @@ func (le *LiveEngine) pauseForOperator(expID int64, reason string) error {
 		Kind:    "notice",
 		Summary: "Task paused for operator: " + reason,
 	})
-	return le.Pause(expID)
+	return le.pause(expID, agentrt.AbortOperatorRequest)
 }
 
 func (le *LiveEngine) Pause(expID int64) error {
+	return le.pause(expID, agentrt.AbortUserPause)
+}
+
+func (le *LiveEngine) pause(expID int64, cause *agentrt.AbortCause) error {
+	requested := time.Now()
 	le.mu.Lock()
 	rt := le.runtimes[expID]
 	le.mu.Unlock()
@@ -978,9 +1054,12 @@ func (le *LiveEngine) Pause(expID int64) error {
 		rt.paused = true
 		rt.plannerPhase = "waiting"
 		rt.execMu.Unlock()
-		rt.cancelExec(agentrt.AbortUserPause)
+		rt.cancelExec(cause)
 	}
 	le.stopTaskSandboxWhenIdle(expID)
+	if cause == agentrt.AbortUserPause {
+		le.auditControl(expID, requested, "operator", "pause", 0, 0, "", true)
+	}
 	le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "paused"})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "paused"})
 	return nil
@@ -998,6 +1077,9 @@ func (le *LiveEngine) Resume(expID int64) error {
 		rt.execMu.Lock()
 		rt.paused = false
 		rt.execMu.Unlock()
+		rt.timeoutStreakMu.Lock()
+		rt.timeoutStreak = 0
+		rt.timeoutStreakMu.Unlock()
 		rt.renewExec()
 		if exp, err := le.store.GetExploration(context.Background(), expID); err == nil && exp != nil {
 			le.deliverInterrupts(context.Background(), exp, 0, "recovery", true)
@@ -1098,6 +1180,12 @@ func (le *LiveEngine) Restart(ctx, rootCtx context.Context, expID int64) (*db.Ex
 }
 
 func (le *LiveEngine) KillIntent(expID, intentID int64) error {
+	return le.killIntent(expID, intentID, "operator", "")
+}
+func (le *LiveEngine) killIntent(expID, intentID int64, actor, reason string) (err error) {
+	requested := time.Now()
+	var attempt int64
+	defer func() { le.auditControl(expID, requested, actor, "kill", intentID, attempt, reason, err == nil) }()
 	le.mu.Lock()
 	rt := le.runtimes[expID]
 	le.mu.Unlock()
@@ -1106,11 +1194,16 @@ func (le *LiveEngine) KillIntent(expID, intentID int64) error {
 	}
 	rt.workMu.Lock()
 	cancel := rt.works[intentID]
+	attempt = rt.workAttempts[intentID]
 	rt.workMu.Unlock()
 	if cancel == nil {
 		return errors.New("intent is not currently running")
 	}
-	cancel(agentrt.AbortPlannerKill)
+	if actor == "planner" {
+		cancel(agentrt.AbortPlannerKill)
+	} else {
+		cancel(agentrt.AbortOperatorKill)
+	}
 	return nil
 }
 
@@ -1502,7 +1595,7 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 			Hooks:                  guard.New(le.coordinator, &steerHook{}),
 			Compactor:              le.compactor,
 			SkipCompletionPrecheck: rt.holdAutoComplete.Load(),
-			KillWork:               func(id int64) error { return le.KillIntent(expID, id) },
+			KillWork:               func(id int64, reason string) error { return le.killIntent(expID, id, "planner", reason) },
 			SteerWork:              func(id int64, m string) error { return le.SteerIntent(expID, id, m) },
 			PauseTask:              func(reason string) error { return le.pauseForOperator(expID, reason) },
 		})
@@ -1537,6 +1630,10 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 			}
 			le.bc.PublishStatus(expStreamKey(expID), StreamStatus{Status: "achieved", Summary: summary})
 			le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: expID, Status: "achieved", Summary: summary})
+			select {
+			case le.scheduleWake <- struct{}{}:
+			default:
+			}
 			le.stopTaskSandboxWhenIdle(expID)
 			rt.finalOnce.Do(func() { close(rt.finalDone) })
 			rt.cancel()
@@ -1619,11 +1716,16 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 	work, cancel := context.WithCancelCause(rt.currentExec())
 	rt.workMu.Lock()
 	rt.works[intent.ID] = cancel
+	if rt.workAttempts == nil {
+		rt.workAttempts = make(map[int64]int64)
+	}
+	rt.workAttempts[intent.ID] = intent.AttemptID
 	rt.workMu.Unlock()
 	defer func() {
 		cancel(nil)
 		rt.workMu.Lock()
 		delete(rt.works, intent.ID)
+		delete(rt.workAttempts, intent.ID)
 		rt.steerMu.Lock()
 		delete(rt.steerBox, intent.ID)
 		rt.steerMu.Unlock()
@@ -1685,16 +1787,19 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		state, event, detail = workerOutcome(reason, runErr, summary)
 		break
 	}
-	cause := "interrupted"
+	cause := ""
 	if work.Err() != nil {
 		state = cancelledIntentState(context.Cause(work))
-		_, _, detail, _ = agentrt.AbortReason(work)
+		cause, _, detail, _ = agentrt.AbortReason(work)
 		event = "cancelled"
-		cause = "cancel"
 	} else if terminal == harness.ReasonTimeout {
-		cause = "timeout"
+		cause = "worker_timeout"
 	}
-	if err := ts.SetIntentState(db.WithExecution(context.Background(), intent.Revision, intent.AttemptID), intent.ID, []string{db.StateIntentRunning}, state, detail); err != nil {
+	settlement := db.WithExecution(context.Background(), intent.Revision, intent.AttemptID)
+	if ac, ok := context.Cause(work).(*agentrt.AbortCause); ok && ac.PauseID != "" {
+		settlement = db.WithCascadePause(settlement, ac.PauseID)
+	}
+	if err := ts.SetIntentStateWithCause(settlement, intent.ID, []string{db.StateIntentRunning}, state, detail, cause); err != nil {
 		log.Printf("[live-engine] exp=%d intent=%d settle: %v", exp.ID, intent.ID, err)
 		return
 	}
@@ -1702,6 +1807,10 @@ func (le *LiveEngine) executeClaimedIntent(rt *expRuntime, exp *db.Exploration, 
 		return
 	}
 	le.deliverInterrupts(context.Background(), exp, intent.AttemptID, cause, true)
+	if tripped, limit := le.recordWorkerOutcomeForStreak(rt, exp.ID, state, cause); tripped {
+		_ = le.pauseForOperator(exp.ID, fmt.Sprintf("Worker timed out %d times consecutively without new confirmed progress; paused to avoid an infinite retry loop.", limit))
+		return
+	}
 	le.bc.PublishStatus(expStreamKey(exp.ID), StreamStatus{})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ExplorationID: exp.ID})
 	if rt.ctx.Err() == nil && state != db.StateIntentOpen && !rt.draining.Load() {
@@ -1755,8 +1864,11 @@ func workerOutcome(reason harness.TerminalReason, runErr error, summary string) 
 }
 
 func cancelledIntentState(cause error) string {
+	if ac, ok := cause.(*agentrt.AbortCause); ok && ac.Code == agentrt.AbortCascadePause.Code {
+		return db.StateIntentOpen
+	}
 	switch cause {
-	case agentrt.AbortUserPause, agentrt.AbortServerShutdown:
+	case agentrt.AbortUserPause, agentrt.AbortOperatorRequest, agentrt.AbortCascadePause, agentrt.AbortPeriodPause, agentrt.AbortServerShutdown:
 		return db.StateIntentOpen
 	case agentrt.AbortTaskTimeout:
 		return db.StateIntentExhausted

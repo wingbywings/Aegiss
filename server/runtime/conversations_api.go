@@ -270,11 +270,6 @@ func (a *aegissAPI) sendConvMessage(w http.ResponseWriter, r *http.Request) {
 			cfg.SystemPrompt = expertPrompt
 			cfg.ExtraTools = a.expertTools(projID, id)
 		}
-	case "research_planner":
-		if c.AgentKey == "research_planner" && projID > 0 {
-			cfg.SystemPrompt = researchPlannerPrompt
-			cfg.ExtraTools = a.researchPlannerTools(projID, id)
-		}
 	case "custom":
 		cfg.SystemPrompt = c.AgentPrompt
 	}
@@ -415,7 +410,12 @@ func (a *aegissAPI) listConvSideQuestions(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	a.listSideQuestions(w, r, sidequestion.Parent{ConversationID: id})
+	scope, err := a.store.ResolveSideScope(r.Context(), sidequestion.Parent{ConversationID: id})
+	if err != nil {
+		sideError(w, err)
+		return
+	}
+	a.listSideQuestions(w, r, scope)
 }
 
 func (a *aegissAPI) askConvSideQuestion(w http.ResponseWriter, r *http.Request) {
@@ -427,28 +427,35 @@ func (a *aegissAPI) askConvSideQuestion(w http.ResponseWriter, r *http.Request) 
 		ClientID string `json:"client_request_id"`
 		Question string `json:"question"`
 	}
-	if !aegissDecode(w, r, &req) || strings.TrimSpace(req.Question) == "" {
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Question) == "" {
 		aegissError(w, http.StatusBadRequest, "question_required")
 		return
 	}
 	if req.ClientID == "" {
 		req.ClientID = fmt.Sprintf("sq-%d", time.Now().UnixNano())
 	}
-	prov, model, win, ok := a.live.resolveProvider(r.Context(), db.AgentRole{Key: "assistant", Kind: "worker"})
-	if !ok || prov == nil {
+	res, ok := a.live.resolveLLM(r.Context(), nil, db.AgentRole{})
+	if !ok || res.Provider == nil {
 		aegissError(w, http.StatusServiceUnavailable, "no_llm_configured")
 		return
 	}
 	locale := requestLocale(r)
 	p := sidequestion.Parent{ConversationID: id}
-	runner := agentrt.NewSideQuestionRunner(a.store, prov, sidequestion.Model{Name: model, Model: model, WindowTokens: win})
+	runner := agentrt.NewSideQuestionRunner(a.store, res.Provider, sidequestion.Model{Name: res.Model, Model: res.Model, Streaming: res.Streaming, WindowTokens: res.WindowTokens})
 	ctx, finish := a.live.sideTurn(r.Context(), p)
 	defer finish()
 	ex, err := runner.AskWithLocale(ctx, p, req.ClientID, req.Question, locale, func(update sidequestion.Exchange) {
 		a.broadcaster.PublishSide(p.Key(), update)
 	})
 	if err != nil {
-		aegissError(w, http.StatusBadGateway, err.Error())
+		if ex == nil {
+			sideError(w, err)
+		} else {
+			aegissError(w, http.StatusBadGateway, ex.Error)
+		}
 		return
 	}
 	aegissJSON(w, http.StatusOK, ex)

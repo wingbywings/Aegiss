@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useLocale } from "@/lib/locale";
-import { type Acceptance, runtimeFetch } from "@/lib/runtime-api";
+import { type Acceptance, runtimeFetch, type TaskHandoff } from "@/lib/runtime-api";
 
 import { ExecutionDiff, TaskAutomation } from "./automation";
 import { stateLabel } from "./task-controls";
@@ -17,15 +17,15 @@ export type Execution = {
   key: string;
   task_key: string;
   exploration_id?: number;
-  period_id?: number;
   ordinal: number;
   status: string;
   revision: number;
-  source_version_id?: number;
   started_at: string;
   acceptance: string;
   acceptance_config?: Acceptance;
   summary: string;
+  handoff?: TaskHandoff;
+  trigger_reason?: string;
   turbo_mode: boolean;
   restricted_writes: boolean;
 };
@@ -33,7 +33,7 @@ export type Execution = {
 export type UnifiedTask = {
   key: string;
   project_id: number;
-  kind: "react" | "research";
+  kind: "react";
   title: string;
   latest_execution: Execution | null;
   execution_count: number;
@@ -47,9 +47,7 @@ export function tasksURL(project: string) {
 
 export function taskURL(project: string, task: UnifiedTask) {
   const id = task.key.split(":")[1];
-  return task.kind === "research"
-    ? `/research/?project=${project}&series=${id}`
-    : `/tasks/?project=${project}&id=${id}`;
+  return `/tasks/?project=${project}&id=${id}`;
 }
 
 export function ExecutionHistory({
@@ -68,29 +66,13 @@ export function ExecutionHistory({
   const [runs, setRuns] = useState<Execution[]>();
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
-  const url = taskURL(project, task);
   const base = `${tasksURL(project)}/${encodeURIComponent(task.key)}`;
 
-  const triggerLabels: Record<string, string> = {
-    manual: t("手动", "Manual"),
-    schedule: t("定时", "Scheduled"),
-    cron: t("定时", "Scheduled"),
-    webhook: "Webhook",
-    event: t("事件", "Event"),
-  };
-  const acceptanceLabels: Record<string, string> = {
-    draft: t("草稿", "Draft"),
-    accepted: t("已验收", "Accepted"),
-    confirmed: t("已确认", "Confirmed"),
-    validated: t("已校验", "Validated"),
-    rejected: t("已驳回", "Rejected"),
-    pending: t("待验收", "Pending"),
-  };
   // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh runs after testing a trigger
   useEffect(() => {
     setError("");
     const ctrl = new AbortController();
-    runtimeFetch<{ executions: Execution[] }>(`${tasksURL(project)}/${encodeURIComponent(task.key)}/executions`, {
+    runtimeFetch<{ executions: Execution[] }>(`${base}/executions`, {
       signal: ctrl.signal,
       cache: "no-store",
     })
@@ -101,7 +83,7 @@ export function ExecutionHistory({
         if (!ctrl.signal.aborted) setError(String(err));
       });
     return () => ctrl.abort();
-  }, [project, task.key, reload]);
+  }, [base, reload]);
   const rootRun = runs?.find((r) => r.ordinal === 1);
   return (
     <Sheet
@@ -113,54 +95,23 @@ export function ExecutionHistory({
       <SheetContent className="w-full! sm:max-w-xl!">
         <SheetHeader className="border-b p-5">
           <SheetTitle>
-            {task.kind === "react" ? t("重复与历史", "Repeat & history") : t("执行历史", "History")} ·{" "}
-            {runs?.length ?? task.execution_count}
+            {t("持续运行与历史", "Continuity & history")} · {runs?.length ?? task.execution_count}
           </SheetTitle>
           <SheetDescription className="break-words">{task.title}</SheetDescription>
         </SheetHeader>
         <div className="flex-1 space-y-4 overflow-y-auto px-5 pb-6 text-sm">
-          {task.kind === "react" ? (
-            <>
-              <TaskAutomation
-                base={base}
-                project={project}
-                checks={rootRun?.acceptance_config}
-                restrictedWrites={rootRun?.restricted_writes ?? task.latest_execution?.restricted_writes}
-                rootTurboMode={rootRun?.turbo_mode ?? task.latest_execution?.turbo_mode}
-                onChanged={() => {
-                  setReload((n) => n + 1);
-                  onRefresh();
-                }}
-              />
-              {runs && <ExecutionDiff base={base} runs={runs} />}
-            </>
-          ) : (
-            <>
-              <div className="flex flex-wrap gap-2">
-                <Button asChild variant="outline" size="sm">
-                  <Link href={`${url}&view=schedule`}>{t("研究周期计划", "Series schedule")}</Link>
-                </Button>
-                <Button asChild variant="outline" size="sm">
-                  <Link href={`${url}&view=results`}>{t("研究版本对比", "Compare research versions")}</Link>
-                </Button>
-              </div>
-              <div className="space-y-2">
-                <h3 className="font-semibold">{t("触发方式", "Triggers")}</h3>
-                {task.triggers.map((plan) => (
-                  <div key={plan.key} className="flex flex-wrap items-center gap-2">
-                    <Badge variant="secondary">{triggerLabels[plan.type] || plan.type}</Badge>
-                    <span>{plan.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}</span>
-                    <span className="text-muted-foreground text-xs">r{plan.revision}</span>
-                    {plan.next_at && (
-                      <span className="text-muted-foreground text-xs">
-                        {t("下次", "Next")} · {new Date(plan.next_at).toLocaleString(locale)}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
+          <TaskAutomation
+            base={base}
+            project={project}
+            checks={rootRun?.acceptance_config}
+            restrictedWrites={rootRun?.restricted_writes ?? task.latest_execution?.restricted_writes}
+            rootTurboMode={rootRun?.turbo_mode ?? task.latest_execution?.turbo_mode}
+            onChanged={() => {
+              setReload((n) => n + 1);
+              onRefresh();
+            }}
+          />
+          {runs && <ExecutionDiff base={base} runs={runs} />}
           {error && (
             <p role="alert" className="text-destructive">
               {error}
@@ -183,9 +134,13 @@ export function ExecutionHistory({
                 <li key={run.key} className="space-y-2 rounded-lg border p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <strong>
-                      {task.kind === "research" ? t("研究期次", "Period") : t("执行", "Run")} #{run.ordinal}
+                      {t("轮次", "Run")} #{run.ordinal}
                     </strong>
                     <Badge variant="outline">{stateLabel(run.status, locale)}</Badge>
+                    {run.trigger_reason && <Badge variant="secondary">{run.trigger_reason}</Badge>}
+                    {run.handoff?.goal_fulfilled && (
+                      <Badge className="bg-emerald-600 text-white">{t("终极目标已达成", "Goal fulfilled")}</Badge>
+                    )}
                     {run.turbo_mode && <Badge>Turbo</Badge>}
                     {run.restricted_writes && <Badge variant="secondary">{t("限制写入", "Restricted writes")}</Badge>}
                   </div>
@@ -193,10 +148,17 @@ export function ExecutionHistory({
                     {new Date(run.started_at).toLocaleString(locale)} · {run.key} · r{run.revision}
                   </p>
                   {run.summary && <p className="whitespace-pre-wrap break-words">{run.summary}</p>}
-                  {run.acceptance && (
-                    <p>
-                      {t("验收状态", "Acceptance")} · {acceptanceLabels[run.acceptance] || run.acceptance}
-                    </p>
+                  {run.handoff && (
+                    <div className="space-y-1 rounded-md bg-muted/50 p-2.5 text-xs">
+                      <p className="font-medium">{t("交接状态", "Handoff")}</p>
+                      <p className="whitespace-pre-wrap break-words">{run.handoff.progress_summary}</p>
+                      {run.handoff.next_actions && (
+                        <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {t("下一轮跟进：", "Next: ")}
+                          {run.handoff.next_actions}
+                        </p>
+                      )}
+                    </div>
                   )}
                   {!!policy.length && (
                     <p className="break-all">
@@ -207,23 +169,9 @@ export function ExecutionHistory({
                     {run.exploration_id && (
                       <Button asChild size="sm" variant="outline">
                         <Link
-                          href={`/tasks/?project=${project}&id=${run.exploration_id}${task.kind === "react" ? "&root=" + task.key.split(":")[1] : ""}`}
+                          href={`/tasks/?project=${project}&id=${run.exploration_id}&root=${task.key.split(":")[1]}`}
                         >
                           {t("执行详情", "Execution details")} #{run.exploration_id}
-                        </Link>
-                      </Button>
-                    )}
-                    {run.period_id && (
-                      <Button asChild size="sm" variant="outline">
-                        <Link href={`${url}&view=history&period=${run.period_id}`}>
-                          {t("研究记录", "Period record")}
-                        </Link>
-                      </Button>
-                    )}
-                    {run.source_version_id && (
-                      <Button asChild size="sm" variant="outline">
-                        <Link href={`${url}&view=results&to=${run.source_version_id}`}>
-                          {t("参考版本", "Source version")} V{run.source_version_id}
                         </Link>
                       </Button>
                     )}

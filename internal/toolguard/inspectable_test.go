@@ -50,3 +50,40 @@ func TestInspectableInterruptedTool(t *testing.T) {
 		t.Fatal("read-only bash should be inspectable")
 	}
 }
+
+func TestRecoverableOnTimeoutAndStrictMode(t *testing.T) {
+	for _, tc := range []struct {
+		tool, command string
+		want          bool
+	}{
+		{"Read", "", true},
+		{"WebFetch", "", true},
+		{"domain_library", "", true},
+		{"Write", "out.txt", true},
+		{"Edit", "out.txt", true},
+		{"MultiEdit", "out.txt", true},
+		{"Delete", "tmp.txt", true},
+		{"NotebookEdit", "nb.ipynb", true},
+		{"Bash", "python3 scan.py > out.txt", true},
+		{"kalshi_trade", "", false},
+		{"polymarket_trade", "", false},
+		{"wdk_wallet", "", false},
+		{"bitget_wallet", "", false},
+		{"mcp:1:place_order", "", false},
+		{"unknown_external_tool", "", false},
+	} {
+		if got := RecoverableOnTimeout(tc.tool, tc.command); got != tc.want {
+			t.Fatalf("RecoverableOnTimeout(%q, %q) = %v, want %v", tc.tool, tc.command, got, tc.want)
+		}
+	}
+	t.Setenv("AEGISS_STRICT_TIMEOUT_PAUSE", "")
+	if StrictTimeoutPause() {
+		t.Fatal("expected strict mode off by default")
+	}
+	for _, v := range []string{"1", "true", "YES", "on"} {
+		t.Setenv("AEGISS_STRICT_TIMEOUT_PAUSE", v)
+		if !StrictTimeoutPause() {
+			t.Fatalf("expected strict mode on for %q", v)
+		}
+	}
+}

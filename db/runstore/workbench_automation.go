@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wingbywings/Aegiss/internal/artifactgit"
 )
@@ -14,7 +15,15 @@ import (
 // Return identifiers only. Dispatch rechecks state and eligibility in the
 // transaction that also records the slot and allocates the execution.
 func (s *AegissStore) DueTaskTriggers(ctx context.Context, now time.Time) ([][2]int64, error) {
-	rows, err := s.pool.QueryContext(ctx, `SELECT project_id,id FROM public.workbench_triggers g WHERE enabled AND kind='schedule' AND (next_slot<=$1 OR EXISTS(SELECT FROM public.research_fires f WHERE f.trigger_id=g.id AND f.state='waiting')) ORDER BY next_slot,id`, now)
+	rows, err := s.pool.QueryContext(ctx, `
+		SELECT project_id, id
+		FROM public.workbench_triggers g
+		WHERE enabled AND kind IN ('schedule','continuous')
+		  AND (
+		      (next_slot IS NOT NULL AND next_slot <= $1)
+		      OR EXISTS (SELECT FROM public.research_fires f WHERE f.trigger_id = g.id AND f.state = 'waiting')
+		  )
+		ORDER BY coalesce(next_slot, '-infinity'::timestamptz), id`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -65,18 +74,34 @@ func (s *AegissStore) ExecutionDiff(ctx context.Context, p int64, key string, fr
 			}
 			var report strings.Builder
 			fmt.Fprintf(&report, "Status %s\n%s\n", item.Status, item.Summary)
-			rows, err := s.pool.QueryContext(ctx, `SELECT d.name,d.digest,octet_length(d.content) FROM public.exploration_deliveries d JOIN public.explorations e ON e.id=d.exploration_id WHERE e.project_id=$1 AND e.id=$2 AND e.revision=d.revision ORDER BY d.name,d.digest`, p, id)
+			if item.Handoff != nil {
+				fmt.Fprintf(&report, "\n[Handoff]\nfulfilled=%t\nprogress=%s\n", item.Handoff.GoalFulfilled, item.Handoff.ProgressSummary)
+				if item.Handoff.NextActions != "" {
+					fmt.Fprintf(&report, "next_actions=%s\n", item.Handoff.NextActions)
+				}
+				if len(item.Handoff.PersistentState) > 0 {
+					fmt.Fprintf(&report, "persistent_state=%s\n", string(item.Handoff.PersistentState))
+				}
+			}
+			rows, err := s.pool.QueryContext(ctx, `SELECT d.name,d.digest,d.content FROM public.exploration_deliveries d JOIN public.explorations e ON e.id=d.exploration_id WHERE e.project_id=$1 AND e.id=$2 AND e.revision=d.revision ORDER BY d.name,d.digest`, p, id)
 			if err != nil {
 				return nil, err
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var name, digest string
-				var size int
-				if err = rows.Scan(&name, &digest, &size); err != nil {
+				var content []byte
+				if err = rows.Scan(&name, &digest, &content); err != nil {
 					return nil, err
 				}
-				fmt.Fprintf(&report, "%q %d bytes sha256=%s\n", name, size, digest)
+				fmt.Fprintf(&report, "\n%q %d bytes sha256=%s\n", name, len(content), digest)
+				if len(content) > 0 && len(content) <= 65536 && utf8.Valid(content) && !strings.ContainsRune(string(content), 0) &&
+					(strings.HasSuffix(strings.ToLower(name), ".md") || strings.HasSuffix(strings.ToLower(name), ".txt") || strings.HasSuffix(strings.ToLower(name), ".json")) {
+					report.Write(content)
+					if content[len(content)-1] != '\n' {
+						report.WriteByte('\n')
+					}
+				}
 			}
 			return []byte(report.String()), rows.Err()
 		}

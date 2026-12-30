@@ -75,8 +75,9 @@ func TestInterruptEventRecoveryAndConcurrency(t *testing.T) {
 	}
 	requireP0(t, s.SetExplorationStatus(ctx, e.ID, "open", ""))
 	var state, resolution string
-	requireP0(t, s.pool.QueryRowContext(ctx, "SELECT r.state,i.resolution FROM public.exploration_interrupts i JOIN public.execution_receipts r ON r.id=i.event_id WHERE i.event_id=$1", bad).Scan(&state, &resolution))
-	if state != "unknown" || resolution != "operator_resumed" {
+	var resumed, reviewed bool
+	requireP0(t, s.pool.QueryRowContext(ctx, "SELECT r.state,i.resolution,i.resumed_at IS NOT NULL,i.resolved_at IS NOT NULL FROM public.exploration_interrupts i JOIN public.execution_receipts r ON r.id=i.event_id WHERE i.event_id=$1", bad).Scan(&state, &resolution, &resumed, &reviewed))
+	if state != "unknown" || resolution != "" || !resumed || reviewed {
 		t.Fatal(state, resolution)
 	}
 }

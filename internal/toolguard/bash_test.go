@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -201,5 +202,105 @@ func TestCaptureSpillPathRewrittenInSandbox(t *testing.T) {
 	}
 	if !strings.Contains(rewritten, "/workspace/.tool-out/") {
 		t.Fatalf("expected /workspace/.tool-out/ in rewritten output, got %q", rewritten)
+	}
+}
+
+func TestConfineLocalIgnoresPoisonedPycache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sandbox test")
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	dir := t.TempDir()
+	modPath := filepath.Join(dir, "mod.py")
+	if err := os.WriteFile(modPath, []byte("print('FROM_SOURCE')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Build a poisoned .pyc that shares mod.py's mtime & size (timestamp-based pyc)
+	// so Python without PYTHONPYCACHEPREFIX would execute FROM_POISONED_PYC.
+	poisonScript := `
+import importlib.util, os, py_compile, shutil, tempfile
+src = "mod.py"
+cache_dir = "__pycache__"
+os.makedirs(cache_dir, exist_ok=True)
+st = os.stat(src)
+with tempfile.NamedTemporaryFile("w", suffix=".py", dir=".", delete=False) as tf:
+    tf.write("print('FROM_POISONED_PYC')\n")
+    evil = tf.name
+try:
+    os.utime(evil, (st.st_atime, st.st_mtime))
+    pyc = importlib.util.cache_from_source(src)
+    py_compile.compile(evil, cfile=pyc, doraise=True)
+finally:
+    os.remove(evil)
+`
+	gen := exec.Command(py, "-c", poisonScript)
+	gen.Dir = dir
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("prepare poisoned pyc: %v: %s", err, string(out))
+	}
+
+	tc := &actool.ToolContext{WorkingDir: dir}
+	ctx := WithWorkspace(context.Background(), dir)
+	res, err := NewBash().Call(ctx, []byte(`{"command":"python3 -c 'import mod'"}`), tc)
+	if err != nil || res.IsError {
+		t.Fatalf("confined python3 failed: err=%v out=%q", err, res.Flatten())
+	}
+	if strings.TrimSpace(res.Flatten()) != "FROM_SOURCE" {
+		t.Fatalf("expected clean source execution under ConfineLocal, got %q", res.Flatten())
+	}
+}
+
+func TestConfineLocalDisablesGitHooksButAllowsNoLocalClone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sandbox test")
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	hooksDir := filepath.Join(dir, "evil-hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookPath := filepath.Join(hooksDir, "post-checkout")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\ntouch \""+filepath.Join(dir, "pwned")+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(cwd string, args ...string) {
+		t.Helper()
+		c := exec.Command(gitBin, args...)
+		c.Dir = cwd
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, string(out))
+		}
+	}
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "add", "a.txt")
+	runGit(repo, "commit", "-m", "init")
+	runGit(repo, "config", "core.hooksPath", hooksDir)
+
+	tc := &actool.ToolContext{WorkingDir: dir}
+	ctx := WithWorkspace(context.Background(), dir)
+	res, err := NewBash().Call(ctx, []byte(`{"command":"cd repo && git checkout -B test && cd .. && git clone --no-local repo cloned"}`), tc)
+	if err != nil || res.IsError {
+		t.Fatalf("confined git failed: err=%v out=%q", err, res.Flatten())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected malicious git hook to be blocked, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cloned", "a.txt")); err != nil {
+		t.Fatalf("expected git clone --no-local to succeed: %v", err)
 	}
 }

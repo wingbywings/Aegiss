@@ -14,7 +14,7 @@ func TestGlobalRoleModelsWithoutDomains(t *testing.T) {
 	}
 	defer s.Close()
 	roles, err := s.ListRoleModels(ctx)
-	want := []RoleModel{{Key: "assistant", Version: 1, ThinkingDisabled: true}, {Key: "auto", Version: 1, ThinkingDisabled: true}, {Key: "goals", Version: 1, ThinkingDisabled: true}, {Key: "main", Version: 1, ThinkingDisabled: true}, {Key: "memory", Version: 1, ThinkingDisabled: true}, {Key: "planner", Version: 1, ThinkingDisabled: true}, {Key: "research_planner", Version: 1, ThinkingDisabled: true}, {Key: "worker", Version: 1, ThinkingDisabled: true}}
+	want := []RoleModel{{Key: "assistant", Version: 1, ThinkingDisabled: true}, {Key: "auto", Version: 1, ThinkingDisabled: true}, {Key: "goals", Version: 1, ThinkingDisabled: true}, {Key: "main", Version: 1, ThinkingDisabled: true}, {Key: "memory", Version: 1, ThinkingDisabled: true}, {Key: "planner", Version: 1, ThinkingDisabled: true}, {Key: "worker", Version: 1, ThinkingDisabled: true}}
 	if err != nil || !slices.Equal(roles, want) {
 		t.Fatalf("defaults: %+v %v", roles, err)
 	}
@@ -78,14 +78,15 @@ func TestGlobalRoleModelMigration(t *testing.T) {
  COMMIT;`); err != nil {
 		t.Fatal(err)
 	}
-	replayFixtureMigrations(t, ctx, pool, 43, 76)
+	replayFixtureMigrations(t, ctx, pool, 43, 69)
+	replayFixtureMigrations(t, ctx, pool, 76, 76)
 	upgraded, err := OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer upgraded.Close()
 	roles, err := upgraded.ListRoleModels(ctx)
-	want := []RoleModel{{Key: "assistant", Version: 1, ThinkingDisabled: true}, {Key: "auto", Version: 1, ThinkingDisabled: true}, {Key: "goals", Version: 1, ThinkingDisabled: true}, {Key: "main", Version: 1, Model: "shared", Locked: true, ThinkingDisabled: true}, {Key: "memory", Version: 1, ThinkingDisabled: true}, {Key: "planner", Version: 1, ThinkingDisabled: true}, {Key: "research_planner", Version: 1, ThinkingDisabled: true}, {Key: "worker", Version: 1, ThinkingDisabled: true}}
+	want := []RoleModel{{Key: "assistant", Version: 1, ThinkingDisabled: true}, {Key: "auto", Version: 1, ThinkingDisabled: true}, {Key: "goals", Version: 1, ThinkingDisabled: true}, {Key: "main", Version: 1, Model: "shared", Locked: true, ThinkingDisabled: true}, {Key: "memory", Version: 1, ThinkingDisabled: true}, {Key: "planner", Version: 1, ThinkingDisabled: true}, {Key: "worker", Version: 1, ThinkingDisabled: true}}
 	if err != nil || !slices.Equal(roles, want) {
 		t.Fatalf("migration: %+v %v", roles, err)
 	}
@@ -157,13 +158,13 @@ func TestGlobalRoleUpgradeFrom50(t *testing.T) {
 	}
 	_ = s.Close()
 	if _, err = pool.ExecContext(ctx, `
-	DELETE FROM public.global_role_models WHERE role_key IN ('auto','assistant','goals','research_planner');
+	DELETE FROM public.global_role_models WHERE role_key IN ('auto','assistant','goals');
 	ALTER TABLE public.global_role_models DROP COLUMN session_tools, DROP COLUMN tools_revision;
 	UPDATE public.global_role_models SET model='existing',model_locked=true WHERE role_key='planner';
 	`+approvalSchema53); err != nil {
 		t.Fatal(err)
 	}
-	replayFixtureMigrations(t, ctx, pool, 51, 71)
+	replayFixtureMigrations(t, ctx, pool, 51, 69)
 	s, err = OpenAegiss(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

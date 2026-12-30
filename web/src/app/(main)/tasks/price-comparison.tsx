@@ -9,8 +9,6 @@ import { useLocale } from "@/lib/locale";
 import { runtimeFetch } from "@/lib/runtime-api";
 import { usdt } from "@/lib/usdt";
 
-import { showExternalAgents } from "./m4-ui";
-
 type Run = {
   intent_id: number;
   revision: number;
@@ -97,7 +95,7 @@ export function PriceComparison({ id, revision, active }: { id: number; revision
     }
     const body = JSON.stringify({
       revision,
-      backend: showExternalAgents ? fd.get("backend") : "native",
+      backend: fd.get("backend"),
       currency: String(fd.get("currency")).toUpperCase(),
       rows,
     });
@@ -152,18 +150,16 @@ export function PriceComparison({ id, revision, active }: { id: number; revision
               }}
             >
               <div className="flex flex-wrap gap-3">
-                {showExternalAgents && (
-                  <label>
-                    {t("执行器", "Executor")}
-                    <select name="backend" className="ml-2 h-9 rounded-md border bg-background px-2" disabled={busy}>
-                      <option value="native">Aegiss</option>
-                      <option value="claude-code" disabled={!data.claude_enabled}>
-                        Claude Code · {t("Aegiss 桥接", "Aegiss bridge")}
-                        {!data.claude_enabled && t("（未启用）", " (disabled)")}
-                      </option>
-                    </select>
-                  </label>
-                )}
+                <label>
+                  {t("执行器", "Executor")}
+                  <select name="backend" className="ml-2 h-9 rounded-md border bg-background px-2" disabled={busy}>
+                    <option value="native">Aegiss</option>
+                    <option value="claude-code" disabled={!data.claude_enabled}>
+                      Claude Code · {t("Aegiss 桥接", "Aegiss bridge")}
+                      {!data.claude_enabled && t("（未启用）", " (disabled)")}
+                    </option>
+                  </select>
+                </label>
                 <label className="flex items-center gap-2" htmlFor="price-currency">
                   {t("币种", "Currency")}
                   <Input
@@ -202,8 +198,7 @@ export function PriceComparison({ id, revision, active }: { id: number; revision
           {data?.items.map((r) => (
             <div className="space-y-1 border-t pt-2" key={r.intent_id}>
               <p>
-                #{r.intent_id} · R{r.revision} ·{" "}
-                {showExternalAgents && (r.backend === "native" ? "Aegiss · " : "Claude Code · Aegiss · ")}
+                #{r.intent_id} · R{r.revision} · {r.backend === "native" ? "Aegiss · " : "Claude Code · Aegiss · "}
                 {states[r.state] ?? r.state}
               </p>
               {r.result && (

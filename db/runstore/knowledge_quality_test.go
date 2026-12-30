@@ -17,10 +17,10 @@ func TestGroundedKnowledgeFeedback(t *testing.T) {
 	requireP0(t, err)
 	unseen, err := s.VerifyKnowledge(ctx, p, 0, KnowledgeForm{Subject: "Other", Predicate: "price", Body: "Consult pricing", Evidence: "reviewed"})
 	requireP0(t, err)
-	_, _, task, err := s.CreateResearch(ctx, ResearchStart{ProjectID: p, Title: "Product weekly", Goal: "Product release count", Scope: m2Scope(1)})
+	task, err := s.CreateExploration(ctx, p, nil, "Product weekly", "Product release count", 1, 0)
 	requireP0(t, err)
 	g := s.ExplorationGraph(task.ID)
-	_, claim := p0Claim(t, ctx, g)
+	goal, claim := p0Claim(t, ctx, g)
 	call := WithExecution(ctx, claim.Revision, claim.AttemptID)
 	raw, err := s.Knowledge(call, p, KnowledgeQuery{}, &KnowledgeReader{Task: task.ID, Role: "worker", Context: "Product count", Focus: "Product count", Auto: true})
 	requireP0(t, err)
@@ -75,15 +75,7 @@ func TestGroundedKnowledgeFeedback(t *testing.T) {
 	if q := quality(); q["cited_versions"] != float64(1) || q["corrections"] != float64(1) || q["pending_corrections"] != float64(1) || q["linked_versions"] != float64(0) {
 		t.Fatal(q)
 	}
-	v := m2Snapshot(1, 1, []int64{rid}, func(snap *ResearchSnapshot) {
-		snap.Evidence.FactIDs = []int64{fact}
-	})
-	raw, _ = json.Marshal(v)
-	version, val, err := s.SubmitResearch(ctx, p, task.ID, raw)
-	requireP0(t, err)
-	if !val.OK || version.Status != "validated" {
-		t.Fatal(version, val)
-	}
+	requireP0(t, g.ProveGoal(ctx, goal, []int64{fact}, "verified count"))
 	if q := quality(); q["linked_versions"] != float64(1) {
 		t.Fatal(q)
 	}
@@ -122,7 +114,7 @@ func TestGroundedKnowledgeFeedback(t *testing.T) {
 	requireP0(t, err)
 	var historical map[string]any
 	requireP0(t, json.Unmarshal(raw, &historical))
-	if historical["cited_versions"] != float64(1) || historical["linked_versions"] != float64(1) || historical["research_version"] != float64(version.ID) {
+	if historical["cited_versions"] != float64(1) || historical["linked_versions"] != float64(1) || historical["research_version"] != nil {
 		t.Fatal("historical evidence was lost", historical)
 	}
 }

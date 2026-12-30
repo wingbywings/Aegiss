@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -37,6 +38,7 @@ type taskUpload struct {
 	db.TaskFileBatch
 	contents  map[string]io.Reader
 	installed map[string]os.FileInfo
+	copiedDst string
 	root      *os.Root
 	unlock    func()
 }
@@ -64,6 +66,8 @@ func taskFileError(w http.ResponseWriter, err error) {
 		aegissError(w, 413, errTaskLimit.Error())
 	case errors.Is(err, errTaskFileSize):
 		aegissError(w, 413, errTaskFileSize.Error())
+	case errors.Is(err, db.ErrResearch):
+		aegissError(w, 422, "invalid_trigger")
 	default:
 		aegissStoreError(w, err)
 	}
@@ -275,6 +279,9 @@ func (b *taskUpload) finish(success bool) {
 		}
 		_ = b.root.Close()
 	}
+	if !success && b.copiedDst != "" {
+		_ = os.RemoveAll(b.copiedDst)
+	}
 	if b.unlock != nil {
 		b.unlock()
 	}
@@ -341,7 +348,178 @@ func prepareTaskInputs(ctx context.Context, b *taskUpload, root func(int64) stri
 		return nil
 	}
 	b.Install = func(id int64) error { return b.install(ctx, root(id)) }
+	b.InheritWorkspace = func(sourceTaskID, targetTaskID int64) ([]string, error) {
+		targetRoot := root(targetTaskID)
+		dstLocked := b.unlock != nil && b.root != nil && filepath.Clean(b.root.Name()) == filepath.Clean(targetRoot)
+		copied, err := copyWorkspaceSnapshotLocked(root(sourceTaskID), targetRoot, b.contents, dstLocked)
+		if err == nil && len(copied) > 0 {
+			b.copiedDst = targetRoot
+		}
+		return copied, err
+	}
 	return b
+}
+
+const (
+	maxInheritFileBytes  int64 = 32 << 20
+	maxInheritTotalBytes int64 = 128 << 20
+	maxInheritFiles            = 1024
+)
+
+func isExcludedInheritEntry(name string, isDir bool) bool {
+	lower := strings.ToLower(name)
+	if isDir {
+		switch lower {
+		case ".tool-out", ".git", "__pycache__", ".venv", "venv", "node_modules", "__macosx":
+			return true
+		}
+		return false
+	}
+	switch lower {
+	case "sitecustomize.py", "usercustomize.py":
+		return true
+	}
+	if strings.Contains(lower, ".so.") {
+		return true
+	}
+	switch strings.ToLower(path.Ext(lower)) {
+	case ".pyc", ".pyo", ".so", ".dylib", ".dll", ".pyd", ".pth":
+		return true
+	}
+	return false
+}
+
+func copyWorkspaceSnapshot(srcDir, dstDir string, skipTop map[string]io.Reader) ([]string, error) {
+	return copyWorkspaceSnapshotLocked(srcDir, dstDir, skipTop, false)
+}
+
+func copyWorkspaceSnapshotLocked(srcDir, dstDir string, skipTop map[string]io.Reader, dstLocked bool) ([]string, error) {
+	st, err := os.Lstat(srcDir)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !st.IsDir()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if srcDir == dstDir {
+		return nil, nil
+	}
+	if dstLocked {
+		u1 := execution.LockWorkspace(srcDir)
+		defer u1()
+	} else {
+		firstLock, secondLock := srcDir, dstDir
+		if secondLock < firstLock {
+			firstLock, secondLock = secondLock, firstLock
+		}
+		u1 := execution.LockWorkspace(firstLock)
+		defer u1()
+		u2 := execution.LockWorkspace(secondLock)
+		defer u2()
+	}
+
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return nil, err
+	}
+	defer srcRoot.Close()
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return nil, err
+	}
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dstRoot.Close()
+
+	var copied []string
+	var totalBytes int64
+	var walk func(rel string) error
+	walk = func(rel string) error {
+		if len(copied) >= maxInheritFiles {
+			return nil
+		}
+		var f *os.File
+		var openErr error
+		if rel == "" {
+			f, openErr = srcRoot.Open(".")
+		} else {
+			f, openErr = srcRoot.Open(rel)
+		}
+		if openErr != nil {
+			return nil
+		}
+		entries, readErr := f.ReadDir(-1)
+		_ = f.Close()
+		if readErr != nil {
+			return nil
+		}
+		for _, entry := range entries {
+			if len(copied) >= maxInheritFiles {
+				break
+			}
+			name := entry.Name()
+			if isExcludedInheritEntry(name, entry.IsDir()) {
+				continue
+			}
+			childRel := name
+			if rel != "" {
+				childRel = path.Join(rel, name)
+			}
+			if !validTaskPath(childRel) {
+				continue
+			}
+			if rel == "" && skipTop != nil && skipTop[name] != nil {
+				continue
+			}
+			info, lerr := srcRoot.Lstat(childRel)
+			if lerr != nil || info.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			if isExcludedInheritEntry(name, info.IsDir()) {
+				continue
+			}
+			if info.IsDir() {
+				if err := walk(childRel); err != nil {
+					return err
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			size := info.Size()
+			if size < 0 || size > maxInheritFileBytes || totalBytes+size > maxInheritTotalBytes {
+				continue
+			}
+			if rel != "" {
+				_ = dstRoot.MkdirAll(rel, 0o755)
+			}
+			sf, serr := srcRoot.Open(childRel)
+			if serr != nil {
+				continue
+			}
+			df, derr := dstRoot.OpenFile(childRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm()&0o666)
+			if derr != nil {
+				_ = sf.Close()
+				continue
+			}
+			n, cerr := io.Copy(df, io.LimitReader(sf, maxInheritFileBytes+1))
+			_ = sf.Close()
+			closeErr := df.Close()
+			if cerr != nil || closeErr != nil || n > maxInheritFileBytes {
+				_ = dstRoot.Remove(childRel)
+				continue
+			}
+			totalBytes += n
+			copied = append(copied, childRel)
+		}
+		return nil
+	}
+	if err := walk(""); err != nil {
+		return nil, err
+	}
+	return copied, nil
 }
 
 func importedFilePresent(root, name string) bool {

@@ -17,6 +17,8 @@ import {
   workspaceFilesBasePath,
 } from "@/lib/runtime-contracts";
 
+import { type SideLookup, type SideScope, sideQuery, sideTarget } from "./side-questions";
+
 export {
   buildLLMRecordsQuery,
   dedupeServerLogs,
@@ -113,6 +115,21 @@ export type Acceptance = {
   confirm?: boolean;
 };
 export type Receipt = {
+  observation?: {
+    returned_at: string;
+    provisional_state: string;
+    cancellation?: string;
+    exit_code?: number;
+    http_status?: number;
+  };
+  interrupt?: {
+    activity_id: number | null;
+    kind: string;
+    cause: string | null;
+    resumed_at: string | null;
+    resolved_at: string | null;
+    resolution: string | null;
+  };
   id: number;
   revision: number;
   attempt_id: number;
@@ -135,6 +152,14 @@ export type TaskDependency = DependencyChoice & {
   sha256: string;
   size: number;
 };
+export type TaskHandoff = {
+  progress_summary: string;
+  persistent_state?: Record<string, unknown>;
+  next_actions?: string;
+  goal_fulfilled?: boolean;
+  updated_revision?: number;
+  updated_at?: string;
+};
 export type Exploration = {
   dependencies?: TaskDependency[];
   research_period?: number;
@@ -153,6 +178,7 @@ export type Exploration = {
   status: string;
   round_no: number;
   summary?: string;
+  handoff?: TaskHandoff;
   max_workers: number;
   deadline_unix: number;
   output_locale?: string;
@@ -222,6 +248,7 @@ export type ExplorationGraph = {
 
 export type Activity = {
   id: number;
+  notice_version?: number;
   exploration_id?: number;
   conversation_id?: number;
   node_id?: number | null;
@@ -250,7 +277,7 @@ export type Conversation = {
   instance_model_id?: string;
   last_model?: string;
   model_activity_id?: number;
-  agent_kind: "legacy" | "auto" | "assistant" | "research_planner" | "custom";
+  agent_kind: "legacy" | "auto" | "assistant" | "custom";
   agent_name?: string;
   id: number;
   project_id?: number | null;
@@ -273,7 +300,18 @@ export type SideQuestionExchange = {
   question: string;
   status: string;
   answer: string;
-  context?: { answer_model?: string };
+  snapshot_at?: string;
+  context?: SideScope & {
+    answer_model?: string;
+    report_as_of?: string;
+    snapshot_summarized?: boolean;
+    history_summarized?: boolean;
+    missing_snapshot?: boolean;
+    truncated?: boolean;
+    read_failed?: boolean;
+    lookup_failed?: boolean;
+    sources?: SideLookup[];
+  };
   error?: string;
   created_at?: string;
   updated_at?: string;
@@ -679,6 +717,8 @@ export async function listExplorations(projectId?: string | number, signal?: Abo
 export function createExploration(payload: {
   dependencies?: DependencyChoice[];
   acceptance?: Acceptance;
+  triggers?: Record<string, unknown>[];
+  enable_triggers?: boolean;
   project_id: number;
   goal: string;
   description?: string;
@@ -700,8 +740,8 @@ export function resizeExploration(id: number, limit: number) {
   return runtimeMutate<{ max_workers: number }>(`/api/v1/explorations/${id}/workers`, { max_workers: limit }, "PATCH");
 }
 
-export function addExplorationGoal(id: number, summary: string, acceptance?: Acceptance) {
-  return runtimeMutate<{ id: number }>(`/api/v1/explorations/${id}/goals`, { summary, acceptance });
+export function addExplorationGoal(id: number, summary: string) {
+  return runtimeMutate<{ id: number }>(`/api/v1/explorations/${id}/goals`, { summary });
 }
 
 export function getExploration(id: number) {
@@ -864,8 +904,14 @@ export function rerunBlockedExplorationIntents(id: number) {
   return runtimeMutate<{ requeued: number }>(`/api/v1/explorations/${id}/intents/rerun-blocked`, {});
 }
 
-export function openSideQuestions(mode: "exploration" | "conversation", id: number, intentId = 0, role = "planner") {
-  const qs = intentId > 0 ? `?intent_id=${intentId}` : `?role=${encodeURIComponent(role)}`;
+export function openSideQuestions(
+  mode: "exploration" | "conversation",
+  id: number,
+  intentId = 0,
+  role = "planner",
+  selection = "",
+) {
+  const qs = "?" + sideQuery(intentId, role, selection);
   const url =
     mode === "exploration"
       ? `/api/v1/explorations/${id}/side-questions${qs}`
@@ -873,12 +919,40 @@ export function openSideQuestions(mode: "exploration" | "conversation", id: numb
   return new EventSource(url, { withCredentials: true });
 }
 
-export function askExplorationSideQuestion(id: number, question: string, intentId = 0, role = "planner") {
+export function askExplorationSideQuestion(
+  id: number,
+  question: string,
+  intentId: number,
+  role: string,
+  scope: SideScope,
+  lookups: SideLookup[],
+  inspect: boolean,
+) {
   return runtimeMutate<SideQuestionExchange>(`/api/v1/explorations/${id}/side-questions`, {
     question,
-    intent_id: intentId,
-    role,
+    ...sideTarget(intentId, role, scope),
+    lookups,
+    inspect,
     client_request_id: newIdempotencyKey(),
+  });
+}
+
+export type SideEvidence = {
+  as_of: string;
+  status: Record<string, unknown>;
+  lookups?: { source: SideLookup; records: Record<string, unknown>[] | Record<string, unknown> | null }[];
+};
+
+export function previewSideEvidence(
+  id: number,
+  intentId: number,
+  role: string,
+  scope: SideScope,
+  lookups: SideLookup[],
+) {
+  return runtimeMutate<SideEvidence>(`/api/v1/explorations/${id}/side-questions/evidence`, {
+    ...sideTarget(intentId, role, scope),
+    lookups,
   });
 }
 
@@ -1131,9 +1205,7 @@ export function decideApprovalRequest(id: number, decision: "approve" | "deny", 
 }
 
 // LLM Pool, Sandbox, Server Logs
-export type ChatRoleModels = Partial<
-  Record<"auto" | "assistant" | "research_planner", { model: string; locked: boolean }>
->;
+export type ChatRoleModels = Partial<Record<"auto" | "assistant", { model: string; locked: boolean }>>;
 
 export type ModelCatalog = {
   chat_roles?: ChatRoleModels;

@@ -476,3 +476,16 @@ func TestGraphOverviewBudgetProveGoalAndTraceIsolation(t *testing.T) {
 		t.Fatalf("unexpected sidequestion keys: planner=%q main=%q legacy=%q", pPlan.Key(), pMain.Key(), pLegacy.Key())
 	}
 }
+
+func TestUntrustedArtifactPromptGuards(t *testing.T) {
+	for _, kw := range []string{"pickle.load(s)", "pickletools.dis", "__pycache__/*.pyc", "add_hint"} {
+		if !strings.Contains(workerDefaultPrompt, kw) {
+			t.Errorf("workerDefaultPrompt missing untrusted artifact guard keyword %q", kw)
+		}
+	}
+	for _, kw := range []string{"__pycache__/*.pyc", "private SDK", "static inspection", "pause_for_operator"} {
+		if !strings.Contains(plannerDefaultPrompt, kw) {
+			t.Errorf("plannerDefaultPrompt missing untrusted artifact guard keyword %q", kw)
+		}
+	}
+}

@@ -23,9 +23,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 sandbox \
     && useradd -u 1000 -g 1000 -m -s /bin/bash sandbox \
-    && install -d -o 1000 -g 1000 -m 0755 /workspace
+    && install -d -o 1000 -g 1000 -m 0755 /workspace \
+    && chown root:root /home/sandbox \
+    && chmod 0555 /home/sandbox \
+    && printf '[core]\n\thooksPath = /dev/null\n\tfsmonitor = false\n[protocol "file"]\n\tallow = user\n' > /etc/gitconfig
 
 WORKDIR /workspace
 USER 1000:1000
-ENV HOME=/home/sandbox PATH="/home/sandbox/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ENV HOME=/home/sandbox PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 CMD ["sleep", "infinity"]

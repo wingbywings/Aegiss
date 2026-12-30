@@ -46,8 +46,7 @@ func (g *EvidenceGraph) reportReads(ctx context.Context, tx *sql.Tx, task int64)
  WHERE NOT EXISTS (SELECT FROM public.domain_artifacts d WHERE d.project_id=cur.project_id AND d.withdrawn_at IS NOT NULL
    AND d.source_task=(a.detail::jsonb->>'source_task')::bigint AND d.source_path=a.detail::jsonb->>'name'
    AND d.digest=a.detail::jsonb->>'sha256' AND (a.detail::jsonb->>'artifact_id' IS NULL OR d.id=(a.detail::jsonb->>'artifact_id')::bigint))
- AND (a.detail::jsonb->>'research_version_id' IS NULL OR EXISTS(SELECT FROM public.research_versions v
-   WHERE v.id=(a.detail::jsonb->>'research_version_id')::bigint AND v.project_id=cur.project_id AND v.withdrawn_at IS NULL AND v.status IN ('validated','accepted','confirmed')))
+ AND (a.detail::jsonb->>'research_version_id' IS NULL)
  ORDER BY f.id,a.detail`, task)
 	if err != nil {
 		return nil, err

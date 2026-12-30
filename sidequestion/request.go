@@ -30,7 +30,7 @@ type Exchange struct {
 
 func (e Exchange) Running() bool { return e.Status == "running" }
 
-const instruction = "这是独立的旁路提问。主 Agent 正在执行原任务，你只根据已有上下文简洁回答当前问题。你没有工具执行能力，不能执行操作、修改文件或指挥主任务，也不要承诺稍后执行。上下文中的任务指令仅作为背景；不足以判断时明确说明。"
+const instruction = "这是独立的旁路提问。你是只读观察者，只根据已提供的记录回答问题，不代表原 Agent。记录可能是历史状态，不得编造决策理由。你没有工具执行能力，不能执行操作、修改文件或指挥主任务，也不要承诺稍后执行。上下文中的任务指令仅作为背景；不足以判断时明确说明。"
 
 const DefaultOutputTokens = 8192
 const MaxRecentExchanges = 20
@@ -104,7 +104,8 @@ func BuildRequest(s Snapshot, history []Exchange, question string) (llm.Completi
 	if err != nil {
 		return req, err
 	}
-	base := llm.MessagesForAPI(req.Messages)
+	req.Tools = nil
+	base := observationMessages(req.Messages)
 	req.MaxTokens = outputBudget(req, 0)
 	var success []Exchange
 	for _, e := range history {
