@@ -46,6 +46,34 @@
 
 Run 含 `mode`、`plan_round`、`workers`（本次运行的并发上限，取 1 或 2），有值时返回 `feedback` 和 `more_work`。模型可请求 `read`、`wait` 或提出 `steps` 与 `workers` 子目标。中间批次用 `more=true`，模型协议中的 `workers` 是子目标数组。系统验证动作后才派发。`run.replanning` 通知下一轮和原因，已验证中间成果可按 `artifact:文件名` 复用。最多六轮，每份独立提案最多 32 步。固定计划、显式委派、技能、研究、外部副作用及设备操作不自动改写。
 
+### 旁路问答与只读查证
+
+任务接口以 `/api/v1/explorations/{id}/side-questions` 为根路径，需要登录。独立对话使用 `/api/v1/conversations/{id}/side-questions`，只支持问答与历史。详见[角色范围与限制](Side-Question-Review.md)。
+
+| 方法 | 用途 |
+| --- | --- |
+| GET 根路径 | 默认查询 Planner。主会话传 `role=mainagent`，Worker 传 `intent_id`，可附 `attempt_id` 指定执行。返回 `scope`、最近 50 条 `items`、`default_model`、`attempts`、`archives` 和 `archived`。请求头 `Accept: text/event-stream` 可订阅 `snapshot` 和 `exchange` |
+| GET 根路径并带 `archive` | 仅允许选择 `archives` 中的编号。0 表示旧版未分组记录，其他值表示较早的主会话或 Planner 修订。只供查阅 |
+| POST 根路径 | 传 `question`、可复用的幂等编号 `client_request_id` 和目标字段。建议回传 GET 解析的 `revision` 和 `attempt_id`。可另传 `lookups` 或 `inspect: true`，两者互斥。默认不调用选取模型 |
+| POST 根路径下的 `/evidence` | Planner 或 Worker 只读预览。传目标字段和可选的 `lookups`。返回 `as_of`、`status` 和可选的 `todos`、`lookups`，每项包含 `source` 和 `records`。不调用模型，不创建问答 |
+
+例如对同一次 Worker 执行核对步骤和回执，POST 问答时可使用以下请求体。预览时去掉问题与幂等编号。
+
+```json
+{
+  "intent_id": 23,
+  "revision": 2,
+  "attempt_id": 12,
+  "question": "这次写入有哪些记录可以确认？",
+  "client_request_id": "review-12-01",
+  "lookups": [{"kind": "trace", "query": "Write"}, {"kind": "receipts", "id": 85}]
+}
+```
+
+每次最多 3 项。Worker 的 `trace`、`receipts`、`facts`、`artifacts` 支持单条 `id` 或按 `before` 向前翻页。`trace` 支持不超过 80 字符的关键词，最多 8 条，其余列表最多 6 条。`artifacts` 与 `excerpt` 使用交付对应的事实编号，后者必传 `id`，可按字符 `offset` 续读。Planner 只支持 `{"kind":"node","id":42}` 形式的节点查阅。
+
+回答的 `context` 标记查询时间、来源、历史状态、缺失快照、压缩或读取失败。无匹配记录时列表为空或明细为 `null`。非法查询返回 400，目标不存在返回 404，范围变化或同一旁问会话繁忙返回 409。遇到范围变化应重新 GET 并核对执行编号。
+
 ### 删除任务与领域
 
 - 管理员登录后可调用 `DELETE /explorations/{id}` 删除已暂停、已完成、已终止或失败的 ReAct 任务，保留已发布成果与领域记忆。进行中的任务需先手动调用 `POST /explorations/{id}/cancel` 终止。

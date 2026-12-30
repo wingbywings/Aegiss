@@ -27,6 +27,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/projectarchive"
 	"github.com/wingbywings/Aegiss/internal/report"
 	"github.com/wingbywings/Aegiss/internal/resource"
+	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/taskplan"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -280,7 +281,6 @@ func NewAegissHandler(engine execution.Engine, version string, vault *credential
 	a.registerMCPServers(mux)
 	a.registerDomains(mux)
 	a.registerKnowledge(mux)
-	a.registerResearch(mux)
 	a.registerSandbox(mux)
 	a.registerAPITokens(mux)
 	a.registerReactRuntime(mux)
@@ -304,6 +304,14 @@ func NewAegissHandler(engine execution.Engine, version string, vault *credential
 	writeToken := get("AEGISS_MCP_WRITE_TOKEN")
 	mux.HandleFunc("POST /api/v1/mcp", a.mcp(readToken, writeToken))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sb := a.engine.Sandbox
+		if sb == nil {
+			sb = sandbox.Default()
+		}
+		if sb != nil && sb.IsSandboxSourceIP(r.RemoteAddr) {
+			aegissError(w, http.StatusForbidden, "sandbox_access_forbidden")
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")

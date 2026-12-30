@@ -15,8 +15,10 @@ import (
 // Planner can inspect the workspace instead of pausing for an operator.
 type ClassifiedUncertainReceipt struct {
 	UncertainReceipt
-	Command     string `json:"command,omitempty"`
-	Inspectable bool   `json:"inspectable"`
+	Cause              string `json:"cause,omitempty"`
+	Command            string `json:"command,omitempty"`
+	Inspectable        bool   `json:"inspectable"`
+	TimeoutRecoverable bool   `json:"timeout_recoverable,omitempty"`
 }
 
 type receiptQuerier interface {
@@ -30,7 +32,7 @@ func (es *ExplorationStore) ClassifiedUncertainReceipts(ctx context.Context) ([]
 func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q receiptQuerier, attemptID int64, runningOnly bool, queued ...int64) ([]ClassifiedUncertainReceipt, error) {
 	query := `
 		SELECT r.id, r.attempt_id, r.revision, r.tool, r.state, r.started_at, r.finished_at,
-			r.target, r.digest, r.size_bytes, r.exit_code, r.http_status, a.intent_id, a.owner
+			r.target, r.digest, r.size_bytes, r.exit_code, r.http_status, a.intent_id, a.owner, COALESCE(a.interrupt_cause,'')
 		FROM public.execution_receipts r
 		JOIN public.exploration_attempts a ON a.id = r.attempt_id
 		JOIN public.explorations e ON e.id = r.exploration_id
@@ -58,7 +60,7 @@ func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q r
 	for rows.Next() {
 		var item ClassifiedUncertainReceipt
 		if err := rows.Scan(&item.ID, &item.Attempt, &item.Revision, &item.Tool, &item.State, &item.Started, &item.Finished,
-			&item.Target, &item.Digest, &item.Size, &item.ExitCode, &item.HTTPStatus, &item.IntentID, &item.Owner); err != nil {
+			&item.Target, &item.Digest, &item.Size, &item.ExitCode, &item.HTTPStatus, &item.IntentID, &item.Owner, &item.Cause); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -88,6 +90,7 @@ func (es *ExplorationStore) classifiedUncertainReceipts(ctx context.Context, q r
 			// Time proximity can help display a command but cannot prove it safe.
 			item.Inspectable = item.Target == toolreceipt.Hash([]byte(item.Command))
 		}
+		item.TimeoutRecoverable = toolguard.RecoverableOnTimeout(item.Tool, item.Command)
 	}
 	return items, nil
 }

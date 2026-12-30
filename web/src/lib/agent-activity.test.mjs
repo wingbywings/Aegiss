@@ -7,6 +7,7 @@ import {
   matchesSession,
   mergeActivities,
   parseTodoWriteInput,
+  pauseReportContent,
   pendingApprovalSessions,
   summarizeTodoCounts,
 } from "./agent-activity.ts";
@@ -258,4 +259,21 @@ test("applyConversationTodo ignores non-TodoWrite and stale events", () => {
     detail: `{"todos":[]}`,
   });
   assert.equal(otherTool, first);
+});
+
+test("one pause notice survives delayed and replayed worker updates", () => {
+  const first = { id: 7, kind: "result", notice_version: 1, detail: "A" };
+  const update = { ...first, notice_version: 2, detail: "A B" };
+  const other = { id: 8, kind: "result" };
+  assert.deepEqual(mergeActivities([first, other], [update, first]), [update, other]);
+  assert.deepEqual(mergeActivities([update], [first]), [update]);
+});
+
+test("pause reports distinguish late evidence and a new incident from a reconnect", () => {
+  const first = { as_of: "t1", incident: "one", items: [{ id: 42, state: "unknown" }] };
+  const reconnect = { ...first, as_of: "t2" };
+  const late = { ...reconnect, items: [{ ...first.items[0], returned_at: "t2", exit_code: -1 }] };
+  assert.equal(pauseReportContent(first), pauseReportContent(reconnect));
+  assert.notEqual(pauseReportContent(late), pauseReportContent(reconnect));
+  assert.notEqual(pauseReportContent(first), pauseReportContent({ ...first, incident: "two" }));
 });

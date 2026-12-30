@@ -31,7 +31,6 @@ import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
 import Markdown from "@/components/console/markdown";
-import { ResearchTaskPanel } from "@/components/console/research-continue";
 import { DependencyList } from "@/components/console/task-dependencies";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
@@ -39,7 +38,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { applySummaryActivity, emptySummary } from "@/lib/agent-activity";
+import { applySummaryActivity, emptySummary, mergeActivities } from "@/lib/agent-activity";
 import { consoleCopy, constraintModeLabel } from "@/lib/console-i18n";
 import {
   type DeduplicatedDelivery,
@@ -62,10 +61,12 @@ import {
   setExplorationTurbo,
 } from "@/lib/runtime-api";
 
-import { AcceptanceFields, acceptanceFrom, EvidenceDetails, ExecutionHistory, GoalCheckLabel } from "./acceptance";
-import { ExecutionHistory as RepeatHistory, tasksURL, type UnifiedTask } from "./execution-history";
+import { EvidenceDetails, GoalCheckLabel } from "./acceptance";
+import { ExecutionHistory, tasksURL, type UnifiedTask } from "./execution-history";
+import { InterruptReviews } from "./interrupt-reviews";
 import { showExternalAgents } from "./m4-ui";
 import { NativeJobs } from "./native-jobs";
+import { PauseMetrics, PauseReport } from "./pause-report";
 import { PriceComparison } from "./price-comparison";
 import { Sessions } from "./sessions";
 import { field, TaskControls, TaskStatus } from "./task-controls";
@@ -76,6 +77,7 @@ function useTask(id: number, project: string) {
   const [live, setLive] = useState<Activity[]>([]);
   const [summary, setSummary] = useState<ActivitySummary>(emptySummary);
   const [modelDefaults, setModelDefaults] = useState<Record<string, string>>({});
+  const [reportVersion, setReportVersion] = useState(0);
   const [online, setOnline] = useState(false);
   const [plannerPhase, setPlannerPhase] = useState("idle");
   const [mainRunning, setMainRunning] = useState(false);
@@ -127,12 +129,20 @@ function useTask(id: number, project: string) {
         source = new EventSource(`/api/v1/explorations/${id}/events?after=${snap.last_id}`, {
           withCredentials: true,
         });
-        source.onopen = () => setOnline(true);
+        function refreshReport() {
+          if (!closed) setReportVersion((prev) => prev + 1);
+        }
+        source.onopen = () => {
+          setOnline(true);
+          refreshReport();
+        };
+        source.addEventListener("pause_report_changed", refreshReport);
         source.onerror = () => setOnline(false);
         source.addEventListener("model_defaults", (event) => setModelDefaults(JSON.parse(event.data)));
         source.addEventListener("activity", (event) => {
           const activity = JSON.parse(event.data) as Activity;
-          if (seen.has(activity.id)) return;
+          if (seen.has(activity.id) && !activity.notice_version) return;
+          if (activity.notice_version) refreshReport();
           seen.add(activity.id);
           buffer.push(activity);
           if (timer === undefined)
@@ -140,7 +150,9 @@ function useTask(id: number, project: string) {
               const batch = buffer;
               buffer = [];
               timer = undefined;
-              setLive((prev) => prev.concat(batch));
+              setLive((prev) =>
+                batch.some((a) => a.notice_version) ? mergeActivities(prev, batch) : prev.concat(batch),
+              );
               setSummary((prev) => batch.reduce(applySummaryActivity, prev));
               if (batch.some((a) => a.kind === "tool_result" || a.kind === "result")) schedule();
             }, 60);
@@ -171,17 +183,40 @@ function useTask(id: number, project: string) {
       window.clearTimeout(retryTimer);
     };
   }, [id, project, ready, reload]);
-  return { task, graph, live, summary, modelDefaults, mainRunning, plannerPhase, reload, online, error };
+  return {
+    task,
+    graph,
+    live,
+    summary,
+    modelDefaults,
+    mainRunning,
+    plannerPhase,
+    reload,
+    online,
+    error,
+    reportVersion,
+    setReportVersion,
+  };
 }
 
 export function TaskDetail({ id, project }: { id: number; project: string }) {
   const { locale } = useLocale();
   const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
   const copy = consoleCopy[locale];
-  const { task, graph, live, summary, modelDefaults, mainRunning, plannerPhase, reload, online, error } = useTask(
-    id,
-    project,
-  );
+  const {
+    task,
+    graph,
+    live,
+    summary,
+    modelDefaults,
+    mainRunning,
+    plannerPhase,
+    reload,
+    online,
+    error,
+    reportVersion,
+    setReportVersion,
+  } = useTask(id, project);
   const params = useSearchParams();
   const base = `/tasks/?project=${project}`;
   const [history, setHistory] = useState<UnifiedTask>();
@@ -348,14 +383,12 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!task.research_period && (
-            <Button size="sm" variant="outline" onClick={showHistory}>
-              {t("重复与历史", "Repeat & history")}
-            </Button>
-          )}
+          <Button size="sm" variant="outline" onClick={showHistory}>
+            {t("持续运行与历史", "Continuity & history")}
+          </Button>
           {historyError && <span role="alert">{historyError}</span>}
           {history && (
-            <RepeatHistory
+            <ExecutionHistory
               task={history}
               project={project}
               onClose={() => setHistory(undefined)}
@@ -378,7 +411,15 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </span>
           <TaskControls task={task} reload={reload} />
           <DeleteResource task={task} onDeleted={() => window.history.replaceState(null, "", base)} />
-          <Button variant="ghost" size="icon-sm" aria-label={copy.refresh} onClick={() => void reload()}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={copy.refresh}
+            onClick={() => {
+              setReportVersion((n) => n + 1);
+              void reload();
+            }}
+          >
             <RefreshCw />
           </Button>
         </div>
@@ -387,6 +428,9 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
         <p role="alert" className="text-destructive">
           {error}
         </p>
+      )}
+      {task.status === "paused" && task.id === id && (
+        <PauseReport key={id} task={task} version={reportVersion} onReview={() => changeTab("intercept")} />
       )}
       <Tabs value={current} onValueChange={changeTab} className="min-w-0 gap-4">
         <div className="flex items-center justify-between gap-3 border-b">
@@ -422,6 +466,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           />
         </TabsContent>
         <TabsContent value="overview" className="space-y-4">
+          <PauseMetrics key={id} task={task} version={reportVersion} onReview={() => changeTab("intercept")} />
           <ModuleCard
             tone="sky"
             title={t("任务信息", "Task information")}
@@ -583,7 +628,36 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               )}
             </ModuleBlock>
           </ModuleCard>
-          {!task.research_period && (
+          {task.handoff && (
+            <ModuleCard
+              tone="teal"
+              title={t("跨轮交接状态", "Continuity handoff")}
+              actions={
+                task.handoff.goal_fulfilled ? (
+                  <Badge className="bg-emerald-600 text-white">{t("终极目标已达成", "Goal fulfilled")}</Badge>
+                ) : (
+                  <Badge variant="outline">{t("可持续推进", "Ongoing")}</Badge>
+                )
+              }
+            >
+              <ModuleBlock title={t("累计进展", "Progress summary")}>
+                <p className="wrap-anywhere whitespace-pre-wrap">{task.handoff.progress_summary}</p>
+              </ModuleBlock>
+              {task.handoff.next_actions && (
+                <ModuleBlock title={t("下一轮跟进事项", "Next actions")}>
+                  <p className="wrap-anywhere whitespace-pre-wrap">{task.handoff.next_actions}</p>
+                </ModuleBlock>
+              )}
+              {task.handoff.persistent_state && Object.keys(task.handoff.persistent_state).length > 0 && (
+                <ModuleBlock title={t("持久化状态账本", "Persistent state")}>
+                  <pre className="max-h-60 overflow-auto rounded-md bg-muted/60 p-3 text-xs">
+                    {JSON.stringify(task.handoff.persistent_state, null, 2)}
+                  </pre>
+                </ModuleBlock>
+              )}
+            </ModuleCard>
+          )}
+          {showExternalAgents && (
             <ModuleCard tone="amber" title={t("核对与试点", "Checks and pilots")}>
               <PriceComparison
                 key={`${id}-${task.revision}`}
@@ -591,15 +665,13 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                 revision={task.revision ?? 1}
                 active={task.status === "open"}
               />
-              {showExternalAgents && (
-                <NativeJobs
-                  key={`native-${id}-${task.revision}`}
-                  id={id}
-                  revision={task.revision ?? 1}
-                  active={task.status === "open"}
-                  openFiles={() => changeTab("files")}
-                />
-              )}
+              <NativeJobs
+                key={`native-${id}-${task.revision}`}
+                id={id}
+                revision={task.revision ?? 1}
+                active={task.status === "open"}
+                openFiles={() => changeTab("files")}
+              />
             </ModuleCard>
           )}
           {(deliveryGroups.length > 0 || !!task.summary) && (
@@ -662,7 +734,6 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               )}
             </ModuleCard>
           )}
-          <ResearchTaskPanel project={String(task.project_id)} task={id} />
           <ModuleCard
             tone="teal"
             title={
@@ -742,9 +813,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                     setBusy(true);
                     setGoalError("");
                     try {
-                      const form = e.currentTarget;
-                      await addExplorationGoal(id, goal.trim(), acceptanceFrom(new FormData(form)));
-                      form.reset();
+                      await addExplorationGoal(id, goal.trim());
                       setGoal("");
                       await reload();
                     } catch (e) {
@@ -754,15 +823,14 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                     }
                   }}
                 >
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <Input
-                      maxLength={3000}
-                      placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
-                      value={goal}
-                      onChange={(e) => setGoal(e.target.value)}
-                    />
-                    <AcceptanceFields />
-                  </div>
+                  <Input
+                    className="min-w-0 flex-1"
+                    maxLength={3000}
+                    aria-label={t("追加目标", "Add a goal")}
+                    placeholder={t("补充可验证的交付目标", "Add a verifiable goal")}
+                    value={goal}
+                    onChange={(e) => setGoal(e.target.value)}
+                  />
                   <Button type="submit" disabled={!goal.trim() || busy}>
                     <Plus />
                     {t("新增目标", "Add goal")}
@@ -792,10 +860,6 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               total={pagedConstraints.total}
               onPage={pagedConstraints.setPage}
             />
-          </ModuleCard>
-          <ModuleCard tone="indigo" title={t("修订与执行记录", "Revisions and execution")}>
-            <p className="text-muted-foreground text-xs">{t("仅供排查问题时使用", "For troubleshooting only")}</p>
-            <ExecutionHistory key={id} task={id} />
           </ModuleCard>
         </TabsContent>
         <TabsContent value="graph">
@@ -843,6 +907,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
         </TabsContent>
         <TabsContent value="intercept" className="space-y-4">
           <ApprovalFocus task={id} />
+          <InterruptReviews key={id} task={task} version={reportVersion} />
           <ModuleCard tone="amber" title={t("待处理审批", "Pending approvals")}>
             <PendingApprovals key={id} task={id} project={project} onChanged={reload} />
           </ModuleCard>

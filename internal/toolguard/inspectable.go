@@ -1,6 +1,7 @@
 package toolguard
 
 import (
+	"os"
 	"path"
 	"strings"
 	"unicode"
@@ -14,6 +15,33 @@ func InspectableInterruptedTool(tool, command string) bool {
 		return true
 	case "Bash":
 		return InspectableReadOnlyCommand(command)
+	default:
+		return false
+	}
+}
+
+// RecoverableOnTimeout reports whether an interrupted tool call during a
+// worker timeout is limited to local sandbox/workspace operations that
+// Planner can inspect and recover from without risking duplicate irreversible
+// external side effects (such as trades, wallet transfers, or external MCP writes).
+func RecoverableOnTimeout(tool, command string) bool {
+	if InspectableInterruptedTool(tool, command) {
+		return true
+	}
+	switch tool {
+	case "Write", "Edit", "MultiEdit", "Delete", "NotebookEdit", "Bash":
+		return true
+	default:
+		return false
+	}
+}
+
+// StrictTimeoutPause reports whether strict protective-pause mode is enabled,
+// forcing any non-read-only unconfirmed receipt on worker timeout to pause.
+func StrictTimeoutPause() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AEGISS_STRICT_TIMEOUT_PAUSE"))) {
+	case "1", "true", "yes", "on":
+		return true
 	default:
 		return false
 	}

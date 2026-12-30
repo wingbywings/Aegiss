@@ -21,12 +21,13 @@ type TaskFile struct {
 }
 
 type TaskFileBatch struct {
-	Dependencies []DependencyChoice
-	Present      func(string) bool
-	Stage        func(path string, data []byte) error
-	Files        []TaskFile
-	Install      func(taskID int64) error
-	Activity     Activity
+	Dependencies     []DependencyChoice
+	Present          func(string) bool
+	Stage            func(path string, data []byte) error
+	Files            []TaskFile
+	Install          func(taskID int64) error
+	InheritWorkspace func(sourceTaskID, targetTaskID int64) ([]string, error)
+	Activity         Activity
 }
 
 var ErrTaskClosed = errors.New("task no longer accepts attachments")

@@ -35,6 +35,56 @@ async function setup() {
   assert.deepEqual(errors, []);
 }
 
+async function verifySide() {
+  const session = await page.request.post(base + "/api/v1/sessions", { data: { password: process.env.AEGISS_TEST_PASSWORD } });
+  assert(session.ok());
+  await page.goto(base + "/tasks/?project=" + process.env.AEGISS_TEST_PROJECT + "&id=" + process.env.AEGISS_TEST_TASK);
+  await click("tab", "会话");
+  await click("button", "主会话");
+  await click("button", "更多会话操作");
+  await click("menuitem", "只读追问");
+  await click("button", "返回会话");
+  await click("button", "规划者");
+  await click("button", "询问规划者");
+  const input = page.getByPlaceholder("根据当前会话快照提问…");
+  await page.getByLabel("自动补查记录").check();
+  await input.fill("Planner status check");
+  await click("button", "发起提问");
+  await page.getByText("Planner records checked.", {exact:true}).waitFor();
+  await page.getByText(/再次引用 · 节点/).waitFor();
+  await click("button", "返回会话");
+  await page.getByRole("button", { name: /^#.*Create hello.txt/ }).click();
+  await click("button", "询问执行者");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("查阅并引用记录").click();
+  await dialog.getByLabel("记录类型").selectOption("facts");
+  await click("button", "查询");
+  await dialog.getByRole("button", {name:"引用",exact:true}).first().click();
+  await dialog.getByText(/本次引用 · 事实/).waitFor();
+  await dialog.getByLabel("选择旁问范围").selectOption({index:1});
+  await dialog.getByLabel("自动补查记录").check();
+  assert.equal(await dialog.getByText(/本次引用 · 事实/).count(),0);
+  await input.fill("Worker snapshot check");
+  await click("button", "发起提问");
+  await dialog.getByText(/The worker wrote hello.txt. Fact #/).waitFor();
+  await dialog.getByText(/再次引用 · 事实/).waitFor();
+  const citation = dialog.getByRole("button", {name:/核对 · 事实 #/});
+  await citation.click();
+  await dialog.locator("pre:visible").filter({hasText:"stage3 ok"}).waitFor();
+  await citation.click();
+  assert.equal(await dialog.getByText("Planner records checked.").count(),0);
+  await page.setViewportSize({width:390,height:844});
+  assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await shot("side-mobile");
+  await click("button", "转为主会话草稿");
+  await dialog.waitFor({state:"hidden"});
+  const draft = page.getByPlaceholder(/向主会话说明/);
+  await draft.waitFor();
+  assert.equal(await draft.inputValue(), "Worker snapshot check");
+  assert.deepEqual(errors,[]);
+  console.log("Planner, Worker, scoped lookups, mobile layout and draft transfer passed.");
+}
+
 async function verify() {
   const session = await page.request.post(base + "/api/v1/sessions", {
     data: { password: process.env.AEGISS_TEST_PASSWORD },
@@ -129,14 +179,14 @@ async function verify() {
   await page.getByText(/^Worker #\d+$/).first().waitFor();
   await page.getByRole("button", { name: /1 tool call .*graph_overview/ }).waitFor();
   await click("button", "Language");
-  await click("button", "旁路问答");
+  await click("button", "询问执行者");
   await page.getByText("旁路预设模型 · stub-model").waitFor();
   await page.getByPlaceholder("根据当前会话快照提问…").fill("Worker snapshot check");
   await click("button", "发起提问");
   await page.getByText("旁路当前模型 · stub-model").waitFor();
   await page.getByText("The worker wrote hello.txt.", { exact: true }).waitFor();
   await click("button", "返回会话");
-  await click("button", "旁路问答");
+  await click("button", "询问执行者");
   await page.getByText("回答模型 · stub-model").waitFor();
   assert.equal(await page.getByText("The worker wrote hello.txt.", { exact: true }).count(), 1);
   await shot("side-question");
@@ -1029,7 +1079,8 @@ async function verifyApprovalAudit() {
 }
 
 try {
-  if (process.argv.includes("--setup")) await setup();
+  if (process.argv.includes("--side")) await verifySide();
+  else if (process.argv.includes("--setup")) await setup();
   else if (process.argv.includes("--global-approvals")) await verifyGlobalApprovals();
   else if (process.argv.includes("--approval-audit")) await verifyApprovalAudit();
   else await verify();

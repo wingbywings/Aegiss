@@ -3,9 +3,7 @@ export function hrefAfterProjectSwitch(href: string, projectId: string): string 
   const url = new URL(href, "http://local.invalid");
   const path = url.pathname.replace(/\/$/, "") || "/";
   const project = encodeURIComponent(projectId);
-  if (path === "/tasks") return `/tasks/?project=${project}`;
-  // Series, history and comparison IDs belong to the previous domain.
-  if (path === "/research") return `/research/?project=${project}`;
+  if (path === "/tasks" || path === "/research") return `/tasks/?project=${project}`;
   if (url.pathname.startsWith("/chat")) url.searchParams.delete("agent");
   if (url.searchParams.has("project") || url.pathname.startsWith("/settings")) {
     url.searchParams.set("project", projectId);

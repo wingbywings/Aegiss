@@ -84,16 +84,15 @@ func TestP15DependenciesHTTP(t *testing.T) {
 		t.Fatal("missing dependency context")
 	}
 
-	// A bad timezone fails after staging and installing. No files may survive.
-	researchPath := "/api/v1/projects/" + itoa(p.Project) + "/research"
-	research := fmt.Sprintf(`{"brief":{"title":"check","objective":"Check the price of item one","interval":{"unit":"hours","every":3}},"dependencies":%s,"draft_timezone":"bad/timezone","auto_start":false}`, deps)
-	request(researchPath, "application/json", bytes.NewBufferString(research), 422)
+	// A bad timezone in an inline trigger fails cleanly before creating the task.
+	badTrigger := fmt.Sprintf(`{"project_id":%d,"goal":"bad tz","auto_start":false,"dependencies":%s,"triggers":[{"kind":"schedule","schedule":{"timezone":"bad/timezone","at":"09:00","weekdays":[1]},"limits":{"calls":20,"tokens":200000,"workers":1,"concurrent":2,"minutes":60}}]}`, p.Project, deps)
+	request("/api/v1/explorations", "application/json", bytes.NewBufferString(badTrigger), 422)
 	missing := filepath.Join(engine.DataDir, "explorations", itoa(exp.ID+1), exp.Dependencies[0].WorkspacePath)
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatal("left dependency after rollback", err)
 	}
 	// The task workspace may already have data. It must never be overwritten.
-	existing := filepath.Join(engine.DataDir, "explorations", itoa(exp.ID+2), exp.Dependencies[0].WorkspacePath)
+	existing := filepath.Join(engine.DataDir, "explorations", itoa(exp.ID+1), exp.Dependencies[0].WorkspacePath)
 	must(os.MkdirAll(filepath.Dir(existing), 0755))
 	must(os.WriteFile(existing, []byte("keep"), 0600))
 	request("/api/v1/explorations", "application/json", bytes.NewBufferString(task), 409)
@@ -106,7 +105,7 @@ func TestP15DependenciesHTTP(t *testing.T) {
 	request("/api/v1/explorations", "application/json", bytes.NewBufferString(task), 409)
 	tasks, err := s.ListExplorations(ctx, p.Project)
 	must(err)
-	if len(tasks) != 2 {
+	if len(tasks) != 1 {
 		t.Fatal("partial tasks", len(tasks))
 	}
 }
@@ -130,10 +129,8 @@ func TestP15DependencySandbox(t *testing.T) {
 	art, err := s.PublishDomainArtifact(ctx, p.Project, db.DomainArtifact{Name: "bundle", Path: "code.zip"}, body)
 	must(err)
 	b := api.taskInputs(ctx, nil)
-	series, _, exp, err := s.CreateResearch(ctx, db.ResearchStart{
-		ProjectID: p.Project, Title: "reuse", Scope: db.ResearchScope{Objective: "Reuse artifacts", AdvancementMode: db.ResearchAdvanceManual},
-		Dependencies: []db.DependencyChoice{{ArtifactID: art.ID, Import: true, Inherit: true}}, Inputs: &b.TaskFileBatch,
-	})
+	b.Dependencies = []db.DependencyChoice{{ArtifactID: art.ID, Import: true, Inherit: true}}
+	exp, err := s.CreateExplorationWithFiles(ctx, p.Project, nil, "reuse", "Reuse artifacts", 1, 0, false, &b.TaskFileBatch)
 	b.finish(err == nil)
 	must(err)
 	filename := exp.Dependencies[0].WorkspacePath
@@ -143,26 +140,22 @@ func TestP15DependencySandbox(t *testing.T) {
 	if !bytes.Equal(data, body) {
 		t.Fatal("first bytes")
 	}
-	// Prior local edits must never propagate to recurring tasks.
+	// Prior local edits must never propagate to recurring tasks in clean mode.
 	must(os.WriteFile(first, []byte("unpublished local change"), 0600))
-	v, validation, err := s.SubmitResearch(ctx, p.Project, exp.ID, []byte(`{"schema_version":1,"template":"general_v1","collected_at":"2026-02-02T00:00:00Z","headline":"Reuse test","report_markdown":"# Report\n\nReused bundle."}`))
-	must(err)
-	if !validation.OK {
-		t.Fatal(validation)
-	}
 	achieveRuntimeExploration(t, ctx, s, exp.ID)
-	_, err = s.AcceptResearchVersion(ctx, p.Project, v.ID)
+	now := time.Now().UTC()
+	cfg := db.TriggerConfig{
+		Kind:          "schedule",
+		WorkspaceMode: db.WorkspaceModeClean,
+		Carryover:     true,
+		Schedule:      p.Config.Schedule,
+		Limits:        p.Config.Limits,
+	}
+	tr, err := s.SaveTaskTrigger(ctx, p.Project, exp.ID, cfg, now)
 	must(err)
-	_, err = s.ConfirmResearchBaseline(ctx, p.Project, series.ID, v.ID, nil, "operator", "")
+	tr, err = s.SwitchTaskTrigger(ctx, p.Project, tr.ID, tr.Revision, true, now)
 	must(err)
-	p.Series = series.ID
-	p.Config.Version = v.ID
-	now := time.Now()
-	p, err = s.SaveResearchPlan(ctx, p, now)
-	must(err)
-	p, err = s.SwitchResearchPlan(ctx, p.Project, p.ID, p.Revision, true, now)
-	must(err)
-	fire, err := live.dispatchResearch(ctx, p.Project, p.ID, 0, "", p.Next)
+	fire, err := live.dispatchOrdinary(ctx, p.Project, tr.ID, 0, "", *tr.Next)
 	must(err)
 	if fire.Task == 0 || fire.Task == exp.ID {
 		t.Fatal(fire)
@@ -281,7 +274,7 @@ func TestP15ExistingTaskImportsHTTP(t *testing.T) {
 		t.Fatal("cannot pin again")
 	}
 	unpin(b.ID, false, rev, 200)
-	invalid := both
+	invalid := copyOnly
 	invalid.Inherit = true
 	post(422, rev, invalid)
 	post(422, rev, change(a.ID, false, false))

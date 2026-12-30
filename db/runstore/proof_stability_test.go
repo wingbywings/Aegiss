@@ -1,7 +1,6 @@
 package runstore
 
 import (
-	"encoding/json"
 	"fmt"
 	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 	"os"
@@ -100,82 +99,6 @@ func TestProofStallRevisionAndDispatch(t *testing.T) {
 	_, err = s.ReviseExploration(ctx, e.ID, ExplorationEdit{Goal: &newGoal})
 	requireP0(t, err)
 	check(goal, false, false)
-}
-
-func TestResearchReportIndexIgnoresLastChecklist(t *testing.T) {
-	ctx, s, project, _ := m2Store(t)
-	legacy, err := s.CreateExploration(ctx, project, nil, "", "original program", 1, 0)
-	requireP0(t, err)
-	source, err := s.CreateExploration(ctx, project, nil, "", "published inputs", 1, 0)
-	requireP0(t, err)
-	a, err := s.PublishDomainArtifact(ctx, project, DomainArtifact{Task: &source.ID, Path: "guide.md", Name: "guide"}, []byte("guide"))
-	requireP0(t, err)
-	request := fmt.Sprintf("本期报告包含新增/关闭市场。补充背景与复用要求：请读取 source_task=%d 的发布成果，优先查看 id=%d。该交付包汇集任务 #%d 的程序。", source.ID, a.ID, legacy.ID)
-	_, _, exp, err := s.CreateResearch(ctx, ResearchStart{ProjectID: project, Title: "weekly", Scope: m2Scope(1), Description: request})
-	requireP0(t, err)
-	receipts := m2Receipts(t, ctx, s, exp, []string{"https://example.org/p1"})
-	raw, _ := json.Marshal(m2Snapshot(1, 1, receipts, nil))
-	v, val, err := s.SubmitResearch(ctx, project, exp.ID, raw)
-	requireP0(t, err)
-	if !val.OK {
-		t.Fatal(val)
-	}
-	g := s.ExplorationGraph(exp.ID)
-	nodes, err := g.ListNodes(ctx)
-	requireP0(t, err)
-	var goal int64
-	for _, n := range nodes {
-		if n.Kind == "goal" {
-			goal = n.ID
-		}
-	}
-	root := t.TempDir()
-	ctx = WithReportDirectory(ctx, root)
-	dir := filepath.Join(root, fmt.Sprint(exp.ID))
-	requireP0(t, os.Mkdir(dir, 0700))
-	reuse, err := g.AddNode(ctx, "goal", map[string]any{"summary": fmt.Sprintf("核验 source_task=%d 的复用清单", source.ID)}, 0, "open", "goals")
-	requireP0(t, err)
-	_, err = g.AddNode(ctx, "intent", map[string]any{"summary": "prepare reports"}, 0, "open", "planner")
-	requireP0(t, err)
-	n, err := g.ClaimNextIntent(ctx, "work#2")
-	requireP0(t, err)
-	c := WithExecution(ctx, n.Revision, n.AttemptID)
-	record := func(name string, ids []int64) int64 {
-		requireP0(t, os.WriteFile(filepath.Join(dir, name), []byte("checked "+name), 0600))
-		p := map[string]any{"evidence": "observed", "delivery": name}
-		if len(ids) > 0 {
-			p["receipt_ids"] = ids
-		}
-		f, err := g.RecordWorkerFact(c, n.ID, n.Owner, p)
-		requireP0(t, err)
-		return f
-	}
-	overview := record("overview.md", nil)
-	rid, err := g.BeginReceipt(c, n.ID, "domain_library")
-	requireP0(t, err)
-	requireP0(t, g.FinishReceipt(c, rid, "ok", toolreceipt.Result{Target: fmt.Sprintf("artifact:%d", a.ID), Digest: a.Digest, Size: int64(a.Size)}))
-	checklist := record("checklist.md", []int64{rid})
-	requireP0(t, g.SetIntentState(c, n.ID, []string{"running"}, "done", ""))
-	requireP0(t, g.ProveGoal(ctx, goal, []int64{overview}, "overview.md"))
-	requireP0(t, g.ProveGoal(ctx, reuse, []int64{checklist}, "checklist.md"))
-	current, err := g.ReportsCurrent(ctx)
-	requireP0(t, err)
-	if !current {
-		t.Fatal("unexpected preflight failure")
-	}
-	requireP0(t, s.SetExplorationStatus(ctx, exp.ID, "achieved", "checklist.md"))
-	next, err := s.CreateExploration(ctx, project, nil, "", fmt.Sprintf("read task #%d report", exp.ID), 1, 0)
-	requireP0(t, err)
-	report, err := s.RelatedReport(ctx, project, next.ID, 0, exp.ID)
-	requireP0(t, err)
-	if report.ResearchVersion != v.ID || report.Content != v.Report || report.Content == "" {
-		t.Fatal("wrong report")
-	}
-	_, err = s.pool.ExecContext(ctx, "UPDATE public.research_versions SET withdrawn_at=now() WHERE id=$1", v.ID)
-	requireP0(t, err)
-	if _, err = s.RelatedReport(ctx, project, next.ID, 0, exp.ID); err == nil {
-		t.Fatal("read withdrawn research")
-	}
 }
 
 func TestSeparateReportUpdatesAndNoImplicitPrimary(t *testing.T) {

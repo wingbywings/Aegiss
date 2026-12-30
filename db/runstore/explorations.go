@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -99,6 +100,42 @@ func randomHexID(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// TaskHandoff carries structured continuity state across runs of the same task.
+type TaskHandoff struct {
+	ProgressSummary string          `json:"progress_summary"`
+	PersistentState json.RawMessage `json:"persistent_state,omitempty"`
+	NextActions     string          `json:"next_actions,omitempty"`
+	GoalFulfilled   bool            `json:"goal_fulfilled,omitempty"`
+	UpdatedRevision int64           `json:"updated_revision,omitempty"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+func (h *TaskHandoff) validate() error {
+	if h == nil {
+		return errors.New("handoff is required")
+	}
+	h.ProgressSummary = strings.TrimSpace(utf8Clean(h.ProgressSummary))
+	h.NextActions = strings.TrimSpace(utf8Clean(h.NextActions))
+	if h.ProgressSummary == "" || utf8.RuneCountInString(h.ProgressSummary) > 4000 {
+		return errors.New("progress_summary must be 1 to 4000 characters")
+	}
+	if utf8.RuneCountInString(h.NextActions) > 4000 {
+		return errors.New("next_actions must be at most 4000 characters")
+	}
+	if len(h.PersistentState) > 0 {
+		if len(h.PersistentState) > 16384 || !json.Valid(h.PersistentState) {
+			return errors.New("persistent_state must be valid JSON up to 16 KiB")
+		}
+		trimmed := bytes.TrimSpace(h.PersistentState)
+		if bytes.Equal(trimmed, []byte("null")) {
+			h.PersistentState = nil
+		} else {
+			h.PersistentState = jsonbClean(trimmed)
+		}
+	}
+	return nil
+}
+
 type Exploration struct {
 	Dependencies     []TaskDependency `json:"dependencies,omitempty"`
 	ResearchPeriod   int              `json:"research_period,omitempty"`
@@ -110,21 +147,22 @@ type Exploration struct {
 	ExhaustedIntents int              `json:"exhausted_intents"`
 	Blocked          int              `json:"blocked"` // Combined count for older clients.
 
-	ID               int64     `json:"id"`
-	ProjectID        int64     `json:"project_id"`
-	TaskID           *int64    `json:"task_id,omitempty"`
-	Description      string    `json:"description"`
-	Goal             string    `json:"goal"`
-	Status           string    `json:"status"`
-	RoundNo          int64     `json:"round_no"`
-	Summary          string    `json:"summary,omitempty"`
-	MaxWorkers       int       `json:"max_workers"`
-	DeadlineUnix     int64     `json:"deadline_unix"`
-	OutputLocale     string    `json:"output_locale,omitempty"`
-	TurboMode        bool      `json:"turbo_mode"`
-	RestrictedWrites bool      `json:"restricted_writes,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID               int64        `json:"id"`
+	ProjectID        int64        `json:"project_id"`
+	TaskID           *int64       `json:"task_id,omitempty"`
+	Description      string       `json:"description"`
+	Goal             string       `json:"goal"`
+	Status           string       `json:"status"`
+	RoundNo          int64        `json:"round_no"`
+	Summary          string       `json:"summary,omitempty"`
+	Handoff          *TaskHandoff `json:"handoff,omitempty"`
+	MaxWorkers       int          `json:"max_workers"`
+	DeadlineUnix     int64        `json:"deadline_unix"`
+	OutputLocale     string       `json:"output_locale,omitempty"`
+	TurboMode        bool         `json:"turbo_mode"`
+	RestrictedWrites bool         `json:"restricted_writes,omitempty"`
+	CreatedAt        time.Time    `json:"created_at"`
+	UpdatedAt        time.Time    `json:"updated_at"`
 }
 
 type ExplorationNode struct {
@@ -164,6 +202,7 @@ type TaskConstraint struct {
 }
 
 type Activity struct {
+	NoticeVersion    int       `json:"notice_version,omitempty"`
 	AttemptID        int64     `json:"attempt_id,omitempty"`
 	ID               int64     `json:"id"`
 	ExplorationID    int64     `json:"exploration_id,omitempty"`
@@ -189,25 +228,32 @@ type StampOp struct {
 	Round int64
 }
 
-const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies, turbo_mode, restricted_writes`
+const expCols = `id, project_id, task_id, description, goal, status, round_no, summary, max_workers, deadline_unix, output_locale, created_at, updated_at, revision, dependencies, turbo_mode, restricted_writes, handoff`
 const progressCols = `, (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='goal' AND state='met'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='running'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='blocked'),
     (SELECT count(*) FROM public.exploration_nodes n WHERE n.exploration_id=explorations.id AND n.revision=explorations.revision AND kind='intent' AND state='exhausted'),
-    coalesce((SELECT r.period_no FROM public.research_periods r WHERE r.exploration_id=explorations.id AND r.project_id=explorations.project_id),0)`
+    0`
 const nodeCols = `id, exploration_id, kind, payload, priority, state, origin, owner, blocked_reason, delete_reason, cold_since_round, content_version, created_at, updated_at, completed_at, revision, attempt_id`
 
 func scanExploration(sc aegissScanner) (*Exploration, error) {
 	var e Exploration
-	var dependencies []byte
+	var dependencies, handoffRaw []byte
 	if err := sc.Scan(&e.ID, &e.ProjectID, &e.TaskID, &e.Description, &e.Goal, &e.Status, &e.RoundNo,
-		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies, &e.TurboMode, &e.RestrictedWrites,
+		&e.Summary, &e.MaxWorkers, &e.DeadlineUnix, &e.OutputLocale, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &dependencies, &e.TurboMode, &e.RestrictedWrites, &handoffRaw,
 		&e.Goals, &e.Met, &e.Running, &e.BlockedIntents, &e.ExhaustedIntents, &e.ResearchPeriod); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(dependencies, &e.Dependencies); err != nil {
 		return nil, err
+	}
+	if len(handoffRaw) > 0 && !bytes.Equal(bytes.TrimSpace(handoffRaw), []byte("null")) {
+		var h TaskHandoff
+		if err := json.Unmarshal(handoffRaw, &h); err != nil {
+			return nil, err
+		}
+		e.Handoff = &h
 	}
 	e.Blocked = e.BlockedIntents + e.ExhaustedIntents
 	return &e, nil
@@ -425,6 +471,98 @@ func (s *AegissStore) ListExplorations(ctx context.Context, projectID int64) ([]
 	return out, rows.Err()
 }
 
+// SaveExplorationHandoff records structured continuity state for the active revision.
+func (s *AegissStore) SaveExplorationHandoff(ctx context.Context, expID int64, h TaskHandoff) error {
+	if err := h.validate(); err != nil {
+		return err
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var rev int64
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT revision, status FROM public.explorations WHERE id=$1 FOR UPDATE`, expID).Scan(&rev, &status); err != nil {
+		return err
+	}
+	if status != "open" && status != "paused" {
+		return ErrAegissStale
+	}
+	if expected := ExecutionRevision(ctx); expected != 0 && expected != rev {
+		return ErrAegissStale
+	}
+	h.UpdatedRevision = rev
+	h.UpdatedAt = time.Now().UTC()
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	if len(raw) > 65536 {
+		return errors.New("handoff payload exceeds 64 KiB")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE public.explorations SET handoff=$2::jsonb, updated_at=now() WHERE id=$1`, expID, jsonbClean(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scheduleContinuousFollowUpTx(ctx context.Context, tx *sql.Tx, projectID, expID int64, fulfilled bool) error {
+	var rootID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT g.root_id
+		FROM public.research_fires f
+		JOIN public.workbench_triggers g ON g.project_id=f.project_id AND g.id=f.trigger_id
+		WHERE f.project_id=$1 AND f.exploration_id=$2
+		LIMIT 1`, projectID, expID).Scan(&rootID)
+	if errors.Is(err, sql.ErrNoRows) {
+		rootID = expID
+	} else if err != nil {
+		return err
+	}
+	var triggerID int64
+	var cooldown, maxRuns int
+	err = tx.QueryRowContext(ctx, `
+		SELECT id,
+		       coalesce((config->>'cooldown_seconds')::int, 0),
+		       coalesce((config->>'max_runs')::int, 0)
+		FROM public.workbench_triggers
+		WHERE project_id=$1 AND root_id=$2 AND kind='continuous' AND enabled
+		FOR UPDATE`, projectID, rootID).Scan(&triggerID, &cooldown, &maxRuns)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fulfilled {
+		_, err = tx.ExecContext(ctx, `UPDATE public.workbench_triggers SET enabled=false, next_slot=NULL, revision=revision+1 WHERE id=$1`, triggerID)
+		return err
+	}
+	if maxRuns > 0 {
+		var started int
+		if err = tx.QueryRowContext(ctx, `
+			SELECT 1 + count(*)
+			FROM public.research_fires f
+			JOIN public.workbench_triggers g ON g.project_id=f.project_id AND g.id=f.trigger_id
+			WHERE g.project_id=$1 AND g.root_id=$2 AND f.state='started'`, projectID, rootID).Scan(&started); err != nil {
+			return err
+		}
+		if started >= maxRuns {
+			_, err = tx.ExecContext(ctx, `UPDATE public.workbench_triggers SET enabled=false, next_slot=NULL, revision=revision+1 WHERE id=$1`, triggerID)
+			return err
+		}
+	}
+	if cooldown < 0 {
+		cooldown = 0
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE public.workbench_triggers
+		SET next_slot = clock_timestamp() + make_interval(secs => $2::double precision)
+		WHERE id=$1`, triggerID, cooldown)
+	return err
+}
+
 func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status, summary string) error {
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
@@ -434,20 +572,27 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 	// Serialize completion with new goals. The proof query must see any goal
 	// committed while this transaction was waiting for the parent row.
 	var previous string
-	var rev int64
-	if err := tx.QueryRowContext(ctx, `SELECT status,revision FROM public.explorations WHERE id=$1 FOR UPDATE`, id).Scan(&previous, &rev); err != nil {
+	var projectID, rev int64
+	var handoffRaw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT project_id,status,revision,handoff FROM public.explorations WHERE id=$1 FOR UPDATE`, id).Scan(&projectID, &previous, &rev, &handoffRaw); err != nil {
 		return err
 	}
 	if previous != "open" && !(previous == "paused" && (status == "open" || status == "cancelled")) || previous == status {
 		return ErrAegissStale
 	}
 	if status == "open" {
-		if _, err = tx.ExecContext(ctx, `UPDATE public.exploration_interrupts SET resolution='operator_resumed',resolved_at=now()
-  WHERE exploration_id=$1 AND revision=$2 AND kind IN ('pause','approval') AND resolved_at IS NULL AND activity_id IS NOT NULL`, id, rev); err != nil {
+		if err = recordInterruptResume(ctx, tx, id, rev); err != nil {
 			return err
 		}
 		if err = checkPeriodEdit(ctx, tx, id, 0, true); err != nil {
 			return err
+		}
+	}
+	var handoff *TaskHandoff
+	if len(handoffRaw) > 0 && !bytes.Equal(bytes.TrimSpace(handoffRaw), []byte("null")) {
+		var h TaskHandoff
+		if json.Unmarshal(handoffRaw, &h) == nil {
+			handoff = &h
 		}
 	}
 	if status == "achieved" {
@@ -479,11 +624,40 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 		if err != nil {
 			return err
 		}
+		if handoff == nil || handoff.UpdatedRevision != rev {
+			fb := strings.TrimSpace(utf8Clean(summary))
+			if fb == "" {
+				fb = "Run completed."
+			}
+			if utf8.RuneCountInString(fb) > 4000 {
+				fb = string([]rune(fb)[:4000])
+			}
+			handoff = &TaskHandoff{
+				ProgressSummary: fb,
+				GoalFulfilled:   false,
+				UpdatedRevision: rev,
+				UpdatedAt:       time.Now().UTC(),
+			}
+			rawH, _ := json.Marshal(handoff)
+			handoffRaw = rawH
+		}
+	}
+	var handoffArg any
+	if status == "achieved" && len(handoffRaw) > 0 {
+		handoffArg = jsonbClean(handoffRaw)
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE public.explorations
-        SET status=$2, summary=CASE WHEN $3='' THEN summary ELSE $3 END, updated_at=now()
-        WHERE id=$1`, id, status, utf8Clean(summary)); err != nil {
+        SET status=$2,
+            summary=CASE WHEN $3='' THEN summary ELSE $3 END,
+            handoff=CASE WHEN $4::jsonb IS NULL THEN handoff ELSE $4::jsonb END,
+            updated_at=now()
+        WHERE id=$1`, id, status, utf8Clean(summary), handoffArg); err != nil {
 		return err
+	}
+	if status == "achieved" {
+		if err = scheduleContinuousFollowUpTx(ctx, tx, projectID, id, handoff != nil && handoff.GoalFulfilled); err != nil {
+			return err
+		}
 	}
 	if status == "cancelled" {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO public.research_inbox(project_id,fire_id,category,event_key,detail)
@@ -497,7 +671,11 @@ func (s *AegissStore) SetExplorationStatus(ctx context.Context, id int64, status
 			return err
 		}
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	if err == nil && status == "open" {
+		s.ExplorationGraph(id).notifyPause()
+	}
+	return err
 }
 
 // RestartResult describes the reopened exploration and whether a completed task
@@ -554,9 +732,13 @@ func (s *AegissStore) RestartExploration(ctx context.Context, id int64) (*Restar
 	if err != nil {
 		return nil, err
 	}
+	if err = recordInterruptResume(ctx, tx, id, exp.Revision); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.ExplorationGraph(id).notifyPause()
 	return &RestartResult{
 		Exploration:    exp,
 		PreviousStatus: previous,
@@ -779,6 +961,10 @@ func (es *ExplorationStore) ClaimNextIntent(ctx context.Context, owner string) (
 }
 
 func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, fromStates []string, toState, reason string) error {
+	return es.SetIntentStateWithCause(ctx, intentID, fromStates, toState, reason, "")
+}
+
+func (es *ExplorationStore) SetIntentStateWithCause(ctx context.Context, intentID int64, fromStates []string, toState, reason, cause string) error {
 	tx, err := es.store.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -790,11 +976,17 @@ func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, 
 		return err
 	}
 	if attempt := ExecutionAttempt(ctx); attempt > 0 {
-		unsafe, err := es.queueInterrupts(ctx, tx, attempt)
+		unsafe, err := es.queueInterrupts(ctx, tx, attempt, cause)
 		if err != nil {
 			return err
 		}
 		if unsafe {
+			if cause == "" {
+				cause = "uncertain_operation"
+			}
+			if err = es.linkPause(ctx, tx, rev, attempt, cause); err != nil {
+				return err
+			}
 			toState, reason = "paused", "verify uncertain operation before resuming"
 			if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2,updated_at=now() WHERE id=$1 AND status IN ('open','paused')`, es.expID, UnconfirmedOperationSummary); err != nil {
 				return err
@@ -818,10 +1010,15 @@ func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, 
 		return err
 	}
 	if attempt != 0 {
-		if _, err = tx.ExecContext(ctx, `UPDATE public.execution_receipts SET state='unknown',finished_at=clock_timestamp() WHERE attempt_id=$1 AND state='pending'`, attempt); err != nil {
-			return err
+		if key, _ := ctx.Value(pauseContextKey{}).(string); cause == "cascade_pause" && key != "" {
+			// A delayed peer must not attach itself to a later pause of the same task.
+			if _, err = tx.ExecContext(ctx, `UPDATE public.exploration_attempts a SET pause_id=p.id
+ FROM public.exploration_pauses p WHERE a.id=$1 AND a.state='running' AND p.id=$2 AND a.exploration_id=p.exploration_id
+ AND a.revision=p.revision AND a.pause_id IS NULL`, attempt, key); err != nil {
+				return err
+			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE public.exploration_attempts SET state=CASE WHEN $2='open' THEN 'interrupted' ELSE $2 END,finished_at=clock_timestamp() WHERE id=$1 AND state='running'`, attempt, toState)
+		_, err = tx.ExecContext(ctx, `UPDATE public.exploration_attempts SET state=CASE WHEN $2='open' THEN 'interrupted' ELSE $2 END,finished_at=clock_timestamp(),interrupt_cause=NULLIF($3,'') WHERE id=$1 AND state='running'`, attempt, toState, cause)
 		if err != nil {
 			return err
 		}
@@ -838,7 +1035,11 @@ func (es *ExplorationStore) SetIntentState(ctx context.Context, intentID int64, 
 		}
 	}
 
-	return tx.Commit()
+	err = tx.Commit()
+	if err == nil && (cause == "cascade_pause" || toState == "paused") {
+		es.notifyPause()
+	}
+	return err
 }
 
 func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, error) {
@@ -853,7 +1054,7 @@ func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, err
 	}
 	// Never replay a write or unverifiable command whose outcome was not observed.
 	// Read-only interrupted commands stay open so Planner can inspect the workspace.
-	unsafe, err := es.queueInterrupts(ctx, tx, 0)
+	unsafe, err := es.queueInterrupts(ctx, tx, 0, "")
 	if err != nil {
 		return 0, err
 	}
@@ -862,17 +1063,21 @@ func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, err
 		return 0, err
 	}
 	if pendingApproval {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO public.exploration_interrupts(exploration_id,revision,kind,event_id)
-   SELECT $1,$2,'approval',q.id FROM public.approval_requests q JOIN public.exploration_nodes n ON q.intent_id=n.id
+		if _, err = tx.ExecContext(ctx, `INSERT INTO public.exploration_interrupts(exploration_id,revision,kind,event_id,queued_at)
+   SELECT $1,$2,'approval',q.id,clock_timestamp() FROM public.approval_requests q JOIN public.exploration_nodes n ON q.intent_id=n.id
    WHERE q.exploration_id=$1 AND n.revision=$2 AND q.status='pending' ON CONFLICT DO NOTHING`, es.expID, rev); err != nil {
 			return 0, err
 		}
 	}
 	uncertain := unsafe || pendingApproval
-	if _, err = tx.ExecContext(ctx, `UPDATE public.execution_receipts SET state='unknown',finished_at=clock_timestamp() WHERE exploration_id=$1 AND revision=$2 AND state='pending'`, es.expID, rev); err != nil {
-		return 0, err
-	}
 	if uncertain {
+		cause := "recovery"
+		if !unsafe {
+			cause = "approval"
+		}
+		if err = es.linkPause(ctx, tx, rev, 0, cause); err != nil {
+			return 0, err
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2,updated_at=now() WHERE id=$1 AND status='open'`, es.expID, UnconfirmedOperationSummary); err != nil {
 			return 0, err
 		}
@@ -881,7 +1086,7 @@ func (es *ExplorationStore) ResetRunningIntents(ctx context.Context) (int64, err
 	if err != nil {
 		return 0, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE public.exploration_attempts SET state='interrupted',finished_at=clock_timestamp() WHERE exploration_id=$1 AND revision=$2 AND state='running'`, es.expID, rev)
+	_, err = tx.ExecContext(ctx, `UPDATE public.exploration_attempts SET state='interrupted',interrupt_cause='recovery',finished_at=clock_timestamp() WHERE exploration_id=$1 AND revision=$2 AND state='running'`, es.expID, rev)
 	if err != nil {
 		return 0, err
 	}
@@ -1100,12 +1305,12 @@ func appendActivity(ctx context.Context, q interface {
 	return q.QueryRowContext(ctx, `
 		INSERT INTO public.task_activities(
 			exploration_id, intent_id, worker, kind, tool, tool_use_id, is_error,
-			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, attempt_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, attempt_id,notice_version
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		RETURNING id, created_at
 	`, a.ExplorationID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID),
 		a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
-		a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.AttemptID).Scan(&a.ID, &a.CreatedAt)
+		a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.AttemptID, a.NoticeVersion).Scan(&a.ID, &a.CreatedAt)
 }
 
 func (es *ExplorationStore) ListActivities(ctx context.Context, afterID int64, limit int) ([]Activity, error) {
@@ -1114,7 +1319,7 @@ func (es *ExplorationStore) ListActivities(ctx context.Context, afterID int64, l
 	}
 	rows, err := es.store.pool.QueryContext(ctx, `
 		SELECT id, exploration_id, intent_id, attempt_id, worker, kind, tool, tool_use_id, is_error,
-			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+			summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at,notice_version
 		FROM public.task_activities
 		WHERE exploration_id=$1 AND id > $2
 		ORDER BY id ASC LIMIT $3
@@ -1128,7 +1333,7 @@ func (es *ExplorationStore) ListActivities(ctx context.Context, afterID int64, l
 		var a Activity
 		if err := rows.Scan(
 			&a.ID, &a.ExplorationID, &a.NodeID, &a.AttemptID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
-			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt, &a.NoticeVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -1190,7 +1395,7 @@ func (es *ExplorationStore) ActivityPage(ctx context.Context, f ActivityPageFilt
 	query := fmt.Sprintf(`
 		SELECT * FROM (
 			SELECT id, exploration_id, intent_id, attempt_id, worker, kind, tool, tool_use_id, is_error,
-				summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+				summary, detail, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at,notice_version
 			FROM public.task_activities
 			WHERE %s
 			ORDER BY id DESC LIMIT $%d
@@ -1206,7 +1411,7 @@ func (es *ExplorationStore) ActivityPage(ctx context.Context, f ActivityPageFilt
 		var a Activity
 		if err := rows.Scan(
 			&a.ID, &a.ExplorationID, &a.NodeID, &a.AttemptID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError,
-			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt,
+			&a.Summary, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.CreatedAt, &a.NoticeVersion,
 		); err != nil {
 			return nil, false, err
 		}

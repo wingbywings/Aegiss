@@ -308,7 +308,18 @@ func (fsys snapshotFS) scriptReferencesBounded(command, dir string, depth int, r
 				}
 				if value == "--" {
 					if i+1 < len(args) {
+						before := len(refs)
 						add(args[i+1], false)
+						if strings.HasPrefix(base, "python") && len(refs) > before {
+							scriptPath := refs[len(refs)-1].path
+							scriptDir := ""
+							if scriptPath != "" && filepath.IsAbs(scriptPath) {
+								scriptDir = filepath.Dir(scriptPath)
+							}
+							if issue := fsys.pythonShadowArtifactProblem([]string{dir, scriptDir}, []string{dir, scriptDir}); issue != "" {
+								refs = append(refs, scriptReference{path: scriptPath, problem: issue})
+							}
+						}
 						return true
 					}
 					break
@@ -328,7 +339,18 @@ func (fsys snapshotFS) scriptReferencesBounded(command, dir string, depth int, r
 					}
 					continue
 				}
+				before := len(refs)
 				add(args[i], false)
+				if strings.HasPrefix(base, "python") && len(refs) > before {
+					scriptPath := refs[len(refs)-1].path
+					scriptDir := ""
+					if scriptPath != "" && filepath.IsAbs(scriptPath) {
+						scriptDir = filepath.Dir(scriptPath)
+					}
+					if issue := fsys.pythonShadowArtifactProblem([]string{dir, scriptDir}, []string{dir, scriptDir}); issue != "" {
+						refs = append(refs, scriptReference{path: scriptPath, problem: issue})
+					}
+				}
 				return true
 			}
 			for _, r := range stmt.Redirs {

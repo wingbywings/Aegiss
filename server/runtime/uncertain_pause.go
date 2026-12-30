@@ -12,6 +12,7 @@ import (
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/agentrt"
+	"github.com/wingbywings/Aegiss/internal/toolguard"
 )
 
 const uncertainPauseNoticeMark = "uncertain-operation-pause"
@@ -20,6 +21,7 @@ const inspectableInterruptNoticeMark = "inspectable-interrupt"
 var workspacePathPattern = regexp.MustCompile(`(?:/workspace/|(?:^|[\s"'=]))((?:i\d+/)?[A-Za-z0-9._][A-Za-z0-9._/\-]{1,180})`)
 
 type uncertainCheckItem struct {
+	Cause     string
 	ReceiptID int64
 	AttemptID int64
 	IntentID  int64
@@ -145,7 +147,37 @@ func interruptReason(zh bool, cause string, workerLimit time.Duration) string {
 			return "服务启动恢复时发现仍在执行、但结果没有完整回执的写入或命令，因此暂停任务，避免在结果不明时重放。"
 		}
 		return "Startup recovery found a write or command that was still running without a complete receipt, so the task was paused instead of replaying it."
-	case "timeout":
+	case "operator_kill":
+		if zh {
+			return "用户终止了 Worker，操作结果未确认。"
+		}
+		return "The operator stopped a worker before its result was confirmed."
+	case "planner_kill":
+		if zh {
+			return "Planner 终止了正在执行工具的 Worker，操作结果未确认。"
+		}
+		return "Planner stopped a worker before its tool result was confirmed."
+	case "cascade_pause":
+		if zh {
+			return "任务保护性暂停，其他 Worker 连带中断。"
+		}
+		return "A protective task pause interrupted another worker."
+	case "user_pause":
+		if zh {
+			return "用户暂停了任务。"
+		}
+		return "The operator paused the task."
+	case "task_timeout":
+		if zh {
+			return "任务达到整体执行时限。"
+		}
+		return "The task reached its deadline."
+	case "server_shutdown":
+		if zh {
+			return "服务关闭时工具仍在执行。"
+		}
+		return "The server shut down during execution."
+	case "timeout", "worker_timeout":
 		if zh {
 			if workerLimit > 0 {
 				return fmt.Sprintf("Worker 达到执行时限（%s）时，正在执行的工具被中断，系统没有观察到完整结果。", workerLimit)
@@ -156,7 +188,7 @@ func interruptReason(zh bool, cause string, workerLimit time.Duration) string {
 			return fmt.Sprintf("The worker hit its time limit (%s) while a tool was still running, so the final result was not observed.", workerLimit)
 		}
 		return "The worker hit its time limit while a tool was still running, so the final result was not observed."
-	case "cancel":
+	case "cancel", "canceled":
 		if zh {
 			return "执行被取消时，正在运行的工具没有留下完整回执。"
 		}
@@ -171,6 +203,11 @@ func interruptReason(zh bool, cause string, workerLimit time.Duration) string {
 
 func buildUncertainPauseNotice(exp *db.Exploration, items []uncertainCheckItem, cause string, workerLimit time.Duration) (summary, detail string) {
 	zh := noticeUsesChinese(exp)
+	// Publish order can differ from settlement order. The first durable
+	// interrupt owns the cause, including after a process restart.
+	if len(items) > 0 && items[0].Cause != "" {
+		cause = items[0].Cause
+	}
 	reason := interruptReason(zh, cause, workerLimit)
 	if zh {
 		summary = "任务已暂停：存在结果未确认的工具操作，请先核对后再恢复。"
@@ -180,10 +217,19 @@ func buildUncertainPauseNotice(exp *db.Exploration, items []uncertainCheckItem, 
 		b.WriteString(reason)
 		b.WriteString("\n\n需要核对：")
 		if len(items) == 0 {
-			b.WriteString("\n- 打开任务概览中的执行回执，确认所有 unknown / pending 的写入或命令。")
+			b.WriteString("\n- 打开任务的「审批」页签核对待处理事项，并在「会话」中检查相关执行者的工具调用结果。")
 		}
 		for _, item := range items {
 			fmt.Fprintf(&b, "\n- 回执 #%d · 意图 #%d · %s · %s · 状态 %s", item.ReceiptID, item.IntentID, item.Owner, item.Tool, item.State)
+			if item.AttemptID > 0 {
+				fmt.Fprintf(&b, " · 执行 #%d", item.AttemptID)
+			}
+			if item.Cause != "" {
+				fmt.Fprintf(&b, " · %s", item.Cause)
+			}
+			if item.Cause == "cascade_pause" {
+				b.WriteString("（连带中断）")
+			}
 			if item.Command != "" {
 				fmt.Fprintf(&b, "\n  命令或目标：%s", clipNoticeText(item.Command, 400))
 			} else if item.Target != "" && !isHexDigest(item.Target) {
@@ -205,10 +251,16 @@ func buildUncertainPauseNotice(exp *db.Exploration, items []uncertainCheckItem, 
 	b.WriteString(reason)
 	b.WriteString("\n\nPlease check:")
 	if len(items) == 0 {
-		b.WriteString("\n- Open the task receipts and inspect every unknown or pending write/command.")
+		b.WriteString("\n- Open the task's Approvals tab to check pending items, and inspect the related workers' tool results in Sessions.")
 	}
 	for _, item := range items {
 		fmt.Fprintf(&b, "\n- Receipt #%d · intent #%d · %s · %s · state %s", item.ReceiptID, item.IntentID, item.Owner, item.Tool, item.State)
+		if item.AttemptID > 0 {
+			fmt.Fprintf(&b, " · attempt #%d", item.AttemptID)
+		}
+		if item.Cause != "" {
+			fmt.Fprintf(&b, " · %s", item.Cause)
+		}
 		if item.Command != "" {
 			fmt.Fprintf(&b, "\n  Command or target: %s", clipNoticeText(item.Command, 400))
 		} else if item.Target != "" && !isHexDigest(item.Target) {
@@ -226,12 +278,61 @@ func buildUncertainPauseNotice(exp *db.Exploration, items []uncertainCheckItem, 
 
 func buildInspectableInterruptNotice(exp *db.Exploration, items []uncertainCheckItem, cause string, workerLimit time.Duration) (summary, detail string) {
 	zh := noticeUsesChinese(exp)
+	hasLocalWrite := false
+	for _, item := range items {
+		if !toolguard.InspectableInterruptedTool(item.Tool, item.Command) {
+			hasLocalWrite = true
+			break
+		}
+	}
 	reason := interruptReason(zh, cause, workerLimit)
 	if cause == "recovery" || cause == "interrupted" {
 		reason = "This is an earlier worker receipt. The current planner turn was not cancelled."
 		if zh {
 			reason = "这是此前 Worker 的只读回执，当前 Planner 回合未被取消。"
 		}
+	}
+	if hasLocalWrite {
+		if zh {
+			summary = "Worker 超时，存在未确认的本地工作区写入或命令，Planner 将自检后自动恢复，无需人工恢复。"
+			var b strings.Builder
+			b.WriteString(summary)
+			b.WriteString("\n\n打断原因：")
+			b.WriteString(reason)
+			b.WriteString("\n\n请核对：")
+			for _, item := range items {
+				fmt.Fprintf(&b, "\n- 回执 #%d · 意图 #%d · %s · %s · 状态 %s", item.ReceiptID, item.IntentID, item.Owner, item.Tool, item.State)
+				if item.Command != "" {
+					fmt.Fprintf(&b, "\n  命令或目标：%s", clipNoticeText(item.Command, 400))
+				} else if item.Target != "" && !isHexDigest(item.Target) {
+					fmt.Fprintf(&b, "\n  目标：%s", item.Target)
+				}
+				if len(item.Files) > 0 {
+					fmt.Fprintf(&b, "\n  请检查文件：%s", strings.Join(item.Files, "、"))
+				}
+			}
+			b.WriteString("\n\n不要把 unknown 回执当作成功证据。请先检查工作区文件、日志与进程状态确认已完成部分，再拆分或调整方案继续执行，避免盲目重跑耗时命令。")
+			return summary, b.String()
+		}
+		summary = "Worker timed out with an unconfirmed local workspace operation. Planner will inspect and recover automatically without operator pause."
+		var b strings.Builder
+		b.WriteString(summary)
+		b.WriteString("\n\nReason: ")
+		b.WriteString(reason)
+		b.WriteString("\n\nPlease inspect:")
+		for _, item := range items {
+			fmt.Fprintf(&b, "\n- Receipt #%d · intent #%d · %s · %s · state %s", item.ReceiptID, item.IntentID, item.Owner, item.Tool, item.State)
+			if item.Command != "" {
+				fmt.Fprintf(&b, "\n  Command or target: %s", clipNoticeText(item.Command, 400))
+			} else if item.Target != "" && !isHexDigest(item.Target) {
+				fmt.Fprintf(&b, "\n  Target: %s", item.Target)
+			}
+			if len(item.Files) > 0 {
+				fmt.Fprintf(&b, "\n  Files to inspect: %s", strings.Join(item.Files, ", "))
+			}
+		}
+		b.WriteString("\n\nDo not treat unknown receipts as successful evidence. Inspect workspace files, logs, and processes first to verify partial progress, then split or adjust the approach instead of blindly re-running slow commands.")
+		return summary, b.String()
 	}
 	if zh {
 		summary = "只读命令被中断，Planner 将核对工作区后继续，无需人工恢复。"
@@ -283,6 +384,7 @@ func noticeItems(receipts []db.ClassifiedUncertainReceipt) []uncertainCheckItem 
 
 		command := receipt.Command
 		items = append(items, uncertainCheckItem{
+			Cause:     receipt.Cause,
 			ReceiptID: receipt.ID,
 			AttemptID: receipt.Attempt,
 			IntentID:  receipt.IntentID,
@@ -337,7 +439,7 @@ func (le *LiveEngine) holdUncertainPause(rt *expRuntime, expID int64, cause stri
 	if le == nil || le.store == nil {
 		return false
 	}
-	exp, err := le.store.GetExploration(context.Background(), expID)
+	exp, key, err := le.store.ExplorationGraph(expID).PauseNoticeSnapshot(context.Background())
 	if err != nil || !uncertainPauseSummary(exp) {
 		return false
 	}
@@ -346,11 +448,21 @@ func (le *LiveEngine) holdUncertainPause(rt *expRuntime, expID int64, cause stri
 		alreadyPaused := rt.paused
 		rt.paused = true
 		rt.plannerPhase = "waiting"
+		// Capture this execution's cancel handle before a concurrent resume
+		// can replace it. Later workers only update the existing notice.
+		cancel := rt.execCancel
 		rt.execMu.Unlock()
-		if !alreadyPaused {
-			rt.cancelExec(agentrt.AbortUserPause)
+		if alreadyPaused {
+			le.deliverInterrupts(context.Background(), exp, 0, cause, false)
+			return true
+		}
+		if cancel != nil {
+			ac := *agentrt.AbortCascadePause
+			ac.PauseID = key
+			cancel(&ac)
 		}
 	}
+	le.observePauseResources(exp.ID, key)
 	le.stopTaskSandboxWhenIdle(expID)
 	le.notifyUncertainPause(context.Background(), exp, cause)
 	return true

@@ -257,9 +257,6 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 				base = append(base, cfg.proposalTool())
 			}
 		}
-		if cfg.TaskID > 0 {
-			base = append(base, cfg.researchTools()...)
-		}
 		if selection.Allows(knowledgeToolName) {
 			knowledge, err = cfg.assembleKnowledge(ctx)
 			if err != nil {
@@ -269,6 +266,9 @@ func AssembleSessionTools(ctx context.Context, cfg AssemblyConfig) (*SessionTool
 		if knowledge != nil {
 			domain += knowledge.prompt
 			base = append(base, cfg.knowledgeTool())
+			if cfg.TaskID > 0 {
+				base = append(base, cfg.knowledgeCiteTool())
+			}
 		}
 	}
 

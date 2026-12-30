@@ -979,6 +979,15 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		"TERM=dumb",
 		"AEGISS_SANDBOX=1",
 		"AEGISS_WORKSPACE=" + ContainerWorkDir,
+		"PYTHONPYCACHEPREFIX=/tmp/.aegiss-pycache",
+		"PYTHONDONTWRITEBYTECODE=1",
+		"GIT_CONFIG_COUNT=3",
+		"GIT_CONFIG_KEY_0=core.hooksPath",
+		"GIT_CONFIG_VALUE_0=/dev/null",
+		"GIT_CONFIG_KEY_1=core.fsmonitor",
+		"GIT_CONFIG_VALUE_1=false",
+		"GIT_CONFIG_KEY_2=protocol.file.allow",
+		"GIT_CONFIG_VALUE_2=user",
 	}
 	if t.ProjectID > 0 {
 		localLib := cfg.LibraryRootFor(t.ProjectID)
@@ -1047,10 +1056,14 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		"NanoCpus":      nanoCPUs,
 		"PidsLimit":     pidsLimit,
 		"ShmSize":       shmBytes,
-		"CapDrop":       []string{"ALL"},
-		"Init":          true, // tini/docker-init reaps zombies inside container
-		"Tmpfs":         map[string]string{"/tmp": fmt.Sprintf("rw,nosuid,nodev,size=%dm", cfg.TmpSizeMB)},
-		"Sysctls":       map[string]string{"net.ipv4.ping_group_range": "0 2147483647"},
+		"CapDrop":        []string{"ALL"},
+		"Init":           true, // tini/docker-init reaps zombies inside container
+		"ReadonlyRootfs": true,
+		"Tmpfs": map[string]string{
+			"/tmp":     fmt.Sprintf("rw,nosuid,nodev,size=%dm", cfg.TmpSizeMB),
+			"/var/tmp": "rw,nosuid,nodev,size=64m",
+		},
+		"Sysctls":        map[string]string{"net.ipv4.ping_group_range": "0 2147483647"},
 		"RestartPolicy": map[string]any{"Name": "no"},
 		"ExtraHosts":    []string{"host.docker.internal:host-gateway"},
 	}
@@ -1097,10 +1110,36 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	}
 
 	id, err := m.docker.CreateContainer(ctx, name, spec)
-	if err != nil && strings.Contains(err.Error(), `unknown field "ExtraHosts"`) {
-		log.Printf("[sandbox] warning: docker-proxy rejected ExtraHosts; upgrade docker-proxy image so containers can reach host.docker.internal")
-		delete(hostCfg, "ExtraHosts")
-		id, err = m.docker.CreateContainer(ctx, name, spec)
+	for retry := 0; err != nil && retry < 3; retry++ {
+		errMsg := err.Error()
+		switch {
+		case strings.Contains(errMsg, `unknown field "ExtraHosts"`):
+			if _, exists := hostCfg["ExtraHosts"]; !exists {
+				break
+			}
+			log.Printf("[sandbox] warning: docker-proxy rejected ExtraHosts; upgrade docker-proxy image so containers can reach host.docker.internal")
+			delete(hostCfg, "ExtraHosts")
+			id, err = m.docker.CreateContainer(ctx, name, spec)
+			continue
+		case strings.Contains(errMsg, `unknown field "ReadonlyRootfs"`):
+			if _, exists := hostCfg["ReadonlyRootfs"]; !exists {
+				break
+			}
+			log.Printf("[sandbox] warning: docker-proxy rejected ReadonlyRootfs; upgrade docker-proxy image to enable read-only sandbox rootfs")
+			delete(hostCfg, "ReadonlyRootfs")
+			id, err = m.docker.CreateContainer(ctx, name, spec)
+			continue
+		case strings.Contains(errMsg, `tmpfs target "/var/tmp" is forbidden`):
+			if tmpfs, ok := hostCfg["Tmpfs"].(map[string]string); ok {
+				if _, exists := tmpfs["/var/tmp"]; exists {
+					log.Printf("[sandbox] warning: docker-proxy rejected /var/tmp tmpfs; upgrade docker-proxy image to enable isolated /var/tmp")
+					delete(tmpfs, "/var/tmp")
+					id, err = m.docker.CreateContainer(ctx, name, spec)
+					continue
+				}
+			}
+		}
+		break
 	}
 	if err != nil {
 		return "", fmt.Errorf("create sandbox container %s (image %s): %w", name, cfg.Image, err)
@@ -1243,8 +1282,11 @@ func (m *Manager) Inspect(ctx context.Context, t Target, withStats bool) (Contai
 	base.State = info.State.Status
 	base.StatusText = info.State.Status
 	base.CreatedAt = info.Created
-	if info.State.Running {
-		base.StartedAt = info.State.StartedAt
+	base.StartedAt = info.State.StartedAt
+	base.OOMKilled = info.State.OOMKilled
+	if !info.State.Running && info.State.Status == "exited" {
+		base.FinishedAt = info.State.FinishedAt
+		base.ExitCode = &info.State.ExitCode
 	}
 	base.Runtime = info.HostConfig.Runtime
 	base.Network = info.HostConfig.NetworkMode

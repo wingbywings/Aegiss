@@ -166,12 +166,6 @@ Use distinct domain_library calls. {"source_task":2} reads one explicitly linked
 			}
 		}
 	}
-	if c.TaskID > 0 && (c.AgentRole == "planner" || c.AgentRole == "worker" || c.AgentRole == "mainagent") {
-		if period, err := c.Store.ResearchPeriodByTask(ctx, c.ProjectID, c.TaskID); err == nil {
-			s += "\nThis task is a continuous research period. Call research_context for the frozen objective, deliverable_spec, methodology, sources, and any previous period carryover. Collect current-period evidence, then research_submit a general_v1 object. Use research_status for validation errors. Do not reuse previous-period receipts. " + researchInstructions
-			_ = period
-		}
-	}
 	if c.TaskID > 0 {
 		refs, err := c.Store.DomainPins(ctx, c.ProjectID, c.TaskID)
 		if err != nil {
@@ -182,6 +176,38 @@ Use distinct domain_library calls. {"source_task":2} reads one explicitly linked
 		}
 	}
 	return s, nil
+}
+
+func (c AssemblyConfig) knowledgeCiteTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "knowledge_cite",
+		Description: "After record_fact, record how a recalled knowledge version actually influenced a current observed fact, calculation or decision. Provide the returned fact_id with successful current receipts and explain the specific use. For a contradiction supported by current evidence, use kind conflict or correction and provide proposed revised guidance. Do not cite unused context or create speculative corrections. A citation is attribution, not proof.",
+		Schema: map[string]any{"type": "object", "properties": map[string]any{
+			"version_id": map[string]string{"type": "integer"},
+			"kind":       map[string]any{"type": "string", "enum": []string{"cited", "conflict", "correction"}},
+			"correction": map[string]string{"type": "string"},
+			"conclusion": map[string]string{"type": "string"},
+			"fact_id":    map[string]string{"type": "integer"},
+			"goal_id":    map[string]string{"type": "integer"},
+			"reason":     map[string]string{"type": "string"},
+		}, "required": []string{"version_id", "conclusion", "fact_id"}},
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var req db.KnowledgeFeedbackInput
+			if json.Unmarshal(in, &req) != nil || req.VersionID <= 0 {
+				return actool.Errorf("version_id and conclusion are required"), nil
+			}
+			req.ProjectID, req.ExplorationID, req.Operator = c.ProjectID, c.TaskID, c.AgentRole
+			item, err := c.Store.AgentKnowledgeFeedback(ctx, req)
+			if err != nil {
+				return actool.Errorf(clipToolError(toolError("Citation rejected", err), 200)), nil
+			}
+			raw, _ := json.Marshal(item)
+			return actool.Text(string(raw)), nil
+		},
+	})
 }
 
 const knowledgeToolName = "domain_knowledge"

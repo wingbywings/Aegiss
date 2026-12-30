@@ -35,10 +35,9 @@ func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64
 	}
 	defer tx.Rollback()
 	var fire, deadline int64
-	var available bool
-	err = tx.QueryRowContext(ctx, `SELECT f.id,coalesce(f.deadline_unix,0),(f.source_version_id IS NULL OR coalesce(v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL,false))
- FROM public.research_fires f LEFT JOIN public.research_versions v ON v.project_id=f.project_id AND v.id=f.source_version_id
- WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &deadline, &available)
+	err = tx.QueryRowContext(ctx, `SELECT f.id,coalesce(f.deadline_unix,0)
+ FROM public.research_fires f
+ WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -48,19 +47,35 @@ func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64
 	if _, err = tx.ExecContext(ctx, `UPDATE public.research_call_charges SET state='unknown',finished_at=clock_timestamp() WHERE fire_id=$1 AND state='reserved'`, fire); err != nil {
 		return 0, true, err
 	}
-	if !available || (deadline > 0 && deadline <= time.Now().Unix()) {
-		category, reason := "missing", "source_unavailable"
-		if available {
-			category, reason = "budget", "deadline"
-		}
-		if err = addNotice(ctx, tx, fire, category, reason, reason); err != nil {
+	if deadline > 0 && deadline <= time.Now().Unix() {
+		if err = addNotice(ctx, tx, fire, "budget", "deadline", "deadline"); err != nil {
 			return 0, true, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2 WHERE id=$1 AND status='open'`, task, reason); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE public.explorations SET status='paused',summary=$2 WHERE id=$1 AND status='open'`, task, "deadline"); err != nil {
 			return 0, true, err
 		}
 	}
 	return deadline, true, tx.Commit()
+}
+
+// scheduledOutcome checks that no approval requests remain pending before a
+// triggered run settles as achieved.
+func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, _ bool) error {
+	var pending bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.approval_requests a WHERE a.exploration_id=e.id AND a.status='pending')
+ FROM public.research_fires f
+ JOIN public.explorations e ON e.id=f.exploration_id
+ WHERE e.id=$1`, task).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pending {
+		return proofError("approval_pending", "resolve pending approval requests before completing this run")
+	}
+	return nil
 }
 
 // UsageCost returns nil for incomplete usage or unknown pricing.
@@ -102,11 +117,9 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	}
 	var fire, project, deadline int64
 	var raw []byte
-	var valid bool
-	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',coalesce(f.deadline_unix,0),(f.source_version_id IS NULL OR coalesce(v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL,false))
+	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',coalesce(f.deadline_unix,0)
  FROM public.research_fires f
- LEFT JOIN public.research_versions v ON v.id=f.source_version_id AND v.project_id=f.project_id
- WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &project, &raw, &deadline, &valid)
+ WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &project, &raw, &deadline)
 	if err != nil {
 		return 0, err
 	}
@@ -137,8 +150,6 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	}
 	reason, category, deny := "", "budget", ErrPeriodLimit
 	switch {
-	case !valid:
-		reason, category, deny = "source_unavailable", "missing", ErrResearchWithdrawn
 	case deadline > 0 && deadline <= time.Now().Unix():
 		reason = "deadline"
 	case l.Micros > 0 && cost == nil:
@@ -211,14 +222,12 @@ func (s *AegissStore) SettleResearchCall(ctx context.Context, id, input, output 
 func checkPeriodEdit(ctx context.Context, tx *sql.Tx, task int64, workers int, reopen bool) error {
 	var workerCap int
 	var status string
-	var expired, sourceValid bool
+	var expired bool
 	err := tx.QueryRowContext(ctx, `SELECT (f.config->'limits'->>'workers')::int, e.status,
- (coalesce(f.deadline_unix,0)>0 AND f.deadline_unix<=extract(epoch FROM clock_timestamp())),
- (f.source_version_id IS NULL OR coalesce(v.status IN ('validated','accepted','confirmed') AND v.withdrawn_at IS NULL,false))
+ (coalesce(f.deadline_unix,0)>0 AND f.deadline_unix<=extract(epoch FROM clock_timestamp()))
  FROM public.research_fires f
  JOIN public.explorations e ON e.id=f.exploration_id
- LEFT JOIN public.research_versions v ON v.id=f.source_version_id
- WHERE f.exploration_id=$1`, task).Scan(&workerCap, &status, &expired, &sourceValid)
+ WHERE f.exploration_id=$1`, task).Scan(&workerCap, &status, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -234,9 +243,6 @@ func checkPeriodEdit(ctx context.Context, tx *sql.Tx, task int64, workers int, r
 		}
 		if expired {
 			return ErrPeriodExpired
-		}
-		if !sourceValid {
-			return ErrPeriodSourceUnavailable
 		}
 	}
 	return nil

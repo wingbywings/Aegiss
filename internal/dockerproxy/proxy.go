@@ -438,8 +438,9 @@ type createHostConfigSpec struct {
 	CapDrop       []string          `json:"CapDrop"`
 	CapAdd        []string          `json:"CapAdd,omitempty"`
 	SecurityOpt   []string          `json:"SecurityOpt,omitempty"`
-	Init          bool              `json:"Init,omitempty"`
-	Tmpfs         map[string]string `json:"Tmpfs,omitempty"`
+	Init           bool              `json:"Init,omitempty"`
+	ReadonlyRootfs bool              `json:"ReadonlyRootfs,omitempty"`
+	Tmpfs          map[string]string `json:"Tmpfs,omitempty"`
 	Sysctls       map[string]string `json:"Sysctls,omitempty"`
 	RestartPolicy restartPolicySpec `json:"RestartPolicy,omitempty"`
 	Dns           []string          `json:"Dns,omitempty"`
@@ -530,6 +531,9 @@ func (p *Proxy) validateContainerCreate(name string, spec *containerCreateSpec) 
 	}
 	if err := p.validateSecurityOpt(hc.SecurityOpt); err != nil {
 		return err
+	}
+	if !hc.ReadonlyRootfs {
+		return errors.New("ReadonlyRootfs must be true")
 	}
 	if err := p.validateBinds(name, spec.Labels["aegiss.scope"], hc.Binds); err != nil {
 		return err
@@ -658,7 +662,7 @@ func (p *Proxy) validateBinds(name, scope string, binds []string) error {
 
 func validateTmpfs(tmpfs map[string]string) error {
 	for target, opts := range tmpfs {
-		if target != "/tmp" {
+		if target != "/tmp" && target != "/var/tmp" {
 			return fmt.Errorf("tmpfs target %q is forbidden", target)
 		}
 		var hasNoSuid, hasNoDev bool
@@ -679,7 +683,7 @@ func validateTmpfs(tmpfs map[string]string) error {
 			}
 		}
 		if !hasNoSuid || !hasNoDev {
-			return errors.New("tmpfs /tmp must set nosuid,nodev")
+			return fmt.Errorf("tmpfs %s must set nosuid,nodev", target)
 		}
 	}
 	return nil

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,8 +32,11 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/explorations/{id}/native-jobs", a.auth(a.nativeJobs))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/price-comparisons", a.auth(a.withWorkspace(a.priceComparisons)))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/price-comparisons", a.auth(a.priceComparisons))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/pause-report", a.auth(a.pauseReport))
+	mux.HandleFunc("GET /api/v1/projects/{project}/pause-metrics", a.auth(a.pauseMetrics))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/attempts", a.auth(a.listAttempts))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/receipts", a.auth(a.listReceipts))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/receipts/{receipt}/review", a.auth(a.reviewReceipt))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/revisions", a.auth(a.listRevisions))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/deliveries/{goal}/{fact}", a.auth(a.downloadDelivery))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/goals/{goal}/decision", a.auth(a.decideGoal))
@@ -64,6 +68,7 @@ func (a *aegissAPI) registerReactRuntime(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/explorations/{id}/intents/{intent}/resume", a.auth(a.resumeExplorationIntent))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/intents/{intent}/rerun", a.auth(a.rerunExplorationIntent))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/intents/rerun-blocked", a.auth(a.rerunBlockedExplorationIntents))
+	mux.HandleFunc("POST /api/v1/explorations/{id}/side-questions/evidence", a.auth(a.previewSideEvidence))
 	mux.HandleFunc("GET /api/v1/explorations/{id}/side-questions", a.auth(a.listExplorationSideQuestions))
 	mux.HandleFunc("POST /api/v1/explorations/{id}/side-questions", a.auth(a.askExplorationSideQuestion))
 	mux.HandleFunc("GET /api/v1/events/stream", a.auth(a.streamGlobalEvents))
@@ -92,6 +97,8 @@ func (a *aegissAPI) listExplorations(w http.ResponseWriter, r *http.Request) {
 type explorationRequest struct {
 	Dependencies     []db.DependencyChoice `json:"dependencies,omitempty"`
 	Acceptance       db.Acceptance         `json:"acceptance,omitempty"`
+	Triggers         []db.TriggerConfig    `json:"triggers,omitempty"`
+	EnableTriggers   bool                  `json:"enable_triggers,omitempty"`
 	upload           *taskUpload
 	ProjectID        int64  `json:"project_id"`
 	TaskID           *int64 `json:"task_id"`
@@ -154,7 +161,7 @@ func (a *aegissAPI) createExploration(w http.ResponseWriter, r *http.Request) {
 	}
 	exp, err := a.launchExploration(r.Context(), req)
 	if err != nil {
-		if req.upload != nil || len(req.Dependencies) > 0 {
+		if req.upload != nil || len(req.Dependencies) > 0 || errors.Is(err, db.ErrResearch) {
 			taskFileError(w, err)
 			return
 		}
@@ -176,8 +183,37 @@ func (a *aegissAPI) launchExploration(ctx context.Context, req explorationReques
 	if req.TurboMode && req.RestrictedWrites {
 		return nil, errors.New("cannot enable turbo_mode when restricted_writes is true")
 	}
+	now := time.Now()
+	seenKinds := make(map[string]bool, len(req.Triggers))
+	for _, tc := range req.Triggers {
+		if seenKinds[tc.Kind] {
+			return nil, fmt.Errorf("%w: duplicate trigger kind", db.ErrResearch)
+		}
+		seenKinds[tc.Kind] = true
+		if tc.TurboMode && req.RestrictedWrites {
+			return nil, fmt.Errorf("%w: cannot enable trigger turbo_mode when restricted_writes is true", db.ErrResearch)
+		}
+		if err := tc.ValidateTriggerConfig(now); err != nil {
+			return nil, err
+		}
+	}
 	exp, err := a.store.CreateExplorationWithPolicy(ctx, req.ProjectID, req.TaskID, req.Description, req.Goal, req.MaxWorkers, req.DeadlineUnix, paused, &b.TaskFileBatch, agentrt.NormalizeLocale(req.OutputLocale), req.TurboMode, req.RestrictedWrites, req.Acceptance)
 	b.finish(err == nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, tc := range req.Triggers {
+		tc.Revision = 0
+		saved, terr := a.store.SaveTaskTrigger(ctx, req.ProjectID, exp.ID, tc, now)
+		if terr != nil {
+			return exp, terr
+		}
+		if req.EnableTriggers && tc.Kind != "manual" && !saved.Enabled {
+			if _, serr := a.store.SwitchTaskTrigger(ctx, req.ProjectID, saved.ID, saved.Revision, true, now); serr != nil {
+				return exp, serr
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -628,9 +664,13 @@ func (a *aegissAPI) streamExplorationEvents(w http.ResponseWriter, r *http.Reque
 			if !open {
 				return
 			}
+			if item.Kind == "pause_report_changed" && item.ID == 0 {
+				writeSSE(w, flusher, "pause_report_changed", map[string]int64{"exploration_id": id})
+				continue
+			}
 			// Parallel workers can publish in a different order than their
 			// inserts. The client keeps the latest model activity per session.
-			if item.ID <= cursor || (item.ID <= after && item.Kind != "model") {
+			if item.NoticeVersion == 0 && (item.ID <= cursor || (item.ID <= after && item.Kind != "model")) {
 				continue
 			}
 			after = max(after, item.ID)
@@ -902,12 +942,47 @@ func (a *aegissAPI) listExplorationSideQuestions(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	intentID, _ := strconv.ParseInt(r.URL.Query().Get("intent_id"), 10, 64)
-	p := a.explorationSideParent(id, intentID, r.URL.Query().Get("role"))
-	a.listSideQuestions(w, r, p)
+	q := r.URL.Query()
+	target := sideTarget{Role: q.Get("role")}
+	for field, dest := range map[string]*int64{"intent_id": &target.IntentID, "attempt_id": &target.AttemptID, "revision": &target.Revision} {
+		if q.Has(field) {
+			n, err := strconv.ParseInt(q.Get(field), 10, 64)
+			if err != nil || n < 0 {
+				aegissError(w, 400, "invalid_side_target")
+				return
+			}
+			*dest = n
+		}
+	}
+	scope, ok := a.sideScope(w, r, id, target)
+	if !ok {
+		return
+	}
+	a.listSideQuestions(w, r, scope)
 }
 
-func (a *aegissAPI) listSideQuestions(w http.ResponseWriter, r *http.Request, p sidequestion.Parent) {
+func (a *aegissAPI) listSideQuestions(w http.ResponseWriter, r *http.Request, scope db.SideScope) {
+	w.Header().Set("Cache-Control", "no-store")
+	p := scope.Parent
+	attempts, err := a.store.SideAttempts(r.Context(), scope)
+	if err != nil {
+		sideError(w, err)
+		return
+	}
+	archives, err := a.store.SideArchives(r.Context(), scope)
+	if err != nil {
+		sideError(w, err)
+		return
+	}
+	archived := r.URL.Query().Has("archive")
+	if archived {
+		rev, err := strconv.ParseInt(r.URL.Query().Get("archive"), 10, 64)
+		if err != nil || !slices.Contains(archives, rev) {
+			aegissError(w, 404, "side_archive_not_found")
+			return
+		}
+		p.Revision, p.AttemptID = rev, 0
+	}
 	var updates <-chan sidequestion.Exchange
 	flusher, canStream := w.(http.Flusher)
 	if canStream && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
@@ -923,13 +998,13 @@ func (a *aegissAPI) listSideQuestions(w http.ResponseWriter, r *http.Request, p 
 	// Side questions use the default pool independently of the parent role.
 	engine := a.live.engine.Load()
 	model := engine.PreferredModel(engine.ResolveAllPlanningModels(r.Context()), db.AgentRole{})
-	snapshot := map[string]any{"items": items, "default_model": model}
+	snapshot := map[string]any{"items": items, "default_model": model, "scope": scope, "attempts": attempts, "archives": archives, "archived": archived}
 	if updates == nil {
 		aegissJSON(w, http.StatusOK, snapshot)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
 	writeSSE(w, flusher, "snapshot", snapshot)
 	keepAlive := time.NewTicker(20 * time.Second)
 	defer keepAlive.Stop()
@@ -962,13 +1037,25 @@ func (a *aegissAPI) askExplorationSideQuestion(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req struct {
-		IntentID int64  `json:"intent_id"`
-		Role     string `json:"role"`
+		sideTarget
+		agentrt.SideOptions
 		ClientID string `json:"client_request_id"`
 		Question string `json:"question"`
 	}
-	if !aegissDecode(w, r, &req) || strings.TrimSpace(req.Question) == "" {
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Question) == "" {
 		aegissError(w, http.StatusBadRequest, "question_required")
+		return
+	}
+	scope, ok := a.sideScope(w, r, id, req.sideTarget)
+	if !ok {
+		return
+	}
+	p := scope.Parent
+	if err := req.Validate(p); err != nil {
+		sideError(w, err)
 		return
 	}
 	if req.ClientID == "" {
@@ -985,17 +1072,21 @@ func (a *aegissAPI) askExplorationSideQuestion(w http.ResponseWriter, r *http.Re
 			locale = exp.OutputLocale
 		}
 	}
-	p := a.explorationSideParent(id, req.IntentID, req.Role)
+
 	runner := agentrt.NewSideQuestionRunner(a.store, res.Provider, sidequestion.Model{
 		Name: res.Model, Model: res.Model, Streaming: res.Streaming, WindowTokens: res.WindowTokens,
 	})
 	ctx, finish := a.live.sideTurn(r.Context(), p)
 	defer finish()
-	ex, err := runner.AskWithLocale(ctx, p, req.ClientID, req.Question, locale, func(update sidequestion.Exchange) {
+	ex, err := runner.AskScoped(ctx, p, req.ClientID, req.Question, locale, req.SideOptions, func(update sidequestion.Exchange) {
 		a.broadcaster.PublishSide(p.Key(), update)
 	})
 	if err != nil {
-		aegissError(w, http.StatusBadGateway, err.Error())
+		if ex == nil {
+			sideError(w, err)
+		} else {
+			aegissError(w, http.StatusBadGateway, ex.Error)
+		}
 		return
 	}
 	aegissJSON(w, http.StatusOK, ex)

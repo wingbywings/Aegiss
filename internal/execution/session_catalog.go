@@ -59,7 +59,7 @@ func SessionToolAllowed(selection db.SessionTools, role, name string) bool {
 func hostToolNames(tools []actool.CoreTool) map[string]bool {
 	names := map[string]bool{
 		"playwright_cli": true, "Skill": true, "TodoWrite": true, "Compress": true, "domain_library": true, proposeTool: true, knowledgeToolName: true,
-		"research_context": true, "research_submit": true, "research_status": true, "knowledge_cite": true,
+		"knowledge_cite": true,
 		polymarket.MarketToolName: true, polymarket.PortfolioToolName: true, polymarket.TradeToolName: true,
 		kalshi.MarketToolName: true, kalshi.PortfolioToolName: true, kalshi.TradeToolName: true,
 		websearch.ToolName: true, actool.SearchExtraToolsName: true, actool.ExecuteExtraToolName: true,

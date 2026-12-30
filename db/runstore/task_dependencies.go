@@ -107,24 +107,11 @@ func resolveDependencies(ctx context.Context, tx *sql.Tx, project int64, choices
 	return deps, nil
 }
 
-// Inherit the selected source version's manifest, never ambient tool
+// Inherit the selected source task's manifest, never ambient tool
 // history, ad hoc file changes, or other tasks' workspace contents.
 func inheritedDependencies(ctx context.Context, tx *sql.Tx, project, version int64) ([]TaskDependency, error) {
-	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce(v.input_dependencies,p.frozen_input->'dependencies','[]'::jsonb) FROM public.research_versions v JOIN public.research_periods p ON p.id=v.period_id WHERE v.project_id=$1 AND v.id=$2`, project, version).Scan(&raw); err != nil {
-		return nil, err
-	}
-	var previous []TaskDependency
-	if err := json.Unmarshal(raw, &previous); err != nil {
-		return nil, err
-	}
-	var choices []DependencyChoice
-	for _, d := range previous {
-		if d.Inherit {
-			choices = append(choices, d.DependencyChoice)
-		}
-	}
-	return resolveDependencies(ctx, tx, project, choices, true)
+	_, _, _, _ = ctx, tx, project, version
+	return nil, ErrDependencyUnavailable
 }
 
 func installTaskInputs(ctx context.Context, tx *sql.Tx, exp *Exploration, deps []TaskDependency, b *TaskFileBatch) error {
@@ -214,7 +201,7 @@ func planArtifactChanges(ctx context.Context, tx *sql.Tx, e *Exploration, change
 	}
 	choices := make([]DependencyChoice, len(changes))
 	for i, c := range changes {
-		if (!c.Dependency && !c.Import) || (c.Inherit && (!c.Dependency || e.ResearchPeriod == 0)) {
+		if (!c.Dependency && !c.Import) || (c.Inherit && !c.Dependency) {
 			return nil, nil, false, ErrDependencyInvalid
 		}
 		choices[i] = c.DependencyChoice

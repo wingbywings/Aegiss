@@ -4,35 +4,47 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
 
+import { CadenceFields } from "@/components/console/cadence-fields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { type Cadence, cadenceLabel, type Interval } from "@/lib/cadence";
 import { newIdempotencyKey } from "@/lib/idempotency-key";
 import { useLocale } from "@/lib/locale";
-import { type Cadence, cadenceLabel, type Interval } from "@/lib/research-brief";
 import { type Acceptance, RuntimeAPIError, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
 import { decimalAmount, toMicros } from "@/lib/usdt";
 
-import { CadenceFields } from "../research/cadence";
 import { ExtensionPicker } from "../settings/domain-extensions";
 import { AcceptanceFields, acceptanceFrom } from "./acceptance";
 import type { Execution } from "./execution-history";
 
-type Limits = { calls: number; tokens: number; micros: number; minutes: number; workers: number; concurrent: number };
-type Kind = "manual" | "schedule" | "event";
-type Config = {
-  kind: Kind;
+export type TriggerLimits = {
+  calls: number;
+  tokens: number;
+  micros: number;
+  minutes: number;
+  workers: number;
+  concurrent: number;
+};
+export type TriggerKind = "manual" | "continuous" | "schedule" | "event";
+export type TriggerConfig = {
+  kind: TriggerKind;
   extension_id?: number;
   topic?: string;
   min_seconds?: number;
+  cooldown_seconds?: number;
+  max_runs?: number;
+  workspace_mode?: "inherit" | "clean";
+  extra_instructions?: string;
   interval?: Interval;
   schedule?: { timezone: string; at?: string; weekdays?: number[]; window_minutes: number; misfire: "latest" };
-  limits: Limits;
+  limits: TriggerLimits;
   carryover: boolean;
   turbo_mode?: boolean;
   acceptance?: Acceptance;
 };
-type Trigger = { id: number; revision: number; enabled: boolean; next_at?: string; config: Config };
+type Trigger = { id: number; revision: number; enabled: boolean; next_at?: string; config: TriggerConfig };
 type Fire = {
   id: number;
   trigger_id: number;
@@ -45,7 +57,7 @@ type Fire = {
 };
 type Automation = { triggers: Trigger[]; fires: Fire[] };
 
-function cadenceOf(config?: Config): Cadence {
+function cadenceOf(config?: TriggerConfig): Cadence {
   return config?.interval ?? { weekday: config?.schedule?.weekdays?.[0] ?? 1, at: config?.schedule?.at ?? "09:00" };
 }
 
@@ -61,13 +73,13 @@ function TriggerEditor({
   cancel,
 }: {
   project: string;
-  kind: Kind;
+  kind: TriggerKind;
   existing?: Trigger;
   initial?: Acceptance;
   restrictedWrites?: boolean;
   rootTurboMode?: boolean;
   busy: boolean;
-  save: (config: Config) => void;
+  save: (config: TriggerConfig) => void;
   cancel: () => void;
 }) {
   const zh = useLocale().locale === "zh";
@@ -76,6 +88,7 @@ function TriggerEditor({
   const timezone = existing ? existing.config.schedule?.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [cadence, setCadence] = useState<Cadence>(cadenceOf(config));
   const scheduled = kind === "schedule";
+  const continuous = kind === "continuous";
   const eventMode = kind === "event";
   const [limitError, setLimitError] = useState("");
   const defaultTurbo = !restrictedWrites && (existing ? !!existing.config.turbo_mode : !!rootTurboMode);
@@ -103,11 +116,17 @@ function TriggerEditor({
     setLimitError("");
     const picker = ev.currentTarget.elements.namedItem("extension_id");
     const topic = picker instanceof HTMLSelectElement ? picker.selectedOptions[0]?.dataset.topic : undefined;
+    const workspaceMode = fd.get("workspace_mode") === "clean" ? "clean" : "inherit";
+    const extraInstructions = String(fd.get("extra_instructions") ?? "").trim();
     save({
       kind,
       extension_id: eventMode ? num("extension_id") : undefined,
       topic: eventMode ? topic : undefined,
       min_seconds: eventMode ? num("min_seconds") : undefined,
+      cooldown_seconds: continuous ? num("cooldown_seconds") : undefined,
+      max_runs: continuous ? num("max_runs") : undefined,
+      workspace_mode: workspaceMode,
+      extra_instructions: extraInstructions || undefined,
       interval: scheduled && "unit" in cadence ? cadence : undefined,
       schedule: scheduled
         ? {
@@ -135,10 +154,49 @@ function TriggerEditor({
     <form className="space-y-3 rounded-lg border p-3" onSubmit={submit}>
       <fieldset className="space-y-3" disabled={busy}>
         <legend className="mb-2 font-medium">
-          {kind === "manual" && t("手动重复执行", "Manual rerun")}
-          {scheduled && t("定时执行", "Scheduled execution")}
-          {eventMode && t("事件触发", "Event trigger")}
+          {kind === "manual" && t("手动推进", "Manual run")}
+          {continuous && t("自动接续（持续跟进）", "Continuous auto-follow-up")}
+          {scheduled && t("定时周期", "Scheduled execution")}
+          {eventMode && t("外部事件触发", "Event trigger")}
         </legend>
+        {continuous && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <label htmlFor="cont-cooldown" className="grid gap-1">
+                {t("轮间冷却间隔（秒）", "Cooldown between runs (seconds)")}
+                <Input
+                  type="number"
+                  id="cont-cooldown"
+                  name="cooldown_seconds"
+                  min={0}
+                  max={86400}
+                  step={1}
+                  required
+                  defaultValue={existing?.config.cooldown_seconds ?? 60}
+                />
+              </label>
+              <label htmlFor="cont-max-runs" className="grid gap-1">
+                {t("最大运行轮次（0 为不限）", "Max runs (0 = unlimited)")}
+                <Input
+                  type="number"
+                  id="cont-max-runs"
+                  name="max_runs"
+                  min={0}
+                  max={10000}
+                  step={1}
+                  required
+                  defaultValue={existing?.config.max_runs ?? 0}
+                />
+              </label>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {t(
+                "每轮完成后（status=achieved）自动等待冷却秒数并启动下一轮，直到 Agent 标记 goal_fulfilled=true、达到最大轮次、或本轮暂停/失败/取消。",
+                "After each achieved run, waits for the cooldown and launches the next run automatically until goal_fulfilled=true, max runs is reached, or a run pauses/fails/cancels.",
+              )}
+            </p>
+          </>
+        )}
         {eventMode && (
           <>
             <ExtensionPicker project={project} initial={existing?.config.extension_id} />
@@ -165,8 +223,8 @@ function TriggerEditor({
             </label>
             <p className="text-muted-foreground text-xs">
               {t(
-                "保存后默认暂停，启用后接收所选主题。事件到达后由 Agent 自动调研、运行代码，并按任务权限与下方 Turbo 设置执行（可包含交易）。",
-                "New event triggers start paused. Incoming events launch the Agent to research, run code, and act (including trading) within task permissions and the Turbo setting below.",
+                "保存后默认暂停，启用后接收所选主题。事件到达后由 Agent 自动调研、运行代码，并按任务权限与下方 Turbo 设置执行。",
+                "New event triggers start paused. Incoming events launch the Agent within task permissions and the Turbo setting below.",
               )}
             </p>
           </>
@@ -191,6 +249,34 @@ function TriggerEditor({
             </p>
           </>
         )}
+        <label htmlFor="rerun-workspace-mode" className="grid gap-1">
+          {t("跨轮工作区延续", "Workspace continuity")}
+          <select
+            id="rerun-workspace-mode"
+            name="workspace_mode"
+            className="h-9 rounded-md border bg-background px-2 text-sm"
+            defaultValue={existing?.config.workspace_mode ?? "inherit"}
+          >
+            <option value="inherit">
+              {t("继承上一轮工作区文件快照（推荐）", "Inherit previous workspace snapshot (recommended)")}
+            </option>
+            <option value="clean">{t("每轮使用干净工作区", "Fresh clean workspace each run")}</option>
+          </select>
+        </label>
+        <label htmlFor="rerun-extra-instructions" className="grid gap-1">
+          {t("每轮补充指令（可选）", "Run instructions (optional)")}
+          <Textarea
+            id="rerun-extra-instructions"
+            name="extra_instructions"
+            rows={2}
+            maxLength={4000}
+            defaultValue={existing?.config.extra_instructions ?? ""}
+            placeholder={t(
+              "例如：优先复查上一轮未验证的套利组合或候选漏洞，更新 state.json。",
+              "e.g. Prioritize verifying unconfirmed candidates from the previous run and update state.json.",
+            )}
+          />
+        </label>
         <div className="grid grid-cols-2 gap-3">
           {(
             [
@@ -241,9 +327,12 @@ function TriggerEditor({
             type="checkbox"
             name="carryover"
             className="mt-1"
-            defaultChecked={existing ? existing.config.carryover : false}
+            defaultChecked={existing ? existing.config.carryover : true}
           />
-          {t("沿用上一次执行摘要", "Carry over the previous execution summary")}
+          {t(
+            "延续上一轮结构化进度与待办状态（Handoff）",
+            "Carry over previous structured progress & next actions (Handoff)",
+          )}
         </label>
         <label className="flex items-start gap-2">
           <input
@@ -309,9 +398,10 @@ export function TaskAutomation({
   const [data, setData] = useState<Automation>();
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
-  const [edit, setEdit] = useState<Kind>();
+  const [edit, setEdit] = useState<TriggerKind>();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<number>();
+  const [trialNote, setTrialNote] = useState("");
   const retry = useRef(new Map<string, string>());
   const [reload, setReload] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh after a trigger mutation
@@ -340,6 +430,7 @@ export function TaskAutomation({
       setData(undefined);
       setEdit(undefined);
       setConfirm(undefined);
+      setTrialNote("");
       setReload((n) => n + 1);
       onChanged();
     } catch (err) {
@@ -360,7 +451,7 @@ export function TaskAutomation({
   }
   function control(plan: Trigger, action: "test" | "pause" | "resume") {
     const path = `/${plan.id}/${action}`;
-    const payload: { revision: number; key?: string } = { revision: plan.revision };
+    const payload: { revision: number; key?: string; extra_instructions?: string } = { revision: plan.revision };
     const token = action === "test" ? `${path}@${plan.revision}` : undefined;
     if (token) {
       let key = retry.current.get(token);
@@ -369,12 +460,14 @@ export function TaskAutomation({
         retry.current.set(token, key);
       }
       payload.key = key;
+      if (trialNote.trim()) payload.extra_instructions = trialNote.trim();
     }
     void update(path, payload, token);
   }
-  const kinds = {
-    manual: t("手动重复", "Manual rerun"),
-    schedule: t("定时执行", "Schedule"),
+  const kinds: Record<TriggerKind, string> = {
+    manual: t("手动推进", "Manual"),
+    continuous: t("自动接续", "Continuous"),
+    schedule: t("定时周期", "Schedule"),
     event: t("事件触发", "Event"),
   };
   const fires = data?.fires ?? [];
@@ -383,8 +476,8 @@ export function TaskAutomation({
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="mr-auto font-semibold">{t("重复执行", "Repeat task")}</h3>
-        {(["manual", "schedule", "event"] as const).map((kind) => (
+        <h3 className="mr-auto font-semibold">{t("持续运行配置", "Continuous execution")}</h3>
+        {(["manual", "continuous", "schedule", "event"] as const).map((kind) => (
           <Button
             key={kind}
             size="sm"
@@ -444,8 +537,22 @@ export function TaskAutomation({
             <Badge variant={plan.enabled ? "default" : "secondary"}>
               {plan.enabled ? t("已启用", "Enabled") : t("已暂停", "Paused")}
             </Badge>
+            <Badge variant="outline">
+              {plan.config.workspace_mode === "inherit"
+                ? t("继承工作区", "Inherit workspace")
+                : t("干净工作区", "Clean workspace")}
+            </Badge>
+            {plan.config.carryover && <Badge variant="outline">{t("延续交接状态", "Carryover handoff")}</Badge>}
             {plan.config.turbo_mode && <Badge variant="destructive">Turbo</Badge>}
             <span className="text-muted-foreground text-xs">r{plan.revision}</span>
+            {plan.config.kind === "continuous" && (
+              <p className="w-full text-xs text-muted-foreground">
+                {t(
+                  `每轮完成后冷却 ${plan.config.cooldown_seconds ?? 0} 秒自动接续 · ${plan.config.max_runs ? `上限 ${plan.config.max_runs} 轮` : "轮次不限"}`,
+                  `Auto-follow-up after ${plan.config.cooldown_seconds ?? 0}s cooldown · ${plan.config.max_runs ? `max ${plan.config.max_runs} runs` : "unlimited runs"}`,
+                )}
+              </p>
+            )}
             {plan.config.kind === "schedule" && (
               <p className="w-full">
                 {cadenceLabel(cadenceOf(plan.config), zh)} · {plan.config.schedule?.timezone}
@@ -472,22 +579,37 @@ export function TaskAutomation({
               {plan.enabled ? t("暂停", "Pause") : t("启用", "Enable")}
             </Button>
             {plan.config.kind !== "event" && (
-              <Button size="sm" variant="outline" disabled={busy || !!edit} onClick={() => setConfirm(plan.id)}>
-                {t("试跑", "Test run")}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !!edit}
+                onClick={() => {
+                  setTrialNote("");
+                  setConfirm(plan.id);
+                }}
+              >
+                {plan.config.kind === "manual" ? t("推进下一轮", "Start next run") : t("立即执行一轮", "Run now")}
               </Button>
             )}
           </div>
           {plan.config.kind !== "event" && confirm === plan.id && (
             <div className="space-y-2 border-t pt-2">
-              <p>
+              <p className="text-xs text-muted-foreground">
                 {t(
-                  "试跑会创建一次真实执行，消耗模型额度。",
-                  "A test run starts a real execution and consumes model quota.",
+                  "将基于当前配置创建一次真实执行，并消耗模型额度。",
+                  "Creates a real execution with the current configuration and consumes model quota.",
                 )}
               </p>
+              <Textarea
+                rows={2}
+                maxLength={4000}
+                value={trialNote}
+                onChange={(e) => setTrialNote(e.target.value)}
+                placeholder={t("本轮补充指令（可选）", "Optional instructions for this run")}
+              />
               <div className="flex gap-2">
                 <Button size="sm" disabled={busy} onClick={() => control(plan, "test")}>
-                  {t("确认试跑", "Start test run")}
+                  {t("确认启动", "Confirm run")}
                 </Button>
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(undefined)}>
                   {t("取消", "Cancel")}

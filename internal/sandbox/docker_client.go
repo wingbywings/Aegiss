@@ -201,11 +201,13 @@ type dockerContainerInspect struct {
 	Name    string `json:"Name"`
 	Created string `json:"Created"`
 	State   struct {
-		Status    string `json:"Status"`
-		Running   bool   `json:"Running"`
-		Paused    bool   `json:"Paused"`
-		StartedAt string `json:"StartedAt"`
-		ExitCode  int    `json:"ExitCode"`
+		Status     string `json:"Status"`
+		Running    bool   `json:"Running"`
+		Paused     bool   `json:"Paused"`
+		StartedAt  string `json:"StartedAt"`
+		FinishedAt string `json:"FinishedAt"`
+		OOMKilled  bool   `json:"OOMKilled"`
+		ExitCode   int    `json:"ExitCode"`
 	} `json:"State"`
 	Config struct {
 		Image  string            `json:"Image"`

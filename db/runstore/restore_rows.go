@@ -246,10 +246,15 @@ func quarantineRestoredWork(ctx context.Context, tx *sql.Tx, catalog RecoveryCat
 		}
 	}
 	if slices.Contains(catalog.Tables, "research_plans") {
-		if _, err := tx.ExecContext(ctx, `UPDATE public.research_plans SET enabled=false, revision=revision+1;
+		if _, err := tx.ExecContext(ctx, `UPDATE public.research_plans SET enabled=false, revision=revision+1`); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(catalog.Tables, "research_fires") {
+		if _, err := tx.ExecContext(ctx, `
  UPDATE public.research_fires SET state='skipped',reason='restored' WHERE state='waiting';
  UPDATE public.research_call_charges SET state='unknown',finished_at=now() WHERE state='reserved';
- UPDATE public.explorations SET status='paused' WHERE status='open' AND id IN (SELECT exploration_id FROM public.research_fires);`); err != nil {
+ UPDATE public.explorations SET status='paused' WHERE status='open' AND id IN (SELECT exploration_id FROM public.research_fires WHERE exploration_id IS NOT NULL);`); err != nil {
 			return err
 		}
 	}

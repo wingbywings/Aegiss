@@ -110,17 +110,8 @@ func publishDomainDocumentTx(ctx context.Context, tx *sql.Tx, project int64, a D
 	return a, appendArtifactHistory(ctx, tx, project, "publish", a)
 }
 
-// Source task alone cannot identify a research version. Match only the
-// published snapshot or report bytes. A blocked match must not fall back to
-// creating a new series as an ordinary report.
 const artifactResearchFields = `
- CASE WHEN a.withdrawn_at IS NULL AND a.source_path ~* '[.](md|markdown|txt|json)$' THEN
- (SELECT CASE WHEN v.withdrawn_at IS NULL AND v.status IN ('validated','accepted','confirmed') THEN v.id ELSE 0 END
-  FROM public.research_versions v
-  WHERE v.project_id=a.project_id AND v.exploration_id=a.source_task AND
-   (v.digest=a.digest OR encode(sha256(convert_to(v.data::text,'UTF8')),'hex')=a.digest OR
-    (v.report<>'' AND encode(sha256(convert_to(v.report,'UTF8')),'hex')=a.digest))
-  ORDER BY v.id DESC LIMIT 1) END,
+ NULL::bigint,
  a.kind='material' AND a.withdrawn_at IS NULL AND a.source_path ~* '[.](md|markdown|txt|pdf|docx?|rtf)$'
  AND a.source_path !~* '(^|/)([0-9]+[-_])?readme[.]'`
 

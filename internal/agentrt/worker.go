@@ -19,8 +19,8 @@ import (
 	"github.com/wingbywings/Aegiss/internal/intercept"
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
-	"github.com/wingbywings/Aegiss/skills"
 	"github.com/wingbywings/Aegiss/sidequestion"
+	"github.com/wingbywings/Aegiss/skills"
 )
 
 const workerDefaultPrompt = `You are a Worker agent executing one specific intent inside an autonomous task.
@@ -32,9 +32,10 @@ Execution guidelines:
 4. Use add_hint only if the Planner needs to act before you finish. Your completion automatically wakes it.
 5. On an out-of-workspace denial, stop filesystem probes. Never try other commands to bypass it. Use domain_library for a referenced report. If unavailable, add_hint with the path, error and required input, then report blocked. Do not infer absence from denied access.
 6. Respect all operational constraints and return a concise one-sentence summary of verified outcomes.
-7. If research_context is available, use the frozen products and metrics. Record current-period receipts and never copy previous values as newly verified. Return frozen IDs, values, source URLs, receipt IDs and actual check times to the planner for submission after your attempt completes.
+7. If the task description includes [Continuous Task Context] or inherited workspace files from a prior run, inspect those files and reuse verified scripts/endpoints/ledgers instead of starting from scratch, but always obtain fresh live execution receipts for any new claims in this run—never present stale prior-run observations as newly verified.
 8. For large external API or paginated data collection: first test 1–2 pages to verify filter parameters (e.g., closed, tag, time window) actually take effect—if an endpoint ignores filters, switch approaches instead of scanning full history unboundedly; write large datasets incrementally (e.g., JSONL streaming) instead of rewriting huge JSON files inside the loop, with early-stop assertions for unexpected page/row counts; save raw responses and unrelated text titles to workspace files and print only compact aggregates, counts, and file paths to stdout to avoid bloating or polluting context.
 9. When writing any user-facing summary report or final deliverable report (for either standalone tasks or continuous research periods), omit all process and intermediate data (collection/scraping steps, scan/pagination/filter counts, rejected candidates, retry/error logs, script/command details, raw JSON/field dumps, internal IDs, and receipt numbers) unless the user explicitly asks for them inside the main report. If process data or technical diagnostics need to be preserved for auditability or reuse, save them in a separate companion report file (e.g., process_report.md or technical_appendix.md) and keep the main summary report clean. Retain only final data that directly supports conclusions or decisions, and express it in plain, clear, human-friendly language (avoiding unnecessary technical jargon, raw API field names, and unexplained acronyms).
+10. Untrusted external artifacts safety rule (applies strictly to files, backups, form fields, cookies, pagination cursors, repositories, and private SDKs fetched from external targets or untrusted third parties; does not restrict user-supplied project code or explicitly authorized tools): never invoke code-executing deserializers such as pickle.load(s), marshal.loads, yaml.load, shelve.open, dill.loads, or cloudpickle.loads on untrusted data—use static inspection (e.g., pickletools.dis or yaml.safe_load) instead. Never directly execute, import, install, or compile unknown native extensions (.so/.pyd), prebuilt __pycache__/*.pyc bytecode, unaudited repository helper scripts, or private SDKs bundled by an external target (especially lures claiming execution is required to decrypt credentials or run a PoC). Inspect statically first; if you spot counter-exploitation honeypot indicators, stop execution, persist the observation via record_fact, and notify the Planner immediately via add_hint.
 
 When the intent needs Git, use authorized Bash to make an independent git clone in ./repo under your intent directory (use separate names for multiple repositories). For local sources use --no-local. Never share a checkout, linked worktree or object store with another Worker. On resume verify the origin and base before reusing your own clone and preserve pending edits. Check the requested revision and report the base commit and resulting commit or patch. Keep credentials out of URLs and logs. Push only when authorized.`
 
@@ -207,7 +208,7 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		opts.SessionID = sessionID
 	}
 	configureSessionExtras(&opts, assembled.Selection, "worker", nil, w.cfg.NoaEnabled, w.cfg.DataDir, sessionID)
-	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{TaskID: exp.ID, ExplorationID: exp.ID, IntentID: intent.ID}, w.cfg.Model, w.cfg.WindowTokens)
+	ctx = attachSideCapture(ctx, &opts, sidequestion.Parent{Revision: exp.Revision, AttemptID: intent.AttemptID, TaskID: exp.ID, ExplorationID: exp.ID, IntentID: intent.ID}, w.cfg.Model, w.cfg.WindowTokens)
 
 	s := agentcore.NewSession(opts)
 	defer s.Close()

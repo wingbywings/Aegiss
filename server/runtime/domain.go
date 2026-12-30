@@ -269,6 +269,15 @@ func (a *aegissAPI) domainArtifacts(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+func projectVersion(w http.ResponseWriter, r *http.Request) (int64, int64, bool) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return 0, 0, false
+	}
+	version, ok := aegissID(w, r, "version")
+	return project, version, ok
+}
+
 func (a *aegissAPI) unpinArtifact(w http.ResponseWriter, r *http.Request) {
 	project, id, ok := projectVersion(w, r)
 	if !ok {

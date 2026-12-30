@@ -14,16 +14,16 @@ import (
 // Build metadata from the real tool sets without connecting to a task or domain.
 func (a *aegissAPI) roleToolCatalog() []execution.RoleTools {
 	planner := agentrt.NewToolSet(nil, "planner")
-	planner.SetKillWork(func(int64) error { return nil })
+	planner.SetKillWork(func(int64, string) error { return nil })
 	planner.SetSteerWork(func(int64, string) error { return nil })
 	planner.SetPauseTask(func(string) error { return nil })
+	planner.SetSaveHandoff(func(context.Context, db.TaskHandoff) error { return nil })
 	return []execution.RoleTools{
 		{Agent: "goals", Tools: agentrt.GoalTools(nil, nil)},
 		{Agent: "mainagent", Tools: append(agentrt.NewToolSet(nil, "mainagent").MainAgentTools(), a.mainControlTools(0)...)},
 		{Agent: "planner", Tools: planner.PlannerTools()},
 		{Agent: "worker", Tools: agentrt.NewToolSet(nil, "worker").WorkerTools()},
 		{Agent: "auto", Tools: a.expertTools(0, 0)},
-		{Agent: "research_planner", Tools: a.researchPlannerTools(0, 0)},
 	}
 }
 

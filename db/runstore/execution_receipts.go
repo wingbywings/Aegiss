@@ -10,14 +10,28 @@ import (
 	"github.com/wingbywings/Aegiss/internal/toolreceipt"
 )
 
+// ReceiptObservation records the tool's return before cancellation handling.
+// It is not proof of success, even when the provisional result was "ok".
+type ReceiptObservation struct {
+	ReturnedAt   time.Time `json:"returned_at"`
+	Provisional  string    `json:"provisional_state"`
+	Cancellation string    `json:"cancellation,omitempty"`
+	ExitCode     *int      `json:"exit_code,omitempty"`
+	HTTPStatus   *int      `json:"http_status,omitempty"`
+	Digest       string    `json:"sha256,omitempty"`
+	Size         int64     `json:"size_bytes"`
+}
+
 type ExecutionReceipt struct {
-	ID       int64      `json:"id"`
-	Attempt  int64      `json:"attempt_id"`
-	Revision int64      `json:"revision"`
-	Tool     string     `json:"tool"`
-	State    string     `json:"state"`
-	Started  time.Time  `json:"started_at"`
-	Finished *time.Time `json:"finished_at,omitempty"`
+	Interrupt   json.RawMessage `json:"interrupt,omitempty"`
+	Observation json.RawMessage `json:"observation,omitempty"`
+	ID          int64           `json:"id"`
+	Attempt     int64           `json:"attempt_id"`
+	Revision    int64           `json:"revision"`
+	Tool        string          `json:"tool"`
+	State       string          `json:"state"`
+	Started     time.Time       `json:"started_at"`
+	Finished    *time.Time      `json:"finished_at,omitempty"`
 	toolreceipt.Result
 }
 
@@ -37,15 +51,41 @@ func (es *ExplorationStore) beginReceipt(ctx context.Context, intent int64, tool
 	return id, err
 }
 func (es *ExplorationStore) FinishReceipt(ctx context.Context, id int64, state string, r toolreceipt.Result) error {
+	return es.FinishObservedReceipt(ctx, id, state, r, nil)
+}
+
+// FinishObservedReceipt never changes a terminal state. A return racing with
+// settlement may attach its observation once, but still gets ErrAegissStale.
+func (es *ExplorationStore) FinishObservedReceipt(ctx context.Context, id int64, state string, r toolreceipt.Result, obs *ReceiptObservation) error {
 	if state != "ok" && state != "failed" && state != "unknown" {
 		return errors.New("invalid result")
 	}
-	res, err := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET state=$3,target=CASE WHEN $3='unknown' AND $4='' THEN target ELSE $4 END,request_target=$5,digest=$6,size_bytes=$7,exit_code=$8,http_status=$9,finished_at=clock_timestamp()
- WHERE exploration_id=$1 AND id=$2 AND attempt_id=$10 AND state='pending'`, es.expID, id, state, utf8Clean(r.Target), utf8Clean(r.RequestTarget), r.Digest, r.Size, r.ExitCode, r.HTTPStatus, ExecutionAttempt(ctx))
+	var audit []byte
+	if obs != nil {
+		snapshot := *obs
+		snapshot.Digest, snapshot.Size, snapshot.ExitCode, snapshot.HTTPStatus = r.Digest, r.Size, r.ExitCode, r.HTTPStatus
+		var err error
+		audit, err = json.Marshal(snapshot)
+		if err != nil {
+			return err
+		}
+	}
+	res, err := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET state=$3,observation=$11,target=CASE WHEN $3='unknown' AND $4='' THEN target ELSE $4 END,request_target=$5,digest=$6,size_bytes=$7,exit_code=$8,http_status=$9,finished_at=clock_timestamp()
+ WHERE exploration_id=$1 AND id=$2 AND attempt_id=$10 AND state='pending'`, es.expID, id, state, utf8Clean(r.Target), utf8Clean(r.RequestTarget), r.Digest, r.Size, r.ExitCode, r.HTTPStatus, ExecutionAttempt(ctx), audit)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
+		if obs != nil {
+			late, writeErr := es.store.pool.ExecContext(ctx, `UPDATE public.execution_receipts SET observation=$4
+    WHERE exploration_id=$1 AND id=$2 AND attempt_id=$3 AND state='unknown' AND observation IS NULL`, es.expID, id, ExecutionAttempt(ctx), audit)
+			if writeErr != nil {
+				return writeErr
+			}
+			if changed, _ := late.RowsAffected(); changed == 1 {
+				es.notifyPause()
+			}
+		}
 		return ErrAegissStale
 	}
 	return nil
@@ -53,9 +93,18 @@ func (es *ExplorationStore) FinishReceipt(ctx context.Context, id int64, state s
 
 const receiptCols = `id,attempt_id,revision,tool,state,started_at,finished_at,target,request_target,digest,size_bytes,exit_code,http_status`
 
+const auditReceiptCols = receiptCols + `,observation,
+ (SELECT jsonb_build_object('activity_id',i.activity_id,'kind',i.kind,'queued_at',i.queued_at,
+    'cause',a.interrupt_cause,'resumed_at',i.resumed_at,'resolution',nullif(i.resolution,''),'resolved_at',i.resolved_at)
+ FROM public.exploration_interrupts i JOIN public.exploration_attempts a ON a.id=i.attempt_id
+ WHERE i.exploration_id=execution_receipts.exploration_id AND i.revision=execution_receipts.revision
+ AND i.event_id=execution_receipts.id AND i.kind IN ('pause','inspect') AND i.attempt_id=execution_receipts.attempt_id)`
+
 func scanReceipt(row aegissScanner) (ExecutionReceipt, error) {
 	var r ExecutionReceipt
-	err := row.Scan(&r.ID, &r.Attempt, &r.Revision, &r.Tool, &r.State, &r.Started, &r.Finished, &r.Target, &r.RequestTarget, &r.Digest, &r.Size, &r.ExitCode, &r.HTTPStatus)
+	var observation, interrupt []byte
+	err := row.Scan(&r.ID, &r.Attempt, &r.Revision, &r.Tool, &r.State, &r.Started, &r.Finished, &r.Target, &r.RequestTarget, &r.Digest, &r.Size, &r.ExitCode, &r.HTTPStatus, &observation, &interrupt)
+	r.Observation, r.Interrupt = observation, interrupt
 	return r, err
 }
 
@@ -118,7 +167,19 @@ func (es *ExplorationStore) AttemptToolUses(ctx context.Context, attemptID int64
 }
 
 func (es *ExplorationStore) Receipts(ctx context.Context, before int64) ([]ExecutionReceipt, error) {
-	rows, err := es.store.pool.QueryContext(ctx, `SELECT `+receiptCols+` FROM public.execution_receipts WHERE exploration_id=$1 AND ($2::bigint=0 OR id<$2) ORDER BY id DESC LIMIT 100`, es.expID, before)
+	return es.listReceipts(ctx, before, false)
+}
+
+func (es *ExplorationStore) PauseReceipts(ctx context.Context, before int64) ([]ExecutionReceipt, error) {
+	return es.listReceipts(ctx, before, true)
+}
+
+func (es *ExplorationStore) listReceipts(ctx context.Context, before int64, pausesOnly bool) ([]ExecutionReceipt, error) {
+	rows, err := es.store.pool.QueryContext(ctx, `SELECT `+auditReceiptCols+` FROM public.execution_receipts
+ WHERE exploration_id=$1 AND ($2::bigint=0 OR id<$2) AND (NOT $3 OR EXISTS (
+  SELECT FROM public.exploration_interrupts i WHERE i.exploration_id=$1 AND i.revision=execution_receipts.revision
+  AND i.kind='pause' AND i.event_id=execution_receipts.id AND i.attempt_id=execution_receipts.attempt_id
+ )) ORDER BY id DESC LIMIT 100`, es.expID, before, pausesOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +210,7 @@ func (es *ExplorationStore) bindReceipts(ctx context.Context, p map[string]any) 
 	}
 	receipts := make([]ExecutionReceipt, 0, len(ids))
 	for _, id := range ids {
-		r, err := scanReceipt(es.store.pool.QueryRowContext(ctx, `SELECT `+receiptCols+` FROM public.execution_receipts WHERE id=$1 AND exploration_id=$2 AND attempt_id=$3 AND state='ok'`, id, es.expID, ExecutionAttempt(ctx)))
+		r, err := scanReceipt(es.store.pool.QueryRowContext(ctx, `SELECT `+receiptCols+`,NULL::jsonb,NULL::jsonb FROM public.execution_receipts WHERE id=$1 AND exploration_id=$2 AND attempt_id=$3 AND state='ok'`, id, es.expID, ExecutionAttempt(ctx)))
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("receipt must be successful and from this attempt")
 		}

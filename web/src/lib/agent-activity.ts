@@ -123,10 +123,19 @@ export function pendingApprovalSessions(
   return sessions;
 }
 
+// Reconnecting and refreshing change the snapshot time even when no facts changed.
+export function pauseReportContent<T extends { as_of: string }>(report: T): string {
+  const { as_of: _queriedAt, ...facts } = report;
+  return JSON.stringify(facts);
+}
+
 export function mergeActivities(a: Activity[], b: Activity[]): Activity[] {
   const byId = new Map<number, Activity>();
   for (const item of a) byId.set(item.id, item);
-  for (const item of b) byId.set(item.id, item);
+  for (const item of b) {
+    // An incident keeps its ID when more workers report interrupted calls.
+    if ((item.notice_version ?? 0) >= (byId.get(item.id)?.notice_version ?? 0)) byId.set(item.id, item);
+  }
   return [...byId.values()].sort((left, right) => left.id - right.id);
 }
 

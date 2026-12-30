@@ -3,10 +3,12 @@ package toolguard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 )
@@ -67,7 +69,24 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 			}
 		}
 	}
-	baseEnv := []string{"PATH=" + os.Getenv("PATH"), "LANG=en_US.UTF-8", "HOME=" + real}
+	pycachePrefix := filepath.Join(real, ".tmp", ".aegiss-pycache")
+	if runtime.GOOS == "linux" {
+		pycachePrefix = "/tmp/.aegiss-pycache"
+	}
+	baseEnv := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"LANG=en_US.UTF-8",
+		"HOME=" + real,
+		"PYTHONPYCACHEPREFIX=" + pycachePrefix,
+		"PYTHONDONTWRITEBYTECODE=1",
+		"GIT_CONFIG_COUNT=3",
+		"GIT_CONFIG_KEY_0=core.hooksPath",
+		"GIT_CONFIG_VALUE_0=/dev/null",
+		"GIT_CONFIG_KEY_1=core.fsmonitor",
+		"GIT_CONFIG_VALUE_1=false",
+		"GIT_CONFIG_KEY_2=protocol.file.allow",
+		"GIT_CONFIG_VALUE_2=user",
+	}
 	if libReal != "" {
 		if runtime.GOOS == "linux" {
 			baseEnv = append(baseEnv, "AEGISS_LIBRARY="+sandbox.ContainerLibraryDir)
@@ -96,6 +115,11 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
 			libRule = `
  (allow file-read* (subpath (param "LIBRARY")))`
 		}
+		var netRules strings.Builder
+		for _, port := range ProtectedLocalPorts() {
+			fmt.Fprintf(&netRules, "\n (deny network-outbound (remote tcp \"localhost:%d\"))", port)
+		}
+		netRules.WriteString("\n (deny network-outbound (remote unix-socket (subpath \"/tmp\")) (remote unix-socket (subpath \"/private/tmp\")))")
 		args = append(args, "-p", `(version 1)
  (allow default)
  (deny file-write*)
@@ -104,7 +128,7 @@ func ConfineLocal(ctx context.Context, cmd *exec.Cmd, extra []string) error {
  (allow file-read* (subpath "/System") (subpath "/private/preboot") (subpath "/private/var/db/dyld") (subpath "/Library") (subpath "/bin") (subpath "/usr") (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/private/etc") (literal (param "PROGRAM")))
  (deny file-read* (subpath (param "PARENT")))
  (allow file-read-metadata)
- (allow file-read* file-write* (subpath (param "ROOT")) (subpath "/dev"))`+libRule+`
+ (allow file-read* file-write* (subpath (param "ROOT")) (subpath "/dev"))`+libRule+netRules.String()+`
  (deny process-info* (target others))
  (deny signal (target others))`)
 	case "linux":

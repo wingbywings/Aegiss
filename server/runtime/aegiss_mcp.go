@@ -328,16 +328,22 @@ func (a *aegissAPI) mcpRunTool(w http.ResponseWriter, r *http.Request, req mcprp
 		return
 	}
 	start := time.Now()
-	var call struct {
-		Name      string      `json:"name"`
-		Arguments mcpCallArgs `json:"arguments"`
+	var env struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(req.Params))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&call); err != nil {
+	if err := decoder.Decode(&env); err != nil {
 		mcprpc.WriteError(w, http.StatusOK, req.ID, mcprpc.InvalidParams, "invalid tool parameters")
 		return
 	}
+
+	var call struct {
+		Name      string
+		Arguments mcpCallArgs
+	}
+	call.Name = env.Name
 
 	audit := func(projID int64, ok bool, resText string) {
 		if caller.token == nil {
@@ -367,6 +373,34 @@ func (a *aegissAPI) mcpRunTool(w http.ResponseWriter, r *http.Request, req mcprp
 			RemoteAddr: r.RemoteAddr,
 			DurationMS: time.Since(start).Milliseconds(),
 		})
+	}
+
+	authorized := false
+	switch call.Name {
+	case "list_projects", "list_project_tasks", "create_task", "start_run", "control_run", "get_run", "list_plan", "list_artifacts", "read_artifact":
+		authorized = true
+	default:
+		for i := range reactMCPTools {
+			if reactMCPTools[i].name == call.Name {
+				authorized = reactMCPTools[i].allowed(caller)
+				break
+			}
+		}
+	}
+	if !authorized {
+		audit(0, false, "unknown or unauthorized tool")
+		mcprpc.WriteError(w, http.StatusOK, req.ID, mcprpc.InvalidParams, "unknown or unauthorized tool")
+		return
+	}
+
+	rawArgs := bytes.TrimSpace(env.Arguments)
+	if len(rawArgs) > 0 && !bytes.Equal(rawArgs, []byte("null")) {
+		argDecoder := json.NewDecoder(bytes.NewReader(rawArgs))
+		argDecoder.DisallowUnknownFields()
+		if err := argDecoder.Decode(&call.Arguments); err != nil {
+			mcprpc.WriteError(w, http.StatusOK, req.ID, mcprpc.InvalidParams, "invalid tool parameters")
+			return
+		}
 	}
 
 	var (

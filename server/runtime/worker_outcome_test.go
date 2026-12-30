@@ -27,6 +27,7 @@ func TestWorkerTerminalStates(t *testing.T) {
 		}
 	}
 	for cause, want := range map[error]string{
+		agentrt.AbortCascadePause: "open", agentrt.AbortPeriodPause: "open", agentrt.AbortOperatorRequest: "open",
 		agentrt.AbortTaskTimeout: "exhausted", agentrt.AbortWorkPaused: "paused", agentrt.AbortUserPause: "open", agentrt.AbortServerShutdown: "open", agentrt.AbortPlannerKill: "stopped",
 	} {
 		if got := cancelledIntentState(cause); got != want {

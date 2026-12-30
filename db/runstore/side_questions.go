@@ -19,11 +19,11 @@ func lockSideParent(ctx context.Context, tx *sql.Tx, p sidequestion.Parent) erro
 	var id int64
 	var err error
 	if p.ConversationID > 0 {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM public.conversations WHERE id=$1 FOR SHARE`, p.ConversationID).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM public.conversations WHERE id=$1 FOR KEY SHARE`, p.ConversationID).Scan(&id)
 	} else if p.ExplorationID > 0 {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE id=$1 FOR SHARE`, p.ExplorationID).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM public.explorations WHERE id=$1 FOR KEY SHARE`, p.ExplorationID).Scan(&id)
 		if err == nil && p.IntentID > 0 {
-			err = tx.QueryRowContext(ctx, `SELECT id FROM public.exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state<>'stopped' FOR SHARE`, p.IntentID, p.ExplorationID).Scan(&id)
+			err = tx.QueryRowContext(ctx, `SELECT id FROM public.exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state<>'deleted' FOR KEY SHARE`, p.IntentID, p.ExplorationID).Scan(&id)
 		}
 	} else {
 		return ErrSideParentGone
@@ -133,17 +133,22 @@ func (s *AegissStore) StartSideRequest(ctx context.Context, parent sidequestion.
 		return nil, false, err
 	}
 	var gen int64
-	err = tx.QueryRowContext(ctx, `SELECT generation FROM public.side_question_sessions WHERE session_key=$1 FOR UPDATE`, parent.Key()).Scan(&gen)
+	// A first question can race with the first checkpoint. Never overwrite it.
+	const sessionLock = `SELECT generation FROM public.side_question_sessions WHERE session_key=$1 FOR UPDATE`
+	err = tx.QueryRowContext(ctx, sessionLock, parent.Key()).Scan(&gen)
 	if errors.Is(err, sql.ErrNoRows) {
-		b, _ := json.Marshal(snap)
-		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO public.side_question_sessions(session_key, conversation_id, exploration_id, intent_id, run_id, version, snapshot)
-			VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
-			RETURNING generation
-		`, parent.Key(), nullableSideID(parent.ConversationID), nullableSideID(parent.ExplorationID), nullableSideID(parent.IntentID), snap.RunID, snap.Version, string(jsonbClean(b))).Scan(&gen); err != nil {
+		b, marshalErr := json.Marshal(snap)
+		if marshalErr != nil {
+			return nil, false, marshalErr
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO public.side_question_sessions(session_key, conversation_id, exploration_id, intent_id, run_id, version, snapshot)
+ VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT (session_key) DO NOTHING`, parent.Key(), nullableSideID(parent.ConversationID), nullableSideID(parent.ExplorationID), nullableSideID(parent.IntentID), snap.RunID, snap.Version, string(jsonbClean(b)))
+		if err != nil {
 			return nil, false, err
 		}
-	} else if err != nil {
+		err = tx.QueryRowContext(ctx, sessionLock, parent.Key()).Scan(&gen)
+	}
+	if err != nil {
 		return nil, false, err
 	}
 

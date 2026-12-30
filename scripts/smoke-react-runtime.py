@@ -77,11 +77,21 @@ class StubOpenAIServer:
             return self._tool("approval-write", "Write", {"file_path": "approval.txt", "content": "approval-check-fixture"})
 
         # Side question prompt (verify captured checkpoint context is present!)
+        if "Choose up to three read-only lookups" in all_msg_text:
+            if tool_names == {"node"}:
+                return self._tool("side-node", "node", {"id": self.side_fact})
+            assert tool_names == {"trace", "receipts", "artifacts", "facts", "excerpt"}
+            return self._tool("side-facts", "facts", {})
         if "旁路提问" in all_msg_text:
+            assert not tool_names, tool_names
+            if "Planner status check" in all_msg_text:
+                assert "proof_gaps" in all_msg_text and "pause_report" in all_msg_text
+                assert "lookups" in all_msg_text and "records" in all_msg_text
+                return self._text("Planner records checked.")
             if "Worker snapshot check" in all_msg_text:
                 assert "stage3 ok" in all_msg_text
                 time.sleep(.6)
-                return self._text("The worker wrote hello.txt.")
+                return self._text(f"The worker wrote hello.txt. Fact #{self.side_fact}")
             assert "kiwi-77" in all_msg_text, f"side question missing captured checkpoint: {all_msg_text}"
             return self._text("Side answer: the secret is kiwi-77.")
 
@@ -354,6 +364,7 @@ def start_stub_llm():
             self.wfile.flush()
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.logic = logic
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -377,7 +388,8 @@ def main():
         subprocess.run([pg_ctl, "-D", str(pg_data), "-l", str(tmp / "pg.log"), "-o", f"-k {tmp} -p {pg_port} -c listen_addresses=127.0.0.1", "start"], check=True, stdout=subprocess.DEVNULL)
 
         check_ui = os.environ.get("AEGISS_TEST_REACT_UI") == "1"
-        tags = ["-tags", "embedui"] if check_ui else []
+        check_side = os.environ.get("AEGISS_TEST_SIDE_UI") == "1"
+        tags = ["-tags", "embedui"] if check_ui or check_side else []
         subprocess.run(["go", "build", *tags, "-o", str(bin_path), "./cmd/aegiss"], cwd=ROOT, check=True)
         env = dict(os.environ)
         env["AEGISS_PG_DSN"] = f"postgresql://postgres@127.0.0.1:{pg_port}/postgres?sslmode=disable"
@@ -562,6 +574,14 @@ def main():
         assert any(e.get("node_id") == intent_id and e["summary"] == "stub-model" for e in selections), selections
 
         set_role_models(["goals"], "")
+        if check_side:
+            llm_srv.logic.side_fact = facts[0]["id"]
+            subprocess.run(["node", "tests/p06/react-workbench.mjs", "--side"], cwd=ROOT,
+                           env=dict(os.environ, AEGISS_TEST_BASE=base, AEGISS_TEST_PASSWORD=pw,
+                                    AEGISS_TEST_PROJECT=str(pid), AEGISS_TEST_TASK=str(exp_id)), check=True)
+            assert client.req("GET", exp_path)["status"] == "achieved"
+            assert client.req("GET", exp_path + "/graph")["nodes"] == graph["nodes"]
+            return
         # 2. Conversations + resume + /btw Side Question
         conv = client.req("POST", "/api/v1/conversations", {"project_id": pid, "agent_key": "assistant"}, expected=201)
         cid = conv["id"]

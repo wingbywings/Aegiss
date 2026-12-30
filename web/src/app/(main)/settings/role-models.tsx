@@ -90,7 +90,7 @@ export function RoleModels() {
     const invalid = !!r.model && !models.includes(r.model);
     const title = titles[k];
     const draftsOnly = k === "memory";
-    const hasThinkingToggle = k === "memory" || k === "research_planner";
+    const hasThinkingToggle = k === "memory";
     const lockLabel = t("固定使用此模型", "Use only this model");
     const thinkingLabel = t("关闭思考模式", "Disable thinking");
     return (

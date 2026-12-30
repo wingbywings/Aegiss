@@ -51,7 +51,7 @@ export function ArtifactImport({ task, sources, close, saved, copyOnlyByDefault 
         artifact_id: a.id,
         dependency,
         import: a.kind === "file",
-        inherit: dependency && (d?.inherit ?? !!task.research_period),
+        inherit: dependency && (d?.inherit ?? true),
         latest: dependency && (d?.latest ?? false),
       };
     }),
@@ -139,11 +139,11 @@ export function ArtifactImport({ task, sources, close, saved, copyOnlyByDefault 
             )}
           </p>
         )}
-        {editable && task.research_period ? (
+        {editable ? (
           <p className="text-muted-foreground text-sm">
             {t(
-              "继承设置从本次修改后提交的研究版本生效。已创建的期次和旧基准保持原样。",
-              "Inheritance applies to versions submitted after this change. Existing periods and baselines stay unchanged.",
+              "后续轮次的继承设置将对新启动的执行生效，已创建的轮次保持原样。",
+              "Inheritance settings apply to newly launched runs. Existing runs remain unchanged.",
             )}
           </p>
         ) : null}
@@ -181,7 +181,7 @@ export function ArtifactImport({ task, sources, close, saved, copyOnlyByDefault 
                             onChange={(e) =>
                               change(a.id, {
                                 dependency: e.target.checked,
-                                inherit: e.target.checked && (existing?.inherit ?? !!task.research_period),
+                                inherit: e.target.checked && (existing?.inherit ?? true),
                                 latest: e.target.checked && !!existing?.latest,
                               })
                             }
@@ -193,9 +193,9 @@ export function ArtifactImport({ task, sources, close, saved, copyOnlyByDefault 
                       )}
                     </>
                   )}
-                  {task.research_period && r.dependency ? (
+                  {r.dependency ? (
                     <label className="flex flex-wrap items-center gap-1">
-                      {t("后续期次", "Future periods")}
+                      {t("后续轮次", "Future runs")}
                       <select
                         name="inheritArtifact"
                         className="rounded border bg-background p-1"

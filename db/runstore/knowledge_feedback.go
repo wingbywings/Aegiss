@@ -78,8 +78,8 @@ func (s *AegissStore) RecordKnowledgeFeedback(ctx context.Context, in KnowledgeF
 // current completed fact. The existing recall receipt, when present, connects
 // that correction to the real task without attributing it to an agent.
 func bindReviewedCorrection(ctx context.Context, tx *sql.Tx, in *KnowledgeFeedbackInput) error {
-	err := tx.QueryRowContext(ctx, `SELECT e.revision,p.series_id,p.id,coalesce(u.id,0)
- FROM public.explorations e JOIN public.research_periods p ON p.project_id=e.project_id AND p.exploration_id=e.id
+	err := tx.QueryRowContext(ctx, `SELECT e.revision,coalesce(u.id,0)
+ FROM public.explorations e
  JOIN public.exploration_nodes n ON n.exploration_id=e.id AND n.revision=e.revision AND n.id=$3
  JOIN public.exploration_attempts a ON a.id=n.attempt_id AND a.exploration_id=e.id AND a.revision=e.revision AND a.state='done'
  LEFT JOIN LATERAL (SELECT id FROM public.knowledge_uses u WHERE u.project_id=e.project_id AND u.exploration_id=e.id AND u.revision=e.revision AND u.version_id=$4 ORDER BY u.id DESC LIMIT 1) u ON true
@@ -88,7 +88,7 @@ func bindReviewedCorrection(ctx context.Context, tx *sql.Tx, in *KnowledgeFeedba
  AND btrim(coalesce(n.payload->>'evidence',''))<>''
  AND EXISTS(SELECT FROM public.execution_receipts r WHERE r.exploration_id=e.id AND r.revision=e.revision AND r.attempt_id=a.id AND r.state='ok'
  AND coalesce(n.payload->'receipt_ids','[]'::jsonb) @> jsonb_build_array(r.id))
- FOR SHARE OF e,n,a`, in.ProjectID, in.ExplorationID, in.FactID, in.VersionID, in.Revision).Scan(&in.Revision, &in.SeriesID, &in.PeriodID, &in.RecallUseID)
+ FOR SHARE OF e,n,a`, in.ProjectID, in.ExplorationID, in.FactID, in.VersionID, in.Revision).Scan(&in.Revision, &in.RecallUseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("correction requires a completed observed fact with current successful evidence")
 	}
@@ -131,10 +131,8 @@ func recordKnowledgeFeedback(ctx context.Context, tx *sql.Tx, in KnowledgeFeedba
 	}
 	var valid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.knowledge_versions WHERE project_id=$1 AND id=$2)
- AND ($3::bigint=0 OR EXISTS(SELECT FROM public.explorations WHERE project_id=$1 AND id=$3))
- AND ($4::bigint=0 OR EXISTS(SELECT FROM public.research_series WHERE project_id=$1 AND id=$4))
- AND ($5::bigint=0 OR EXISTS(SELECT FROM public.research_periods WHERE project_id=$1 AND id=$5 AND ($4=0 OR series_id=$4) AND ($3=0 OR exploration_id=$3)))`,
-		in.ProjectID, in.VersionID, in.ExplorationID, in.SeriesID, in.PeriodID).Scan(&valid)
+ AND ($3::bigint=0 OR EXISTS(SELECT FROM public.explorations WHERE project_id=$1 AND id=$3))`,
+		in.ProjectID, in.VersionID, in.ExplorationID).Scan(&valid)
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +191,8 @@ func (s *AegissStore) AgentKnowledgeFeedback(ctx context.Context, in KnowledgeFe
 		return nil, err
 	}
 	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT u.id,p.series_id,p.id,k.status='active'
- FROM public.explorations e JOIN public.research_periods p ON p.project_id=e.project_id AND p.exploration_id=e.id
+	err = tx.QueryRowContext(ctx, `SELECT u.id,k.status='active'
+ FROM public.explorations e
  JOIN public.knowledge_uses u ON u.project_id=e.project_id AND u.exploration_id=e.id AND u.revision=e.revision
  JOIN public.knowledge_live k ON k.project_id=u.project_id AND k.id=u.version_id
  JOIN public.knowledge_versions v ON v.project_id=k.project_id AND v.id=k.id
@@ -202,7 +200,7 @@ func (s *AegissStore) AgentKnowledgeFeedback(ctx context.Context, in KnowledgeFe
  AND u.version_id=$4 AND u.role=$5 AND coalesce(u.attempt_id,0)=$6
  AND coalesce((SELECT recall FROM public.knowledge_settings WHERE project_id=e.project_id),true)
  ORDER BY u.id DESC LIMIT 1 FOR SHARE OF e,v`,
-		in.ProjectID, in.ExplorationID, in.Revision, in.VersionID, in.Operator, in.AttemptID).Scan(&in.RecallUseID, &in.SeriesID, &in.PeriodID, &active)
+		in.ProjectID, in.ExplorationID, in.Revision, in.VersionID, in.Operator, in.AttemptID).Scan(&in.RecallUseID, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New("no matching recall in this task revision, role and attempt; use a memory returned to this agent")
 	}

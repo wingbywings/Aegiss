@@ -35,8 +35,9 @@ var schemaDeadlockRetryDelays = [...]time.Duration{
 // AegissStore owns the new standalone schema. The legacy Open path remains
 // available to the existing regression tests during the transition.
 type AegissStore struct {
-	pool  *sql.DB
-	vault atomic.Pointer[credential.Vault]
+	pauseNotify atomic.Pointer[func(int64)]
+	pool        *sql.DB
+	vault       atomic.Pointer[credential.Vault]
 }
 
 // SetVault configures the Vault used to encrypt and decrypt sensitive database

@@ -16,7 +16,6 @@ func (a *aegissAPI) registerWorkbench(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+workbenchRoot+path, a.auth(func(w http.ResponseWriter, r *http.Request) { a.workbenchRead(w, r, path) }))
 	}
 	mux.HandleFunc("POST "+workbenchRoot+"/react", a.auth(a.withWorkspace(a.createExploration)))
-	mux.HandleFunc("POST "+workbenchRoot+"/research", a.auth(a.withWorkspace(a.createResearch)))
 	mux.HandleFunc("POST "+workbenchRoot+"/{key}/executions/{execution}/{action}", a.auth(a.workbenchControl))
 }
 

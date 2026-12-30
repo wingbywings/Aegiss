@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/locale";
-import { type Acceptance, type ExplorationNode, type Receipt, runtimeFetch, runtimeMutate } from "@/lib/runtime-api";
+import { type Acceptance, type ExplorationNode, type Receipt, runtimeMutate } from "@/lib/runtime-api";
 
 export function acceptanceFrom(data: FormData): Acceptance | undefined {
   const text = (key: string) => String(data.get(key) ?? "").trim();
@@ -196,118 +196,6 @@ function ReceiptCard({ r }: { r: Receipt }) {
           </>
         )}
       </p>
-    </details>
-  );
-}
-
-type Archive = {
-  revision: number;
-  goal: string;
-  description: string;
-  nodes: {
-    id: number;
-    kind: string;
-    state: string;
-    payload: { summary?: string; evidence?: string; resolution?: string };
-  }[];
-};
-type Attempt = {
-  id: number;
-  intent_id: number;
-  revision: number;
-  owner: string;
-  state: string;
-  started_at: string;
-  finished_at?: string;
-};
-type Entry = Receipt | Archive | Attempt;
-type Section = "revisions" | "receipts" | "attempts";
-
-export function ExecutionHistory({ task }: { task: number }) {
-  const zh = useLocale().locale === "zh";
-  const [section, setSection] = useState<Section>();
-  const [entries, setEntries] = useState<Entry[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState(false);
-  async function load(next: Section, before = 0) {
-    setError(false);
-    setBusy(true);
-    if (!before) {
-      setSection(next);
-      setEntries([]);
-      setMore(false);
-    }
-    try {
-      const page = await runtimeFetch<{ items: Entry[] }>(`/api/v1/explorations/${task}/${next}?before=${before}`);
-      setEntries((prev) => (before ? [...prev, ...page.items] : page.items));
-      setMore(page.items.length === (next === "revisions" ? 10 : 100));
-    } catch {
-      setError(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-  const last = entries.at(-1);
-  return (
-    <details className="text-xs">
-      <summary className="cursor-pointer font-medium">
-        {zh ? "修订历史与执行记录" : "Revision and execution history"}
-      </summary>
-      <div className="my-2 flex flex-wrap gap-2">
-        {(["revisions", "attempts", "receipts"] as const).map((s, i) => (
-          <Button
-            key={s}
-            type="button"
-            size="sm"
-            variant={section === s ? "secondary" : "outline"}
-            disabled={busy}
-            onClick={() => void load(s)}
-          >
-            {(zh ? ["历史修订", "执行尝试", "工具回执"] : ["Past revisions", "Attempts", "Receipts"])[i]}
-          </Button>
-        ))}
-      </div>
-      <div className="max-h-80 overflow-y-auto wrap-anywhere">
-        {error && <p role="alert">{zh ? "加载失败，请重试" : "Could not load history. Retry."}</p>}
-        {section && !busy && !error && !entries.length && <p>{zh ? "暂无记录" : "No records yet"}</p>}
-        {entries.map((r) =>
-          "tool" in r ? (
-            <ReceiptCard key={r.id} r={r} />
-          ) : "goal" in r ? (
-            <details key={r.revision} className="my-2 border-t pt-2">
-              <summary className="cursor-pointer">
-                R{r.revision} · {r.goal}
-              </summary>
-              <p>{r.description}</p>
-              {r.nodes
-                ?.filter((n) => n.kind === "goal" || n.kind === "fact")
-                .map((n) => (
-                  <p key={n.id} className="mt-2">
-                    #{n.id} · {n.state} · {n.payload.summary} {n.payload.resolution || n.payload.evidence}
-                  </p>
-                ))}
-            </details>
-          ) : (
-            <p key={r.id} className="border-t py-2">
-              #{r.id} · R{r.revision} · {zh ? "工作项" : "Intent"} #{r.intent_id} · {r.owner} · {r.state} ·{" "}
-              {new Date(r.started_at).toLocaleString()}{" "}
-              {r.finished_at && "– " + new Date(r.finished_at).toLocaleString()}
-            </p>
-          ),
-        )}
-        {section && more && last && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void load(section, "id" in last ? last.id : last.revision)}
-          >
-            {zh ? "更早记录" : "Older records"}
-          </Button>
-        )}
-      </div>
     </details>
   );
 }

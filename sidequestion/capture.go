@@ -16,6 +16,8 @@ import (
 )
 
 type Parent struct {
+	Revision       int64  `json:"revision,omitempty"`
+	AttemptID      int64  `json:"attempt_id,omitempty"`
 	ConversationID int64  `json:"conversation_id,omitempty"`
 	TaskID         int64  `json:"task_id,omitempty"`
 	ExplorationID  int64  `json:"exploration_id,omitempty"`
@@ -30,6 +32,12 @@ func (p Parent) Key() string {
 	}
 	if p.ConversationID > 0 {
 		return fmt.Sprintf("conv-%d", p.ConversationID)
+	}
+	if p.Revision > 0 {
+		if p.IntentID > 0 {
+			return fmt.Sprintf("task-%d-exp-%d-worker-i%d-r%d-a%d", p.TaskID, p.ExplorationID, p.IntentID, p.Revision, p.AttemptID)
+		}
+		return fmt.Sprintf("task-%d-exp-%d-%s-r%d", p.TaskID, p.ExplorationID, p.Role, p.Revision)
 	}
 	if p.IntentID > 0 {
 		return fmt.Sprintf("task-%d-exp-%d-worker-i%d", p.TaskID, p.ExplorationID, p.IntentID)

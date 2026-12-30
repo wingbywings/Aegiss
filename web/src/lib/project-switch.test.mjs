@@ -2,22 +2,22 @@ import { hrefAfterProjectDeleted, hrefAfterProjectSwitch } from "./project-switc
 import assert from "node:assert/strict";
 import test from "node:test";
 
-test("switching domain from a research series returns the new domain list", () => {
+test("switching domain from legacy research path returns the new domain task list", () => {
   assert.equal(
     hrefAfterProjectSwitch("http://local.invalid/research/?project=1&series=5&view=history", "2"),
-    "/research/?project=2",
+    "/tasks/?project=2",
   );
   assert.equal(
     hrefAfterProjectSwitch("http://local.invalid/research/?project=1&series=5&view=config", "2"),
-    "/research/?project=2",
+    "/tasks/?project=2",
   );
   assert.equal(
     hrefAfterProjectSwitch("http://local.invalid/research/?project=1&series=5&view=schedule", "2"),
-    "/research/?project=2",
+    "/tasks/?project=2",
   );
   assert.equal(
     hrefAfterProjectSwitch("http://local.invalid/research/?project=1&series=5&from=8&to=9", "2"),
-    "/research/?project=2",
+    "/tasks/?project=2",
   );
 });
 

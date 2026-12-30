@@ -168,21 +168,6 @@ func resolvePublishedTaskReport(ctx context.Context, tx *sql.Tx, project, source
 	if hasIndex && index.ResearchVersion != 0 {
 		return empty, errReport
 	}
-	if hasIndex && index.Name == "" {
-		var withdrawnOnly bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-  SELECT 1 FROM public.research_periods p
-  WHERE p.project_id=$1 AND p.exploration_id=$2
-    AND EXISTS(SELECT 1 FROM public.research_versions v WHERE v.period_id=p.id AND v.withdrawn_at IS NOT NULL)
-    AND NOT EXISTS(SELECT 1 FROM public.research_versions v WHERE v.period_id=p.id AND v.withdrawn_at IS NULL AND v.status IN ('validated','accepted','confirmed'))
-)`, project, source).Scan(&withdrawnOnly)
-		if err != nil {
-			return empty, err
-		}
-		if withdrawnOnly {
-			return empty, errReport
-		}
-	}
 	suffix := ""
 	if lock {
 		suffix = " FOR SHARE"
@@ -390,19 +375,20 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 	}
 	if !slices.Contains(RelatedTasks(request), source) {
 		var linked bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM public.research_periods cur
- WHERE cur.project_id=$1 AND cur.exploration_id=$2
- AND (
-   cur.source_exploration_id=$3
-   OR EXISTS (
-     SELECT 1 FROM public.research_periods prev
-     WHERE prev.project_id=cur.project_id
-       AND prev.series_id=cur.series_id
-       AND prev.exploration_id=$3
-       AND prev.period_no < cur.period_no
-   )
- )
+		err = tx.QueryRowContext(ctx, `WITH lineage AS (
+ SELECT coalesce(
+   (SELECT g.root_id FROM public.research_fires f JOIN public.workbench_triggers g ON g.project_id=f.project_id AND g.id=f.trigger_id WHERE f.project_id=$1 AND f.exploration_id=$2 LIMIT 1),
+   $2::bigint
+ ) AS root_id
+)
+SELECT EXISTS(
+ SELECT 1 FROM lineage l
+ WHERE $3 = l.root_id
+    OR EXISTS (
+      SELECT 1 FROM public.research_fires f
+      JOIN public.workbench_triggers g ON g.project_id=f.project_id AND g.id=f.trigger_id
+      WHERE f.project_id=$1 AND f.exploration_id=$3 AND g.root_id=l.root_id
+    )
 )`, project, current, source).Scan(&linked)
 		if err != nil {
 			return empty, err
@@ -428,17 +414,7 @@ func (s *AegissStore) RelatedReport(ctx context.Context, project, current, inten
 			r, err = resolvePublishedTaskReport(ctx, tx, project, source, summary, false, TaskReport{}, true)
 		}
 	case index.ResearchVersion != 0:
-		err = tx.QueryRowContext(ctx, `SELECT report FROM public.research_versions WHERE project_id=$1 AND exploration_id=$2 AND revision=$3 AND id=$4 AND withdrawn_at IS NULL AND status IN ('validated','accepted','confirmed') AND octet_length(report) BETWEEN 1 AND $5`, project, source, sourceRevision, index.ResearchVersion, reportLimit).Scan(&index.Content)
-		if errors.Is(err, sql.ErrNoRows) {
-			return empty, errReport
-		}
-		if err != nil {
-			return empty, err
-		}
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(index.Content))) != index.Digest {
-			return empty, errReport
-		}
-		r = index
+		return empty, errReport
 	case index.Name == "":
 		r, err = resolvePublishedTaskReport(ctx, tx, project, source, summary, true, index, true)
 	default:

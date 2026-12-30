@@ -95,20 +95,20 @@ function formatTaskControlError(err: unknown, locale: "zh" | "en"): string {
     switch (err.code) {
       case "research_period_terminal":
         return locale === "zh"
-          ? "周期研究任务结束后不可原地重启，请前往「连续研究 → 周期研究计划」点击「立即执行一次」以独立预算重新触发。"
-          : "Ended recurring research periods cannot be restarted in place. Trigger a new run from Continuous Research → Recurring plan.";
+          ? "已触发的轮次结束后不可原地重启，请在「持续运行与历史」中手动推进下一轮。"
+          : "Ended triggered runs cannot be restarted in place. Start a new run from Continuity & history.";
       case "research_period_expired":
         return locale === "zh"
-          ? "该周期研究任务已超过截止时间，无法继续恢复，请在周期研究计划中重新触发新一期。"
-          : "This recurring research period has passed its deadline and cannot be resumed. Trigger a new run from the recurring plan.";
+          ? "该轮次已超过截止时间，无法继续恢复，请在「持续运行与历史」中重新触发下一轮。"
+          : "This triggered run has passed its deadline and cannot be resumed. Start a new run from Continuity & history.";
       case "research_period_source_unavailable":
         return locale === "zh"
-          ? "该周期研究任务依赖的基线版本不可用或已撤回，无法恢复。"
-          : "The baseline version for this research period is unavailable or withdrawn.";
+          ? "该轮次依赖的来源版本不可用或已撤回，无法恢复。"
+          : "The source version for this run is unavailable or withdrawn.";
       case "research_period_worker_limit":
         return locale === "zh"
-          ? "Worker 数量超过该周期研究计划允许的上限。"
-          : "Worker count exceeds the limit configured in the recurring research plan.";
+          ? "Worker 数量超过该持续运行触发配置允许的上限。"
+          : "Worker count exceeds the limit configured in the continuation trigger.";
       case "revision_changed":
         return locale === "zh"
           ? "任务状态已变更，请刷新页面后重试。"

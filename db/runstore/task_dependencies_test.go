@@ -2,7 +2,6 @@ package runstore
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,93 +25,80 @@ func TestP15DependencyInheritance(t *testing.T) {
 	files := map[string]string{}
 	installs := 0
 	batch := func() *TaskFileBatch {
-		return &TaskFileBatch{Stage: func(name string, data []byte) error { files[name] = string(data); return nil }, Install: func(id int64) error { installs++; return nil }}
+		return &TaskFileBatch{
+			Dependencies: []DependencyChoice{
+				{ArtifactID: fixed.ID, Import: true, Inherit: true},
+				{ArtifactID: follow.ID, Import: true, Inherit: true, Latest: true},
+				{ArtifactID: once.ID},
+			},
+			Stage:   func(name string, data []byte) error { files[name] = string(data); return nil },
+			Install: func(id int64) error { installs++; return nil },
+		}
 	}
-	start := ResearchStart{ProjectID: project, Title: "test", Scope: m2Scope(1), RequestKey: "once", Inputs: batch(), Dependencies: []DependencyChoice{
-		{ArtifactID: fixed.ID, Import: true, Inherit: true},
-		{ArtifactID: follow.ID, Import: true, Inherit: true, Latest: true},
-		{ArtifactID: once.ID},
-	}}
-	series, _, e, err := s.CreateResearch(ctx, start)
-	requireP0(t, err)
-	_, _, again, err := s.CreateResearch(ctx, start)
-	requireP0(t, err)
-	if len(e.Dependencies) != 3 || len(files) != 2 || again.ID != e.ID || installs != 1 {
-		t.Fatal(e, files)
+	runBatch := func() *TaskFileBatch {
+		return &TaskFileBatch{
+			Stage:   func(name string, data []byte) error { files[name] = string(data); return nil },
+			Install: func(id int64) error { installs++; return nil },
+		}
 	}
-	changed := start
-	changed.Dependencies = start.Dependencies[:1]
-	if _, _, _, err = s.CreateResearch(ctx, changed); !errors.Is(err, ErrResearchConflict) {
-		t.Fatal("changed replay", err)
-	}
-	receipts := m2Receipts(t, ctx, s, e, []string{"https://example.org/p1"})
-	v := m2SubmitAccept(t, ctx, s, project, e, m2Snapshot(1, 1, receipts, nil))
-	_, err = s.ConfirmResearchBaseline(ctx, project, series.ID, v.ID, nil, "operator", "test")
+	e, err := s.CreateExplorationWithFiles(ctx, project, nil, "test", "reuse artifacts", 1, 0, true, batch())
 	requireP0(t, err)
+	if len(e.Dependencies) != 3 || len(files) != 2 || installs != 1 {
+		t.Fatal(e, files, installs)
+	}
 	publish("code.zip", "code v2", &source.ID)
 	next := publish("inputs.csv", "data v2", &source.ID)
 	publish("inputs.csv", "wrong publisher", nil)
-	in := ResearchContinue{VersionID: v.ID, ProjectID: project, SeriesID: series.ID, Inputs: batch()}
-	preview, err := s.ContinuePreview(ctx, project, in)
-	requireP0(t, err)
 	check := func(deps []TaskDependency) {
 		t.Helper()
 		if len(deps) != 2 || deps[0].ArtifactID != fixed.ID || deps[1].ArtifactID != next.ID || deps[1].Digest != next.Digest || deps[1].Version != 2 {
 			t.Fatal(deps)
 		}
 	}
-	check(preview.Dependencies)
-	if installs != 1 {
-		t.Fatal("preview installed files")
+	now := time.Now().UTC()
+	cfg := TriggerConfig{
+		Kind:          "schedule",
+		WorkspaceMode: WorkspaceModeClean,
+		Carryover:     true,
+		Schedule:      m3Config().Schedule,
+		Limits:        m3Config().Limits,
 	}
+	tr, err := s.SaveTaskTrigger(ctx, project, e.ID, cfg, now)
+	requireP0(t, err)
+	tr, err = s.SwitchTaskTrigger(ctx, project, tr.ID, tr.Revision, true, now)
+	requireP0(t, err)
+	requireP0(t, s.SetExplorationStatus(ctx, e.ID, "cancelled", "done"))
 	files = map[string]string{}
-	_, period, e2, err := s.ContinueResearch(ctx, in)
-	requireP0(t, err)
-	check(e2.Dependencies)
-	var frozen FrozenResearchInput
-	requireP0(t, json.Unmarshal(period.FrozenInput, &frozen))
-	check(frozen.Dependencies)
-	if files[frozen.Dependencies[0].WorkspacePath] != "code v1" || files[frozen.Dependencies[1].WorkspacePath] != "data v2" {
-		t.Fatal(files)
-	}
-	now := time.Now()
-	plan, err := s.SaveResearchPlan(ctx, ResearchPlan{Project: project, Series: series.ID, Config: m3Config()}, now)
-	requireP0(t, err)
-	plan, err = s.SwitchResearchPlan(ctx, project, plan.ID, plan.Revision, true, now)
-	requireP0(t, err)
-	f, err := s.DispatchResearchWithInputs(ctx, project, plan.ID, 0, "", plan.Next, batch())
+	f, err := s.DispatchTaskTrigger(ctx, project, tr.ID, 0, "", *tr.Next, runBatch())
 	requireP0(t, err)
 	started, err := s.GetExploration(ctx, f.Task)
 	requireP0(t, err)
 	check(started.Dependencies)
-	if installs != 3 {
+	if installs != 2 {
 		t.Fatal(installs)
 	}
+	if files[started.Dependencies[0].WorkspacePath] != "code v1" || files[started.Dependencies[1].WorkspacePath] != "data v2" {
+		t.Fatal(files)
+	}
 	requireP0(t, s.SetExplorationStatus(ctx, f.Task, "cancelled", "done"))
-	broken := batch()
+	broken := runBatch()
 	broken.Install = func(int64) error { return errors.New("simulated import conflict") }
-	failed, err := s.DispatchResearchWithInputs(ctx, project, plan.ID, plan.Revision, "failed-import", plan.Next, broken)
+	failed, err := s.DispatchTaskTrigger(ctx, project, tr.ID, tr.Revision, "failed-import", tr.Next.Add(24*time.Hour), broken)
 	requireP0(t, err)
 	if failed.State != "skipped" || failed.Task != 0 || failed.Reason != "dependency_import_failed" {
 		t.Fatal(failed)
 	}
-	periods, err := s.ResearchPeriods(ctx, project, series.ID)
-	requireP0(t, err)
-	if len(periods) != 3 {
-		t.Fatal("left a partial period", len(periods))
-	}
 	requireP0(t, s.WithdrawDomainArtifact(ctx, project, fixed.ID))
-	if _, _, _, err = s.ContinueResearch(ctx, in); !errors.Is(err, ErrDependencyUnavailable) {
-		t.Fatal("withdrawn pinned version", err)
-	}
-	fire, err := s.DispatchResearchWithInputs(ctx, project, plan.ID, 0, "", plan.Preview[1], batch())
+	var nextSlot time.Time
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT next_slot FROM public.workbench_triggers WHERE id=$1`, tr.ID).Scan(&nextSlot))
+	fire, err := s.DispatchTaskTrigger(ctx, project, tr.ID, 0, "", nextSlot, runBatch())
 	requireP0(t, err)
-	if fire.State != "skipped" || fire.Reason != "dependency_unavailable" || fire.Task != 0 || installs != 3 {
+	if fire.State != "skipped" || fire.Reason != "dependency_unavailable" || fire.Task != 0 || installs != 2 {
 		t.Fatal(fire)
 	}
-	dashboard, err := s.ResearchDashboard(ctx, project, 0)
-	requireP0(t, err)
-	if len(dashboard.Inbox) == 0 {
+	var inbox int
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT count(*) FROM public.research_inbox WHERE project_id=$1`, project).Scan(&inbox))
+	if inbox == 0 {
 		t.Fatal("missing dependency notice")
 	}
 }
@@ -192,7 +178,7 @@ func TestP15DependencyUpgrade(t *testing.T) {
 
 func TestP15ExistingDependencies(t *testing.T) {
 	ctx, s, p, _ := m2Store(t)
-	series, period, e, err := s.CreateResearch(ctx, ResearchStart{ProjectID: p, Title: "edits", Scope: m2Scope(1)})
+	e, err := s.CreateExploration(ctx, p, nil, "edits", "reuse edits", 1, 0)
 	requireP0(t, err)
 	publish := func(name, body string) DomainArtifact {
 		a, err := s.PublishDomainArtifact(ctx, p, DomainArtifact{Name: name, Path: name}, []byte(body))
@@ -225,131 +211,24 @@ func TestP15ExistingDependencies(t *testing.T) {
 	if !archived {
 		t.Fatal("previous inputs overwritten")
 	}
-	after, err := s.ResearchPeriodByTask(ctx, p, e.ID)
-	requireP0(t, err)
-	if after.FrozenDigest != period.FrozenDigest || len(after.CurrentDependencies) != 2 {
-		t.Fatal(after)
+	publish("job.zip", "v2")
+	now := time.Now().UTC()
+	cfg := TriggerConfig{
+		Kind:          "schedule",
+		WorkspaceMode: WorkspaceModeClean,
+		Carryover:     true,
+		Schedule:      m3Config().Schedule,
+		Limits:        m3Config().Limits,
 	}
-	receipts := m2Receipts(t, ctx, s, edit.Task, []string{"https://example.org/p1"})
-	v := m2SubmitAccept(t, ctx, s, p, edit.Task, m2Snapshot(1, 1, receipts, nil))
-	_, err = s.ConfirmResearchBaseline(ctx, p, series.ID, v.ID, nil, "tester", "baseline")
+	tr, err := s.SaveTaskTrigger(ctx, p, e.ID, cfg, now)
 	requireP0(t, err)
-	next := publish("job.zip", "v2")
-	// Simulate later edits to the task. Its published version must keep the original choices.
-	_, err = s.pool.ExecContext(ctx, `UPDATE public.explorations SET dependencies='[]' WHERE id=$1`, e.ID)
+	tr, err = s.SwitchTaskTrigger(ctx, p, tr.ID, tr.Revision, true, now)
 	requireP0(t, err)
-	in := ResearchContinue{ProjectID: p, VersionID: v.ID, Inputs: batch()}
-	preview, err := s.ContinuePreview(ctx, p, in)
+	requireP0(t, s.SetExplorationStatus(ctx, e.ID, "cancelled", "done"))
+	fire, err := s.DispatchTaskTrigger(ctx, p, tr.ID, 0, "", *tr.Next, batch())
 	requireP0(t, err)
-	if len(preview.Dependencies) != 1 || preview.Dependencies[0].ArtifactID != next.ID || len(staged) != 1 {
-		t.Fatal(preview.Dependencies)
-	}
-	_, _, child, err := s.ContinueResearch(ctx, in)
-	requireP0(t, err)
-	if len(child.Dependencies) != 1 || child.Dependencies[0].ArtifactID != next.ID || len(staged) != 2 || staged[1] != "v2" {
-		t.Fatal(child, staged)
-	}
-	now := time.Now()
-	plan, err := s.SaveResearchPlan(ctx, ResearchPlan{Project: p, Series: series.ID, Config: m3Config()}, now)
-	requireP0(t, err)
-	plan, err = s.SwitchResearchPlan(ctx, p, plan.ID, plan.Revision, true, now)
-	requireP0(t, err)
-	fire, err := s.DispatchResearchWithInputs(ctx, p, plan.ID, 0, "", plan.Next, batch())
-	requireP0(t, err)
-	if fire.Task == 0 || len(staged) != 3 || staged[2] != "v2" {
+	if fire.Task == 0 || len(staged) != 2 || staged[1] != "v2" {
 		t.Fatal(fire, staged)
-	}
-}
-
-func TestP15ArtifactResearch(t *testing.T) {
-	ctx, s, plan, id, _ := m3Plan(t, m3Config())
-	p := plan.Project
-	v, err := s.ResearchVersion(ctx, p, id)
-	requireP0(t, err)
-	publish := func(name, body string) int64 {
-		a, err := s.PublishDomainArtifact(ctx, p, DomainArtifact{Task: v.ExplorationID, Name: name, Path: name}, []byte(body))
-		requireP0(t, err)
-		return a.ID
-	}
-	report := publish("report.md", v.Report)
-	snapshot := publish("result.json", string(v.Data))
-	ordinary := publish("weekly.md", "independent")
-	zip := publish("code.zip", v.Report)
-	readme := publish("00_README.md", "how to run")
-	script := publish("main.py", "print(1)")
-	items, err := s.DomainArtifacts(ctx, p, 0, "", true, 0)
-	requireP0(t, err)
-	if len(items) != 6 {
-		t.Fatal(items)
-	}
-	for _, a := range items {
-		in := ResearchContinue{ProjectID: p, ExplorationID: *v.ExplorationID, ArtifactID: a.ID}
-		preview, err := s.ContinuePreview(ctx, p, in)
-		switch a.ID {
-		case report, snapshot:
-			requireP0(t, err)
-			if a.ResearchVersionID != v.ID || a.ResearchReport || preview.SourceVersionID != v.ID || preview.SourceArtifactID != a.ID {
-				t.Fatal(a, preview)
-			}
-		case ordinary:
-			if !errors.Is(err, ErrResearch) {
-				t.Fatal(a, err)
-			}
-		case zip, readme, script:
-			if !errors.Is(err, ErrResearch) || a.ResearchReport || a.ResearchVersionID != 0 {
-				t.Fatal(a, err)
-			}
-		}
-	}
-	if _, err = s.ContinuePreview(ctx, p, ResearchContinue{ProjectID: p, ArtifactID: ordinary, VersionID: id}); !errors.Is(err, ErrResearch) {
-		t.Fatal(err)
-	}
-	requireP0(t, s.WithdrawDomainArtifact(ctx, p, report))
-	if _, err = s.ContinuePreview(ctx, p, ResearchContinue{ProjectID: p, ArtifactID: report, VersionID: id}); !errors.Is(err, ErrResearchWithdrawn) {
-		t.Fatal(err)
-	}
-}
-
-func TestP15ExistingImportUpgrade(t *testing.T) {
-	ctx, dsn, pool := newAegissTestDatabase(t)
-	s, err := OpenAegiss(ctx, dsn)
-	requireP0(t, err)
-	requireP0(t, s.SetInitialPassword(ctx, []byte("fixture")))
-	p, err := s.CreateProject(ctx, "old", "old")
-	requireP0(t, err)
-	a, err := s.PublishDomainArtifact(ctx, p.ID, DomainArtifact{Name: "file", Path: "file.csv"}, []byte("a"))
-	requireP0(t, err)
-	b, err := s.PublishDomainArtifact(ctx, p.ID, DomainArtifact{Name: "ref", Path: "ref.md"}, []byte("b"))
-	requireP0(t, err)
-	_, _, e, err := s.CreateResearch(ctx, ResearchStart{ProjectID: p.ID, Title: "pre-upgrade", Scope: m2Scope(1),
-		Dependencies: []DependencyChoice{{ArtifactID: a.ID, Import: true, Inherit: true}, {ArtifactID: b.ID}},
-		Inputs:       &TaskFileBatch{Stage: func(string, []byte) error { return nil }, Install: func(int64) error { return nil }}})
-	requireP0(t, err)
-	receipts := m2Receipts(t, ctx, s, e, []string{"https://example.org/p1"})
-	v := m2SubmitAccept(t, ctx, s, p.ID, e, m2Snapshot(1, 1, receipts, nil))
-	s.Close()
-	_, err = pool.ExecContext(ctx, `BEGIN;
- ALTER TABLE public.domain_artifacts DROP COLUMN kind;
- ALTER TABLE public.domain_references DROP COLUMN unpinned_at;
- ALTER TABLE public.explorations DROP COLUMN artifact_imports;
- ALTER TABLE public.research_versions DROP COLUMN input_dependencies;
- COMMIT;`)
-	requireP0(t, err)
-	replayFixtureMigrations(t, ctx, pool, 73, 74)
-	// Migration 74 recreated both the kind constraint and its classifier.
-	replayFixtureMigrations(t, ctx, pool, 87, 87)
-	s, err = OpenAegiss(ctx, dsn)
-	requireP0(t, err)
-	defer s.Close()
-	items, err := s.DomainArtifacts(ctx, p.ID, e.ID, "", true, 0)
-	requireP0(t, err)
-	if len(items) != 2 || items[0].Kind != ArtifactMaterial || items[1].Kind != ArtifactFile || items[0].Referenced == nil || items[0].ImportedPath != "" || items[1].ImportedPath != e.Dependencies[0].WorkspacePath {
-		t.Fatal(items)
-	}
-	preview, err := s.ContinuePreview(ctx, p.ID, ResearchContinue{ProjectID: p.ID, VersionID: v.ID})
-	requireP0(t, err)
-	if len(preview.Dependencies) != 1 || preview.Dependencies[0].ArtifactID != a.ID {
-		t.Fatal(preview)
 	}
 }
 
@@ -390,29 +269,33 @@ func TestP15ArtifactKinds(t *testing.T) {
 		t.Fatal("cross-project file read")
 	}
 	choice := DependencyChoice{ArtifactID: first.ID, Inherit: true, Latest: true}
-	_, _, e, err := s.CreateResearch(ctx, ResearchStart{ProjectID: p, Title: "typed", Scope: m2Scope(1), Dependencies: []DependencyChoice{choice}})
+	e, err := s.CreateExplorationWithFiles(ctx, p, nil, "typed", "typed deps", 1, 0, true, &TaskFileBatch{Dependencies: []DependencyChoice{choice}})
 	requireP0(t, err)
-	receipts := m2Receipts(t, ctx, s, e, []string{"https://example.org/p1"})
-	raw, err := json.Marshal(m2Snapshot(1, 1, receipts, nil))
-	requireP0(t, err)
-	v, validation, err := s.SubmitResearch(ctx, p, e.ID, raw)
-	requireP0(t, err)
-	if !validation.OK {
-		t.Fatal(validation)
+	requireP0(t, s.SetExplorationStatus(ctx, e.ID, "cancelled", "done"))
+	now := time.Now().UTC()
+	cfg := TriggerConfig{
+		Kind:          "schedule",
+		WorkspaceMode: WorkspaceModeClean,
+		Carryover:     true,
+		Schedule:      m3Config().Schedule,
+		Limits:        m3Config().Limits,
 	}
-	edit, err := s.ReviseExploration(ctx, e.ID, ExplorationEdit{Expected: e.Revision, Unpin: &ArtifactUnpin{ProjectID: p, ArtifactID: first.ID, RemoveDependency: true}})
+	tr, err := s.SaveTaskTrigger(ctx, p, e.ID, cfg, now)
 	requireP0(t, err)
-	if !edit.Replaced || len(edit.Task.Dependencies) != 0 || edit.Task.Revision != e.Revision+1 {
+	tr, err = s.SwitchTaskTrigger(ctx, p, tr.ID, tr.Revision, true, now)
+	requireP0(t, err)
+	fire, err := s.DispatchTaskTrigger(ctx, p, tr.ID, 0, "", *tr.Next, &TaskFileBatch{})
+	requireP0(t, err)
+	child, err := s.GetExploration(ctx, fire.Task)
+	requireP0(t, err)
+	if len(child.Dependencies) != 1 || child.Dependencies[0].ArtifactID != latest.ID {
+		t.Fatal("latest compatible kind lost", child.Dependencies)
+	}
+	eUnpin, err := s.CreateExplorationWithFiles(ctx, p, nil, "unpin", "unpin typed deps", 1, 0, true, &TaskFileBatch{Dependencies: []DependencyChoice{choice}})
+	requireP0(t, err)
+	edit, err := s.ReviseExploration(ctx, eUnpin.ID, ExplorationEdit{Expected: eUnpin.Revision, Unpin: &ArtifactUnpin{ProjectID: p, ArtifactID: first.ID, RemoveDependency: true}})
+	requireP0(t, err)
+	if !edit.Replaced || len(edit.Task.Dependencies) != 0 || edit.Task.Revision != eUnpin.Revision+1 {
 		t.Fatal(edit.Task)
-	}
-	period, err := s.ResearchPeriodByTask(ctx, p, e.ID)
-	requireP0(t, err)
-	if period.CurrentDependencies == nil || len(period.CurrentDependencies) != 0 {
-		t.Fatal("last dependency retained")
-	}
-	preview, err := s.ContinuePreview(ctx, p, ResearchContinue{ProjectID: p, VersionID: v.ID})
-	requireP0(t, err)
-	if len(preview.Dependencies) != 1 || preview.Dependencies[0].ArtifactID != latest.ID {
-		t.Fatal("old version or latest compatible kind lost", preview)
 	}
 }

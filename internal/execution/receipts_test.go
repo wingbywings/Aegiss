@@ -1,7 +1,9 @@
 package execution
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -199,4 +201,65 @@ func TestP0CommandAndSourceReceipts(t *testing.T) {
 	}
 	must(g.ProveGoal(ctx, goal, []int64{full}, "ok"))
 	must(s.SetExplorationStatus(ctx, e.ID, "achieved", "done"))
+}
+
+// Simulate cancellation between a tool observing its return value and the
+// wrapper saving the receipt. No external process or filesystem is involved.
+type cancelOnReturnTool struct {
+	actool.CoreTool
+	cancel context.CancelCauseFunc
+}
+
+func (cancelOnReturnTool) Name() string { return "Write" }
+func (t cancelOnReturnTool) Call(ctx context.Context, _ json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+	r := toolreceipt.Current(ctx)
+	r.Target = "example.txt"
+	r.Data([]byte("example"))
+	t.cancel(errors.New("private message"))
+	return actool.Text("done"), nil
+}
+
+func TestCancelledToolObservationIsNotEvidence(t *testing.T) {
+	ctx, s := openStage1TestStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.SetInitialPassword(ctx, []byte("fixture")))
+	p, err := s.CreateProject(ctx, "audit", "audit")
+	must(err)
+	e, err := s.CreateExploration(ctx, p.ID, nil, "", "test", 1, 0)
+	must(err)
+	g := s.ExplorationGraph(e.ID)
+	id, err := g.AddNode(ctx, "intent", map[string]any{"summary": "example"}, 0, "open", "planner")
+	must(err)
+	n, err := g.ClaimNextIntent(ctx, "worker")
+	must(err)
+	attempt := db.WithExecution(ctx, n.Revision, n.AttemptID)
+	work, cancel := context.WithCancelCause(attempt)
+	defer cancel(nil)
+	tool := receiptTool{CoreTool: cancelOnReturnTool{cancel: cancel}, graph: g, intent: id}
+	_, err = tool.Call(work, nil, nil)
+	must(err)
+	rs, err := g.Receipts(ctx, 0)
+	must(err)
+	if len(rs) != 1 || rs[0].State != "unknown" {
+		t.Fatal(rs)
+	}
+	var obs db.ReceiptObservation
+	must(json.Unmarshal(rs[0].Observation, &obs))
+	if obs.Provisional != "ok" || obs.Cancellation != "canceled" || obs.ReturnedAt.IsZero() || strings.Contains(string(rs[0].Observation), "private") {
+		t.Fatal(obs)
+	}
+	if _, err = g.RecordWorkerFact(attempt, id, "worker", map[string]any{"evidence": "unconfirmed", "receipt_ids": []int64{rs[0].ID}}); err == nil {
+		t.Fatal("provisional result used as evidence")
+	}
+	must(g.SetIntentStateWithCause(attempt, id, []string{"running"}, "stopped", "", "planner_kill"))
+	exp, err := s.GetExploration(ctx, e.ID)
+	must(err)
+	if exp.Status != "paused" {
+		t.Fatal(exp.Status)
+	}
 }

@@ -33,6 +33,105 @@ func (a *aegissAPI) registerKnowledge(mux *http.ServeMux) {
 	} {
 		mux.HandleFunc(action, a.auth(a.knowledge))
 	}
+	mux.HandleFunc("GET "+base+"/{version}/feedback", a.auth(a.listKnowledgeFeedback))
+	mux.HandleFunc("POST "+base+"/{version}/feedback", a.auth(a.postKnowledgeFeedback))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/knowledge-citations", a.auth(a.listTaskCitations))
+	mux.HandleFunc("GET /api/v1/explorations/{id}/knowledge-quality", a.auth(a.taskKnowledgeQuality))
+}
+
+func (a *aegissAPI) listKnowledgeFeedback(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	version, ok := aegissID(w, r, "version")
+	if !ok {
+		return
+	}
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	items, err := a.store.KnowledgeFeedback(r.Context(), project, version, before)
+	if err != nil {
+		a.planResponse(w, nil, err)
+		return
+	}
+	aegissJSON(w, 200, items)
+}
+
+func (a *aegissAPI) postKnowledgeFeedback(w http.ResponseWriter, r *http.Request) {
+	project, ok := aegissID(w, r, "project")
+	if !ok {
+		return
+	}
+	version, ok := aegissID(w, r, "version")
+	if !ok {
+		return
+	}
+	var req db.KnowledgeFeedbackInput
+	if !aegissDecode(w, r, &req) {
+		return
+	}
+	req.ProjectID, req.VersionID, req.Operator = project, version, "operator"
+	var (
+		item *db.KnowledgeFeedback
+		err  error
+	)
+	if req.Kind == "cited" {
+		item, err = a.store.CiteKnowledge(r.Context(), req)
+	} else {
+		item, err = a.store.RecordKnowledgeFeedback(r.Context(), req)
+	}
+	if err != nil {
+		a.planResponse(w, nil, err)
+		return
+	}
+	aegissJSON(w, 200, item)
+}
+
+func (a *aegissAPI) taskKnowledgeQuality(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	var revision int64
+	if v := r.URL.Query().Get("revision"); v != "" {
+		revision, err = strconv.ParseInt(v, 10, 64)
+		if err != nil || revision <= 0 {
+			aegissError(w, http.StatusBadRequest, "invalid_revision")
+			return
+		}
+	}
+	quality, err := a.store.KnowledgeQualityAtRevision(r.Context(), exp.ProjectID, id, revision)
+	if err != nil {
+		a.planResponse(w, nil, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = w.Write(quality)
+}
+
+func (a *aegissAPI) listTaskCitations(w http.ResponseWriter, r *http.Request) {
+	id, ok := aegissID(w, r, "id")
+	if !ok {
+		return
+	}
+	exp, err := a.store.GetExploration(r.Context(), id)
+	if err != nil || exp == nil {
+		aegissError(w, 404, "not_found")
+		return
+	}
+	raw, err := a.store.KnowledgeCitations(r.Context(), exp.ProjectID, id)
+	if err != nil {
+		a.planResponse(w, nil, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
 }
 
 func (a *aegissAPI) knowledge(w http.ResponseWriter, r *http.Request) {

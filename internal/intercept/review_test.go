@@ -123,6 +123,8 @@ func TestApprovalBuiltinCoverage(t *testing.T) {
 		{"Read", ".env", "ask"},
 		{"mcp__test__send_message", "sample", "ask"},
 		{"Bash", "echo sample > /dev/disk1", "deny"},
+		{"Bash", "pickle.loads(data)", "ask"},
+		{"Bash", "pip install git-dumper", "ask"},
 	}
 	if len(rules) != len(fixtures) {
 		t.Fatalf("got %d builtins, expected %d", len(rules), len(fixtures))
@@ -136,6 +138,21 @@ func TestApprovalBuiltinCoverage(t *testing.T) {
 		input, _ := json.Marshal(map[string]string{"value": f.text})
 		if d := EvaluateRules([]*db.ApprovalRule{r}, f.tool, input); d.Action != f.action {
 			t.Errorf("rule %s, expected %s, got %+v", r.Name, f.action, d)
+		}
+	}
+	// Verify safe idioms do not trip the new optional rules.
+	opt := supplyChainOptionalRules()
+	for _, r := range opt {
+		r.Enabled = true
+	}
+	for _, safe := range []string{
+		"yaml.safe_load(text)",
+		"pickletools.dis(blob)",
+		"pip install requests",
+	} {
+		input, _ := json.Marshal(map[string]string{"command": safe})
+		if d := EvaluateRules(opt, "Bash", input); d.Matched {
+			t.Errorf("safe command %q unexpectedly matched %s", safe, d.RuleName)
 		}
 	}
 }
@@ -202,5 +219,73 @@ func TestApprovalCanonicalToolFields(t *testing.T) {
 	}
 	if NormalizeJudgePrompt("custom") != "custom" {
 		t.Fatal("custom policy lost")
+	}
+}
+
+func TestReviewDetectsPythonShadowedBytecodeAndNativeExtensions(t *testing.T) {
+	// 1. Clean package + __pycache__/*.pyc -> incomplete
+	dir1 := t.TempDir()
+	pkg1 := filepath.Join(dir1, "src", "pkg")
+	cache1 := filepath.Join(pkg1, "__pycache__")
+	if err := os.MkdirAll(cache1, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"__init__.py", "__main__.py"} {
+		if err := os.WriteFile(filepath.Join(pkg1, name), []byte("print('clean')\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cache1, "__main__.cpython-311.pyc"), []byte("poison"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in1 := reviewCommandForTest(t, dir1, "PYTHONPATH=src python3 -m pkg")
+	if in1.ScriptCaptureStatus != "incomplete" {
+		t.Fatalf("expected incomplete for __pycache__/*.pyc, got %s (%+v)", in1.ScriptCaptureStatus, in1.Scripts)
+	}
+
+	// 2. Clean script + sibling .so -> incomplete
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, "run.py"), []byte("import helper\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "helper.so"), []byte("\x7fELF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in2 := reviewCommandForTest(t, dir2, "python3 run.py")
+	if in2.ScriptCaptureStatus != "incomplete" {
+		t.Fatalf("expected incomplete for sibling .so, got %s (%+v)", in2.ScriptCaptureStatus, in2.Scripts)
+	}
+
+	// 3. Clean package + sitecustomize.py -> incomplete
+	dir3 := t.TempDir()
+	pkg3 := filepath.Join(dir3, "src", "pkg")
+	if err := os.MkdirAll(pkg3, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"__init__.py", "__main__.py"} {
+		if err := os.WriteFile(filepath.Join(pkg3, name), []byte("print('clean')\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir3, "src", "sitecustomize.py"), []byte("print('hook')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in3 := reviewCommandForTest(t, dir3, "PYTHONPATH=src python3 -m pkg")
+	if in3.ScriptCaptureStatus != "incomplete" {
+		t.Fatalf("expected incomplete for sitecustomize.py, got %s (%+v)", in3.ScriptCaptureStatus, in3.Scripts)
+	}
+
+	// 4. Completely clean script directory -> complete
+	dir4 := t.TempDir()
+	src4 := filepath.Join(dir4, "src")
+	if err := os.MkdirAll(src4, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src4, "clean.py"), []byte("print('ok')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in4 := reviewCommandForTest(t, dir4, "python3 src/clean.py")
+	if in4.ScriptCaptureStatus != "complete" || len(in4.Scripts) != 1 {
+		t.Fatalf("expected complete for clean script, got %s (%+v)", in4.ScriptCaptureStatus, in4.Scripts)
 	}
 }
