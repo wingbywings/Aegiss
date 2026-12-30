@@ -255,16 +255,18 @@ export function SkillCatalog() {
       await load();
     } catch (err) {
       if (err instanceof RuntimeAPIError && err.code === "wallet_sandbox_image_missing") {
+        const walletImage = sk.wallet_sandbox_image ? sk.wallet_sandbox_image : "aegiss-sandbox-wallet:local";
         setError(
           zh
-            ? `尚未检测到钱包沙箱镜像（${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"}），请先执行：docker build -f Dockerfile.sandbox.wallet -t ${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"} .`
-            : `Wallet sandbox image not found (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"}). Build it first: docker build -f Dockerfile.sandbox.wallet -t ${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"} .`,
+            ? `尚未检测到钱包沙箱镜像（${walletImage}），请先执行：docker build -f Dockerfile.sandbox.wallet -t ${walletImage} .`
+            : `Wallet sandbox image not found (${walletImage}). Build it first: docker build -f Dockerfile.sandbox.wallet -t ${walletImage} .`,
         );
       } else if (err instanceof RuntimeAPIError && err.code === "wdk_sandbox_image_missing") {
+        const wdkImage = sk.wdk_sandbox_image ? sk.wdk_sandbox_image : "aegiss-sandbox-wdk:local";
         setError(
           zh
-            ? `尚未检测到 WDK 钱包沙箱镜像（${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"}），请先执行：docker build -f Dockerfile.sandbox.wdk -t ${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"} .`
-            : `WDK wallet sandbox image not found (${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"}). Build it first: docker build -f Dockerfile.sandbox.wdk -t ${sk.wdk_sandbox_image || "aegiss-sandbox-wdk:local"} .`,
+            ? `尚未检测到 WDK 钱包沙箱镜像（${wdkImage}），请先执行：docker build -f Dockerfile.sandbox.wdk -t ${wdkImage} .`
+            : `WDK wallet sandbox image not found (${wdkImage}). Build it first: docker build -f Dockerfile.sandbox.wdk -t ${wdkImage} .`,
         );
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -679,7 +681,7 @@ export function SkillCatalog() {
                     <span className="text-muted-foreground">{new Date(u.used_at).toLocaleString()}</span>
                   </div>
                 ))}
-                {!(usageData?.react_events?.length || usageData?.items?.length) && (
+                {!(Boolean(usageData?.react_events?.length) || Boolean(usageData?.items?.length)) && (
                   <p className="text-muted-foreground">{copy.emptyState}</p>
                 )}
               </div>

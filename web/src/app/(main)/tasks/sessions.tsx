@@ -374,7 +374,7 @@ export function Sessions({
           {history.items.map((item) => (
             <option value={String(item.intent_id)} key={`history-${item.intent_id}`}>
               [{stateLabel(item.state, locale)}] #{item.intent_id}{" "}
-              {item.summary || t("历史执行者", "Historical worker")} · {t("修订", "Rev")} {item.revision}
+              {item.summary ? item.summary : t("历史执行者", "Historical worker")} · {t("修订", "Rev")} {item.revision}
             </option>
           ))}
         </select>
@@ -536,15 +536,15 @@ export function Sessions({
                     <History className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
                       <span className="wrap-anywhere line-clamp-2">
-                        #{item.intent_id} {item.summary || t("历史执行者", "Historical worker")}
+                        #{item.intent_id} {item.summary ? item.summary : t("历史执行者", "Historical worker")}
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
                         {t("修订", "Rev")} {item.revision} · {taskAgentLabel(locale, item.owner)} ·{" "}
                         <AgentStatus state={item.state} />
                       </span>
-                      {(item.output || item.last_error || item.latest) && (
+                      {(Boolean(item.output) || Boolean(item.last_error) || Boolean(item.latest)) && (
                         <span className="mt-1 line-clamp-2 text-muted-foreground text-xs">
-                          {item.last_error || item.output || item.latest}
+                          {item.last_error ? item.last_error : item.output ? item.output : item.latest}
                         </span>
                       )}
                     </span>

@@ -739,6 +739,18 @@ func (t TaskTrigger) admit(ctx context.Context, tx *sql.Tx, f ResearchFire, now 
 	if err != nil {
 		return f, err
 	}
+	if err = installTaskInputs(ctx, tx, exp, in.Dependencies, batch); err != nil {
+		if len(in.Dependencies) == 0 || (!errors.Is(err, ErrDependencyImport) && !errors.Is(err, ErrDependencyUnavailable)) {
+			return f, err
+		}
+		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT task_inputs"); err != nil {
+			return f, err
+		}
+		if err = addNotice(ctx, tx, f.ID, "missing", "dependencies", "dependency_import_failed"); err != nil {
+			return f, err
+		}
+		return finish("skipped", "dependency_import_failed")
+	}
 	if in.WorkspaceMode == WorkspaceModeInherit && in.Source > 0 && batch != nil && batch.InheritWorkspace != nil {
 		copied, copyErr := batch.InheritWorkspace(in.Source, exp.ID)
 		if copyErr != nil {
@@ -767,18 +779,6 @@ func (t TaskTrigger) admit(ctx context.Context, tx *sql.Tx, f ResearchFire, now 
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return f, err
-	}
-	if err = installTaskInputs(ctx, tx, exp, in.Dependencies, batch); err != nil {
-		if len(in.Dependencies) == 0 || (!errors.Is(err, ErrDependencyImport) && !errors.Is(err, ErrDependencyUnavailable)) {
-			return f, err
-		}
-		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT task_inputs"); err != nil {
-			return f, err
-		}
-		if err = addNotice(ctx, tx, f.ID, "missing", "dependencies", "dependency_import_failed"); err != nil {
-			return f, err
-		}
-		return finish("skipped", "dependency_import_failed")
 	}
 	f.Task = exp.ID
 	_, err = tx.ExecContext(ctx, `UPDATE public.research_fires SET exploration_id=$2,deadline_unix=$3,source_execution_id=nullif($4::bigint,0),frozen_input=$5 WHERE id=$1`, f.ID, exp.ID, deadline, in.Source, raw)

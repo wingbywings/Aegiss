@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.1/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -49,7 +49,10 @@
       "linter": {
         "rules": {
           "a11y": {
-            "noLabelWithoutControl": { "level": "error", "options": { "inputComponents": ["Input", "Textarea"] } }
+            "noLabelWithoutControl": {
+              "level": "error",
+              "options": { "inputComponents": ["Input", "Textarea"] }
+            }
           }
         }
       }
@@ -78,10 +81,10 @@
         "noUndeclaredDependencies": "error"
       },
       "nursery": {
-        "useSortedClasses": "on",
         "useNullishCoalescing": "error",
         "noFloatingPromises": "error",
-        "noMisusedPromises": "error"
+        "noMisusedPromises": "error",
+        "useTailwindSortedClasses": "on"
       },
       "performance": {
         "noImgElement": "warn"

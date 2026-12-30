@@ -202,18 +202,20 @@ export function WalletActionsBar({ project, onCreated }: { project: string; onCr
                   {zh ? "导入已有私钥/助记词" : "Import existing key/mnemonic"}
                 </Button>
               </div>
-              <label className="grid gap-1">
+              <label htmlFor="wallet-alias" className="grid gap-1">
                 <span>{zh ? "钱包别名" : "Wallet alias"}</span>
                 <Input
+                  id="wallet-alias"
                   value={alias}
                   onChange={(e) => setAlias(e.target.value)}
                   placeholder={zh ? "例如：research-wallet-1" : "e.g. research-wallet-1"}
                   required
                 />
               </label>
-              <label className="grid gap-1">
+              <label htmlFor="wallet-note" className="grid gap-1">
                 <span>{zh ? "备注（可选）" : "Note (optional)"}</span>
                 <Input
+                  id="wallet-note"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder={zh ? "例如：少量链上研究资金专用" : "e.g. Small research budget"}
@@ -221,9 +223,10 @@ export function WalletActionsBar({ project, onCreated }: { project: string; onCr
               </label>
               {mode === "import" && (
                 <>
-                  <label className="grid gap-1">
+                  <label htmlFor="wallet-evm-key" className="grid gap-1">
                     <span>{zh ? "EVM 私钥（0x + 64 位十六进制，可选）" : "EVM private key (optional)"}</span>
                     <Input
+                      id="wallet-evm-key"
                       type="password"
                       autoComplete="off"
                       value={evmKey}
@@ -231,18 +234,20 @@ export function WalletActionsBar({ project, onCreated }: { project: string; onCr
                       placeholder="0x..."
                     />
                   </label>
-                  <label className="grid gap-1">
+                  <label htmlFor="wallet-sol-key" className="grid gap-1">
                     <span>{zh ? "Solana 私钥（Base58，可选）" : "Solana private key (Base58, optional)"}</span>
                     <Input
+                      id="wallet-sol-key"
                       type="password"
                       autoComplete="off"
                       value={solKey}
                       onChange={(e) => setSolKey(e.target.value)}
                     />
                   </label>
-                  <label className="grid gap-1">
+                  <label htmlFor="wallet-mnemonic" className="grid gap-1">
                     <span>{zh ? "助记词（可选）" : "Mnemonic (optional)"}</span>
                     <Textarea
+                      id="wallet-mnemonic"
                       rows={2}
                       value={mnemonic}
                       onChange={(e) => setMnemonic(e.target.value)}

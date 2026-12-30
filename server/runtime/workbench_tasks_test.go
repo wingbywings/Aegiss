@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	db "github.com/wingbywings/Aegiss/db/runstore"
 	"github.com/wingbywings/Aegiss/internal/objective"
@@ -192,5 +194,80 @@ func TestCopyWorkspaceSnapshotFiltersEntries(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dst, "notes", "summary.md"))
 	if err != nil || string(data) != "hello" {
 		t.Fatalf("expected copied note, got %q err=%v", string(data), err)
+	}
+}
+
+func TestContinuousInheritWithImportedDependency(t *testing.T) {
+	ctx, s := openRuntimeTestStore(t)
+	if err := s.SetInitialPassword(ctx, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CreateProject(ctx, "dep-inherit", "dep-inherit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	api := &aegissAPI{store: s, dataDir: dataDir, broadcaster: NewBroadcaster()}
+
+	depBytes := []byte("artifact-payload-v1")
+	art, err := s.PublishDomainArtifact(ctx, p.ID, db.DomainArtifact{Name: "config", Path: "config.json", Kind: db.ArtifactFile}, depBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1 := api.taskInputs(ctx, nil)
+	b1.Dependencies = []db.DependencyChoice{{ArtifactID: art.ID, Import: true, Inherit: true}}
+	root, err := s.CreateExplorationWithFiles(ctx, p.ID, nil, "run 1", "keep running", 1, 0, false, &b1.TaskFileBatch)
+	b1.finish(err == nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(root.Dependencies) != 1 || root.Dependencies[0].WorkspacePath == "" {
+		t.Fatalf("expected imported dependency workspace path, got %+v", root.Dependencies)
+	}
+	depFile := root.Dependencies[0].WorkspacePath
+	rootWS := api.explorationWorkspaceRoot(root.ID)
+	if err := os.WriteFile(filepath.Join(rootWS, "ledger.json"), []byte(`{"round":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetExplorationStatus(ctx, root.ID, "achieved", "done"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	tr, err := s.SaveTaskTrigger(ctx, p.ID, root.ID, db.TriggerConfig{
+		Kind:          "manual",
+		WorkspaceMode: db.WorkspaceModeInherit,
+		Carryover:     true,
+		Limits:        db.ResearchLimits{Calls: 20, Tokens: 200000, Concurrent: 1, Workers: 1, Minutes: 60},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b2 := api.taskInputs(ctx, nil)
+	fire, err := s.DispatchTaskTrigger(ctx, p.ID, tr.ID, tr.Revision, "next-run", now, &b2.TaskFileBatch)
+	b2.finish(err == nil && !fire.Replay && fire.Task > 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fire.State != "started" || fire.Task == 0 {
+		t.Fatalf("expected next run to start cleanly, got state=%q reason=%q task=%d", fire.State, fire.Reason, fire.Task)
+	}
+	nextWS := api.explorationWorkspaceRoot(fire.Task)
+	gotDep, err := os.ReadFile(filepath.Join(nextWS, depFile))
+	if err != nil || string(gotDep) != string(depBytes) {
+		t.Fatalf("expected reimported dependency %s, got %q err=%v", depFile, string(gotDep), err)
+	}
+	gotLedger, err := os.ReadFile(filepath.Join(nextWS, "ledger.json"))
+	if err != nil || string(gotLedger) != `{"round":1}` {
+		t.Fatalf("expected inherited ledger.json, got %q err=%v", string(gotLedger), err)
+	}
+	// Verify the reimported dependency was skipped from inherited_files accounting.
+	nextExp, err := s.GetExploration(ctx, fire.Task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(nextExp.Description, "Inherited workspace files: 1") || !strings.Contains(nextExp.Description, "ledger.json") || strings.Contains(nextExp.Description, depFile) {
+		t.Fatalf("expected only ledger.json in inherited workspace files context, got description:\n%s", nextExp.Description)
 	}
 }

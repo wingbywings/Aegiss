@@ -593,7 +593,7 @@ export function ModelManager({ focus }: { focus: string }) {
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={draft.disabled || !canCall}
+                        disabled={Boolean(draft.disabled) || !canCall}
                         onClick={() =>
                           void run(async () => {
                             const models = (await fetchUpstreamLLMModels(connection)).models ?? [];
@@ -614,7 +614,7 @@ export function ModelManager({ focus }: { focus: string }) {
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={draft.disabled || !canCall || !draft.model.trim()}
+                      disabled={Boolean(draft.disabled) || !canCall || !draft.model.trim()}
                       onClick={() =>
                         void run(async () => {
                           if (linked && settings && original) {

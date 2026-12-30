@@ -76,7 +76,7 @@ export function DependencyList({ items }: { items?: TaskDependency[] }) {
             {d.source_task && (zh ? " · 来源任务 #" : " · Source task #") + d.source_task}
           </span>
           <div className="text-muted-foreground text-xs">
-            {d.workspace_path || (zh ? "仅引用" : "Reference only")}
+            {d.workspace_path ? d.workspace_path : zh ? "仅引用" : "Reference only"}
             {d.inherit &&
               (d.latest
                 ? zh

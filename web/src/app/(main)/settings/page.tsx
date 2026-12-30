@@ -57,7 +57,7 @@ function SearchResults({ query, go }: { query: string; go: (id: string, focus?: 
     targets.set(mcpServicesPath, t("MCP 服务", "MCP services"));
   if ("对外服务 aegiss 对外 mcp 服务 aegiss mcp endpoint external mcp server".includes(term))
     targets.set("mcp-config", t(outboundMCP.name[0], outboundMCP.name[1]));
-  for (const f of data?.fields || []) {
+  for (const f of data?.fields ?? []) {
     const match = [f.key, fieldName(f, "zh"), fieldName(f, "en"), groupTitle(f.group, "zh"), groupTitle(f.group, "en")]
       .join(" ")
       .toLowerCase()

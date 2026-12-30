@@ -1,6 +1,11 @@
 package runstore
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,5 +188,67 @@ func TestMergeReportReadsAndExtractItems(t *testing.T) {
 	items := extractReportItems(goal, content, []string{"Alpha"})
 	if !slices.Equal(items, []string{"Alpha", "Gamma"}) {
 		t.Fatalf("unexpected extracted items: %v", items)
+	}
+}
+
+func TestUnifiedMigrationPreservesResearchReports(t *testing.T) {
+	ctx, dsn, db := newAegissTestDatabase(t)
+	conn, err := db.Conn(ctx)
+	requireP0(t, err)
+	defer conn.Close()
+
+	files, err := fs.Glob(migrations, "migrations/*.sql")
+	requireP0(t, err)
+	if len(files) < 101 {
+		t.Fatalf("expected at least 101 migrations, got %d", len(files))
+	}
+	for i, file := range files[:100] {
+		data, rerr := migrations.ReadFile(file)
+		requireP0(t, rerr)
+		requireP0(t, applyAegissMigration(ctx, conn, i+1, fmt.Sprintf("%x", sha256.Sum256(data)), string(data), nil))
+	}
+
+	var projID, seriesID, expValid, expWithdrawn, period1, period2, verValid, verWithdrawn int64
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.projects(name) VALUES ('hist') RETURNING id`).Scan(&projID))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.research_series(project_id,title) VALUES ($1,'series') RETURNING id`, projID).Scan(&seriesID))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.explorations(project_id,description,goal,max_workers,status,revision) VALUES ($1,'desc','valid goal',1,'achieved',1) RETURNING id`, projID).Scan(&expValid))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.explorations(project_id,description,goal,max_workers,status,revision) VALUES ($1,'desc','withdrawn goal',1,'achieved',1) RETURNING id`, projID).Scan(&expWithdrawn))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.research_periods(project_id,series_id,period_no,exploration_id,frozen_input,frozen_digest) VALUES ($1,$2,1,$3,'{}'::jsonb,'d1') RETURNING id`, projID, seriesID, expValid).Scan(&period1))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.research_periods(project_id,series_id,period_no,exploration_id,frozen_input,frozen_digest) VALUES ($1,$2,2,$3,'{}'::jsonb,'d2') RETURNING id`, projID, seriesID, expWithdrawn).Scan(&period2))
+
+	validBody := "# Migrated Research Report\nConfirmed metrics."
+	validDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(validBody)))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,data,report,digest,status) VALUES ($1,$2,$3,$4,1,'{}'::jsonb,$5,$6,'confirmed') RETURNING id`, projID, seriesID, period1, expValid, validBody, validDigest).Scan(&verValid))
+
+	withdrawnBody := "# Withdrawn Research Report"
+	withdrawnDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(withdrawnBody)))
+	requireP0(t, conn.QueryRowContext(ctx, `INSERT INTO public.research_versions(project_id,series_id,period_id,exploration_id,revision,data,report,digest,status,withdrawn_at) VALUES ($1,$2,$3,$4,1,'{}'::jsonb,$5,$6,'withdrawn',now()) RETURNING id`, projID, seriesID, period2, expWithdrawn, withdrawnBody, withdrawnDigest).Scan(&verWithdrawn))
+
+	validIdx, _ := json.Marshal(TaskReport{ResearchVersion: verValid, Revision: 1, Task: expValid, Name: "period1.md", Digest: validDigest})
+	_, err = conn.ExecContext(ctx, `INSERT INTO public.task_activities(exploration_id,worker,kind,summary,detail,attempt_id) VALUES ($1,'system','report_index','old', $2, 0)`, expValid, string(validIdx))
+	requireP0(t, err)
+	withdrawnIdx, _ := json.Marshal(TaskReport{ResearchVersion: verWithdrawn, Revision: 1, Task: expWithdrawn, Name: "period2.md", Digest: withdrawnDigest})
+	_, err = conn.ExecContext(ctx, `INSERT INTO public.task_activities(exploration_id,worker,kind,summary,detail,attempt_id) VALUES ($1,'system','report_index','old', $2, 0)`, expWithdrawn, string(withdrawnIdx))
+	requireP0(t, err)
+
+	// Upgrade v100 -> latest (includes 000101 migration).
+	requireP0(t, migrateAegiss(ctx, conn, nil))
+
+	store, err := OpenAegiss(ctx, dsn)
+	requireP0(t, err)
+	defer store.Close()
+
+	// Create a new task explicitly referencing both historical explorations.
+	reader, err := store.CreateExploration(ctx, projID, nil, fmt.Sprintf("compare task #%d and task #%d", expValid, expWithdrawn), "follow up", 1, 0)
+	requireP0(t, err)
+
+	rep, err := store.RelatedReport(ctx, projID, reader.ID, 0, expValid)
+	requireP0(t, err)
+	if rep.Content != validBody || rep.Digest != validDigest || rep.Name != "period1.md" || rep.Version == 0 || rep.ResearchVersion != 0 {
+		t.Fatalf("unexpected migrated report: %+v", rep)
+	}
+
+	if _, err := store.RelatedReport(ctx, projID, reader.ID, 0, expWithdrawn); !errors.Is(err, errReport) {
+		t.Fatalf("expected withdrawn research report to remain unavailable (errReport), got %v", err)
 	}
 }

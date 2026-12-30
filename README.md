@@ -19,7 +19,7 @@ Aegiss 已将原「普通任务」与「连续研究」完全合并为统一的 
 创建任务时（或创建后在「持续运行与历史」中）可随时配置：
 
 - **四种驱动方式**：手动推进（`manual`，支持补充当轮指令）、自动接续（`continuous`，上一轮达成且未标记 `goal_fulfilled` 时按冷却间隔自动推进下一轮，支持最大轮次上限与异常熔断）、定时周期（`schedule`，按周/天/小时与时区运行）以及外部事件触发（`event`，接收监控器/Webhook/MCP `emit_event` 事件驱动）。
-- **跨轮次状态延续**：默认继承上一轮工作区文件快照（脚本、扫描结果、套利账本等，自动隔离敏感文件与 `.tool-out`/`.git`/`__pycache__`/`.venv`/`venv`/`node_modules`/`.pyc`/`.pyo`/`.so`/`.dylib`/`.dll`/`.pyd`/`.pth`/`sitecustomize.py`/`usercustomize.py`；也可切换为每轮干净工作区），并通过 Planner 的 `save_continuity_state` 工具传递结构化交接状态（累计进展 `progress_summary`、状态账本 `persistent_state` JSON、下轮待办 `next_actions` 与终极目标完成标记 `goal_fulfilled`）。
+- **跨轮次状态延续**：默认继承上一轮工作区文件快照（脚本、扫描结果、套利账本等，自动隔离敏感文件与 `.tool-out`/`.git`/`__pycache__`/`.venv`/`venv`/`node_modules`/`.pyc`/`.pyo`/`.so`/`.dylib`/`.dll`/`.pyd`/`.pth`/`sitecustomize.py`/`usercustomize.py`，且优先重新导入 `inherit=true` 的任务依赖文件并跳过同名旧副本以免冲突；也可切换为每轮干净工作区），升级时自动将旧连续研究中有效的历史报告正文迁移至成果库并重写 `report_index` 保持可读，并通过 Planner 的 `save_continuity_state` 工具传递结构化交接状态（累计进展 `progress_summary`、状态账本 `persistent_state` JSON、下轮待办 `next_actions` 与终极目标完成标记 `goal_fulfilled`）。
 - **统一对话规划**：原 `@research_planner` 已合并至领域内置技术专家 `@auto`，可在「独立对话」中调研领域上下文并直接创建或调整持续运行任务。
 
 任务也支持勾选限制写入或开启 Turbo 模式，并保留旧 `/research/` 链接自动重定向至 `/tasks/`。Worker 超时默认采用**分层自恢复策略**：纯只读操作与本地工作区写入/普通沙箱 `Bash`（`Write`/`Edit`/`MultiEdit`/`Delete`/`NotebookEdit`/`Bash`）超时不暂停任务，交由 Planner 自检工作区后自动恢复；交易/钱包/外部 MCP 等高危外部写操作仍触发保护性暂停并等待人工确认（可通过 `AEGISS_STRICT_TIMEOUT_PAUSE=1` 启用严格全暂停模式）。连续无新确认事实进展的超时达到上限（`AEGISS_WORKER_TIMEOUT_STREAK_LIMIT`，默认 `3`，设为 `0` 关闭）时自动暂停防空转。

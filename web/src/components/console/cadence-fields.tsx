@@ -17,7 +17,7 @@ export function CadenceFields({
   const t = (a: string, b: string) => (zh ? a : b);
   const prefix = optional ? "brief" : "period";
   const type = value ? ("weekday" in value ? "weekly" : value.unit) : "once";
-  const at = value?.at || "09:00";
+  const at = value?.at ? value.at : "09:00";
   const input = "block mt-1 h-9 w-full rounded-lg border bg-background px-2";
   return (
     <fieldset className="grid min-w-0 gap-3 sm:grid-cols-3">

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -348,9 +349,11 @@ func prepareTaskInputs(ctx context.Context, b *taskUpload, root func(int64) stri
 	}
 	b.Install = func(id int64) error { return b.install(ctx, root(id)) }
 	b.InheritWorkspace = func(sourceTaskID, targetTaskID int64) ([]string, error) {
-		copied, err := copyWorkspaceSnapshot(root(sourceTaskID), root(targetTaskID), b.contents)
+		targetRoot := root(targetTaskID)
+		dstLocked := b.unlock != nil && b.root != nil && filepath.Clean(b.root.Name()) == filepath.Clean(targetRoot)
+		copied, err := copyWorkspaceSnapshotLocked(root(sourceTaskID), targetRoot, b.contents, dstLocked)
 		if err == nil && len(copied) > 0 {
-			b.copiedDst = root(targetTaskID)
+			b.copiedDst = targetRoot
 		}
 		return copied, err
 	}
@@ -387,6 +390,10 @@ func isExcludedInheritEntry(name string, isDir bool) bool {
 }
 
 func copyWorkspaceSnapshot(srcDir, dstDir string, skipTop map[string]io.Reader) ([]string, error) {
+	return copyWorkspaceSnapshotLocked(srcDir, dstDir, skipTop, false)
+}
+
+func copyWorkspaceSnapshotLocked(srcDir, dstDir string, skipTop map[string]io.Reader, dstLocked bool) ([]string, error) {
 	st, err := os.Lstat(srcDir)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !st.IsDir()) {
 		return nil, nil
@@ -397,14 +404,19 @@ func copyWorkspaceSnapshot(srcDir, dstDir string, skipTop map[string]io.Reader) 
 	if srcDir == dstDir {
 		return nil, nil
 	}
-	firstLock, secondLock := srcDir, dstDir
-	if secondLock < firstLock {
-		firstLock, secondLock = secondLock, firstLock
+	if dstLocked {
+		u1 := execution.LockWorkspace(srcDir)
+		defer u1()
+	} else {
+		firstLock, secondLock := srcDir, dstDir
+		if secondLock < firstLock {
+			firstLock, secondLock = secondLock, firstLock
+		}
+		u1 := execution.LockWorkspace(firstLock)
+		defer u1()
+		u2 := execution.LockWorkspace(secondLock)
+		defer u2()
 	}
-	u1 := execution.LockWorkspace(firstLock)
-	defer u1()
-	u2 := execution.LockWorkspace(secondLock)
-	defer u2()
 
 	srcRoot, err := os.OpenRoot(srcDir)
 	if err != nil {

@@ -292,10 +292,10 @@ export function Sandbox() {
             <div className="space-y-2">
               {sb.containers.map((c) => (
                 <ModuleRow
-                  key={c.container_id || c.name}
+                  key={c.container_id ? c.container_id : c.name}
                   className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
                 >
-                  <strong className="font-mono">{c.name || c.short_id}</strong>
+                  <strong className="font-mono">{c.name ? c.name : c.short_id}</strong>
                   <Badge variant="outline">{c.state}</Badge>
                   <span className="wrap-anywhere text-muted-foreground">
                     {c.image} · {c.scope} #{c.owner_id}
@@ -356,7 +356,7 @@ export function Logs() {
     });
     return () => s.close();
   }, [refresh]);
-  const rows = [...new Map([...(data?.items || []), ...stream].map((r) => [r.seq, r])).values()]
+  const rows = [...new Map([...(data?.items ?? []), ...stream].map((r) => [r.seq, r])).values()]
     .sort((a, b) => a.seq - b.seq)
     .slice(-200);
   const [copyResult, setCopyResult] = useState("");
@@ -459,12 +459,15 @@ export function Updates() {
   const [proxy, set] = useState("");
   const [busy, wait] = useState(false);
   const [note, say] = useState("");
-  const [target, track] = useState(() => sessionStorage.getItem("aegiss-update-target") || "");
+  const [target, track] = useState(() => sessionStorage.getItem("aegiss-update-target") ?? "");
   const [expired, expire] = useState(false);
   const verified = !!target && u?.current_version?.replace(/^v/, "") === target;
   const watching =
     !expired &&
-    (u?.staging || u?.checking || u?.phase === "staged" || (!!target && !verified && u?.phase !== "failed"));
+    (Boolean(u?.staging) ||
+      Boolean(u?.checking) ||
+      u?.phase === "staged" ||
+      (Boolean(target) && !verified && u?.phase !== "failed"));
   useEffect(() => {
     if (!watching) return;
     const timer = setTimeout(() => expire(true), 180000);

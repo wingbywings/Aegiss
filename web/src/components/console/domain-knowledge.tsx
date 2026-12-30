@@ -951,7 +951,7 @@ function KnowledgeContent({ project, task, finished, root, settingsURL, recall, 
       canManageVerifiedEntry(item) ||
       ((item.status === "active" || item.status === "conflict") && audit.canRunManually) ||
       (item.state !== "pending" && item.state !== "rejected");
-    const hasLinks = Boolean(item.source_task || item.artifact_id);
+    const hasLinks = Boolean(item.source_task) || Boolean(item.artifact_id);
     const detailInfo = describeMemoryDetails(item, mode === "summary");
     const summaryLabels = [
       detailInfo.hasEvidence ? t("依据", "Evidence") : "",

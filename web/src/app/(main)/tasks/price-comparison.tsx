@@ -198,8 +198,7 @@ export function PriceComparison({ id, revision, active }: { id: number; revision
           {data?.items.map((r) => (
             <div className="space-y-1 border-t pt-2" key={r.intent_id}>
               <p>
-                #{r.intent_id} · R{r.revision} ·{" "}
-                {r.backend === "native" ? "Aegiss · " : "Claude Code · Aegiss · "}
+                #{r.intent_id} · R{r.revision} · {r.backend === "native" ? "Aegiss · " : "Claude Code · Aegiss · "}
                 {states[r.state] ?? r.state}
               </p>
               {r.result && (
