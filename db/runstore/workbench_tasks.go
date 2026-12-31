@@ -74,12 +74,12 @@ WITH tasks AS (
         coalesce(r.run_fire_id,0) AS sort_fire_id
  FROM tasks t
  JOIN public.explorations e ON e.project_id=t.project_id AND e.id=t.exploration_id
- JOIN public.exploration_revisions r ON r.exploration_id=e.id AND r.revision<e.revision
+ JOIN public.exploration_revisions r ON r.exploration_id=e.id AND r.revision<e.revision AND r.run_archived
  LEFT JOIN public.research_fires f ON f.id=r.run_fire_id
  UNION ALL
  SELECT t.key AS task_key,
         CASE WHEN f.id IS NULL AND NOT EXISTS (
-          SELECT 1 FROM public.exploration_revisions r WHERE r.exploration_id=e.id AND r.revision<e.revision
+          SELECT 1 FROM public.exploration_revisions r WHERE r.exploration_id=e.id AND r.revision<e.revision AND r.run_archived
         ) THEN 'exp:'||e.id ELSE 'exp:'||e.id||':r'||e.revision END AS key,
         e.id AS exploration_id,NULL::bigint AS period_id,
         e.status,e.revision,NULL::bigint AS source_version_id,
@@ -312,7 +312,7 @@ func (s *AegissStore) deleteArchivedRunRevision(ctx context.Context, project, ro
 		return ErrAegissConflict
 	}
 	var exists bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.exploration_revisions WHERE exploration_id=$1 AND revision=$2)`, root, revision).Scan(&exists)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.exploration_revisions WHERE exploration_id=$1 AND revision=$2 AND run_archived)`, root, revision).Scan(&exists)
 	if err != nil {
 		return err
 	}
@@ -328,8 +328,17 @@ func (s *AegissStore) deleteArchivedRunRevision(ctx context.Context, project, ro
 		{"exploration_attempts", `DELETE FROM public.exploration_attempts WHERE exploration_id=$1 AND revision=$2`, false},
 		{"exploration_proof_gaps", `DELETE FROM public.exploration_proof_gaps WHERE exploration_id=$1 AND revision=$2`, false},
 		{"exploration_requirements", `DELETE FROM public.exploration_requirements WHERE exploration_id=$1 AND revision=$2`, false},
+		// Detach knowledge provenance for nodes in the deleted revision so the FK
+		// on knowledge_versions(source_task, source_node) does not block deletion,
+		// while preventing invalid/non-confirmed sources from reviving as active.
+		{"knowledge_versions", `UPDATE public.knowledge_versions k
+ SET source_task=NULL,source_node=NULL,
+  state=CASE WHEN k.state='verified' AND (n.kind<>'fact' OR n.state<>'confirmed')
+   THEN 'withdrawn' ELSE k.state END
+ FROM public.exploration_nodes n
+ WHERE k.source_task=$1 AND k.source_node=n.id AND n.exploration_id=$1 AND n.revision=$2`, false},
 		{"exploration_nodes", `DELETE FROM public.exploration_nodes WHERE exploration_id=$1 AND revision=$2`, false},
-		{"exploration_revisions", `DELETE FROM public.exploration_revisions WHERE exploration_id=$1 AND revision=$2`, false},
+		{"exploration_revisions", `DELETE FROM public.exploration_revisions WHERE exploration_id=$1 AND revision=$2 AND run_archived`, false},
 		{"research_fires", `DELETE FROM public.research_fires WHERE project_id=$3 AND exploration_id=$1 AND in_place AND exploration_revision=$2`, true},
 	} {
 		var present bool

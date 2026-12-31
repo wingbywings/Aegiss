@@ -328,6 +328,18 @@ func TestDeleteArchivedInPlaceRun(t *testing.T) {
 	root, err := s.CreateExploration(ctx, p, nil, "history", "keep root", 1, 0)
 	requireP0(t, err)
 	achieveTestRun(t, s, ctx, root.ID, "run 1 archived")
+
+	var entityID, confirmedFactID, dismissedFactID, liveFactID int64
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.knowledge_entities(project_id,kind,label,canonical) VALUES($1,'system','target','target') RETURNING id`, p).Scan(&entityID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.exploration_nodes(exploration_id,revision,kind,state,origin,payload) VALUES($1,1,'fact','confirmed','worker','{"summary":"confirmed fact"}') RETURNING id`, root.ID).Scan(&confirmedFactID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.exploration_nodes(exploration_id,revision,kind,state,origin,payload) VALUES($1,1,'fact','dismissed','worker','{"summary":"dismissed fact"}') RETURNING id`, root.ID).Scan(&dismissedFactID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.exploration_nodes(exploration_id,revision,kind,state,origin,payload) VALUES($1,2,'fact','confirmed','worker','{"summary":"live fact"}') RETURNING id`, root.ID).Scan(&liveFactID))
+
+	var confirmedKID, dismissedKID, liveKID int64
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.knowledge_versions(project_id,subject_id,predicate,category,body,evidence,source_task,source_node,state) VALUES($1,$2,'confirmed','fact','keep verified','receipt-1',$3,$4,'verified') RETURNING id`, p, entityID, root.ID, confirmedFactID).Scan(&confirmedKID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.knowledge_versions(project_id,subject_id,predicate,category,body,evidence,source_task,source_node,state) VALUES($1,$2,'dismissed','fact','withdraw invalid','receipt-2',$3,$4,'verified') RETURNING id`, p, entityID, root.ID, dismissedFactID).Scan(&dismissedKID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.knowledge_versions(project_id,subject_id,predicate,category,body,evidence,source_task,source_node,state) VALUES($1,$2,'live','fact','keep intact','receipt-3',$3,$4,'verified') RETURNING id`, p, entityID, root.ID, liveFactID).Scan(&liveKID))
+
 	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_revisions(
  exploration_id,revision,goal,description,inputs,constraints,run_archived,status,summary,started_at,finished_at)
  SELECT id,revision,goal,description,'{}'::jsonb,'[]'::jsonb,true,status,summary,created_at,updated_at
@@ -362,5 +374,65 @@ func TestDeleteArchivedInPlaceRun(t *testing.T) {
 	requireP0(t, err)
 	if live == nil || live.Revision != 2 {
 		t.Fatalf("root task should remain after deleting archived run, got %+v", live)
+	}
+
+	checkKnowledge := func(id int64, wantState string, wantDetached bool) {
+		t.Helper()
+		var state string
+		var srcTask, srcNode sql.NullInt64
+		requireP0(t, s.pool.QueryRowContext(ctx, `SELECT state, source_task, source_node FROM public.knowledge_versions WHERE id=$1`, id).Scan(&state, &srcTask, &srcNode))
+		if state != wantState {
+			t.Fatalf("knowledge %d state=%q, want %q", id, state, wantState)
+		}
+		if wantDetached && (srcTask.Valid || srcNode.Valid) {
+			t.Fatalf("knowledge %d expected detached source, got task=%v node=%v", id, srcTask, srcNode)
+		}
+		if !wantDetached && (!srcTask.Valid || !srcNode.Valid || srcTask.Int64 != root.ID || srcNode.Int64 != liveFactID) {
+			t.Fatalf("knowledge %d expected intact live source (%d,%d), got task=%v node=%v", id, root.ID, liveFactID, srcTask, srcNode)
+		}
+	}
+	checkKnowledge(confirmedKID, "verified", true)
+	checkKnowledge(dismissedKID, "withdrawn", true)
+	checkKnowledge(liveKID, "verified", false)
+}
+
+func TestWorkbenchExecutionsIgnoreEditRevisions(t *testing.T) {
+	ctx, s, p, _ := m2Store(t)
+	root, err := s.CreateExploration(ctx, p, nil, "initial desc", "initial goal", 1, 0)
+	requireP0(t, err)
+
+	newDesc := "updated desc"
+	newGoal := "updated goal"
+	res, err := s.ReviseExploration(ctx, root.ID, ExplorationEdit{
+		Expected:    root.Revision,
+		Description: &newDesc,
+		Goal:        &newGoal,
+	})
+	requireP0(t, err)
+	if !res.Replaced || res.Task.Revision != 2 {
+		t.Fatalf("expected replaced revision 2, got replaced=%v rev=%d", res.Replaced, res.Task.Revision)
+	}
+
+	taskKey := fmt.Sprintf("react:%d", root.ID)
+	task, err := s.WorkbenchTask(ctx, p, taskKey)
+	requireP0(t, err)
+	if task.ExecutionCount != 1 {
+		t.Fatalf("expected execution count 1 after edit, got %d", task.ExecutionCount)
+	}
+	execs, err := s.WorkbenchExecutions(ctx, p, taskKey)
+	requireP0(t, err)
+	wantKey := fmt.Sprintf("exp:%d", root.ID)
+	if len(execs) != 1 || execs[0].Key != wantKey || execs[0].Revision != 2 || execs[0].Ordinal != 1 {
+		t.Fatalf("expected single live execution %q r2 ordinal 1, got %+v", wantKey, execs)
+	}
+	err = s.DeleteWorkbenchExecution(ctx, p, taskKey, fmt.Sprintf("exp:%d:r1", root.ID), DeletionHooks{
+		Stop:  func(DeletionScope) error { return nil },
+		Stage: func(DeletionScope) error { return nil },
+	})
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected ErrNoRows deleting non-archived edit revision, got %v", err)
+	}
+	if err = s.deleteArchivedRunRevision(ctx, p, root.ID, 1); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected ErrNoRows from deleteArchivedRunRevision on edit revision, got %v", err)
 	}
 }

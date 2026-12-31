@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -258,6 +259,32 @@ func TestOriginalUnifiedMigrationChecksum(t *testing.T) {
 	requireP0(t, err)
 	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != "f2679b374664c2206ef91883a57805c3e8912ab6dc41b6e145728e88b9c86654" {
 		t.Fatalf("000101 checksum %s, want the applied production checksum", got)
+	}
+}
+
+func TestUnifiedMigrationAcceptsMainChecksum(t *testing.T) {
+	ctx, _, db := newAegissTestDatabase(t)
+	conn, err := db.Conn(ctx)
+	requireP0(t, err)
+	defer conn.Close()
+
+	requireP0(t, migrateAegiss(ctx, conn, nil))
+	_, err = db.ExecContext(ctx, `DELETE FROM public.schema_migrations WHERE version>=104`)
+	requireP0(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE public.schema_migrations SET checksum=$1 WHERE version=101`, mainUnifiedMigration101Checksum)
+	requireP0(t, err)
+	requireP0(t, migrateAegiss(ctx, conn, nil))
+
+	var count int
+	requireP0(t, db.QueryRowContext(ctx, `SELECT count(*) FROM public.schema_migrations WHERE version IN (104, 105)`).Scan(&count))
+	if count != 2 {
+		t.Fatalf("expected migrations 104 and 105 to be applied, got %d", count)
+	}
+
+	_, err = db.ExecContext(ctx, `UPDATE public.schema_migrations SET checksum=$1 WHERE version=101`, strings.Repeat("0", 64))
+	requireP0(t, err)
+	if err = migrateAegiss(ctx, conn, nil); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error for invalid 101 checksum, got %v", err)
 	}
 }
 

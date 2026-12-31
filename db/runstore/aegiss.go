@@ -174,7 +174,7 @@ func migrateAegiss(ctx context.Context, conn *sql.Conn, readSkill SkillUploadRea
 		}
 		checksum := fmt.Sprintf("%x", sha256.Sum256(data))
 		if version <= len(current) {
-			if current[version] != checksum {
+			if !aegissMigrationChecksumMatches(version, current[version], checksum) {
 				return fmt.Errorf("migration %06d checksum mismatch", version)
 			}
 			continue
@@ -184,6 +184,18 @@ func migrateAegiss(ctx context.Context, conn *sql.Conn, readSkill SkillUploadRea
 		}
 	}
 	return nil
+}
+
+// Migration 000101 was merged into main (PR #34) with the report-preservation
+// SQL inlined before it was extracted back to preserveResearchReportsSQL so
+// earlier production databases stay compatible.
+const mainUnifiedMigration101Checksum = "2973771d318b2d19de6d0d61b26920d67b7bdaa174f3ce9396348c1f298851c2"
+
+func aegissMigrationChecksumMatches(version int, recorded, expected string) bool {
+	if recorded == expected {
+		return true
+	}
+	return version == 101 && recorded == mainUnifiedMigration101Checksum
 }
 
 func readAegissVersions(ctx context.Context, conn *sql.Conn) (map[int]string, error) {
