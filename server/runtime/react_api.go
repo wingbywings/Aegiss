@@ -1008,7 +1008,8 @@ func (a *aegissAPI) listSideQuestions(w http.ResponseWriter, r *http.Request, sc
 	writeSSE(w, flusher, "snapshot", snapshot)
 	keepAlive := time.NewTicker(20 * time.Second)
 	defer keepAlive.Stop()
-	var lastID, lastModel string
+	var lastID, lastModel, lastAnswer string
+	var lastSeq int64
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1020,12 +1021,10 @@ func (a *aegissAPI) listSideQuestions(w http.ResponseWriter, r *http.Request, sc
 			if !open {
 				return
 			}
-			// Send model changes and final answers, not a growing copy of
-			// the answer for every token.
-			if update.Running() && update.ID == lastID && update.Context.AnswerModel == lastModel {
+			if update.ID == lastID && update.Sequence <= lastSeq && update.Answer == lastAnswer && update.Context.AnswerModel == lastModel {
 				continue
 			}
-			lastID, lastModel = update.ID, update.Context.AnswerModel
+			lastID, lastModel, lastAnswer, lastSeq = update.ID, update.Context.AnswerModel, update.Answer, update.Sequence
 			writeSSE(w, flusher, "exchange", update)
 		}
 	}

@@ -105,6 +105,7 @@ func BuildRequest(s Snapshot, history []Exchange, question string) (llm.Completi
 		return req, err
 	}
 	req.Tools = nil
+	req.Thinking = "disabled"
 	base := observationMessages(req.Messages)
 	req.MaxTokens = outputBudget(req, 0)
 	var success []Exchange

@@ -156,26 +156,41 @@ func (r *SideQuestionRunner) AskScoped(ctx context.Context, parent sidequestion.
 		ci.ReportAsOf, ci.MissingSnapshot, ci.ReadFailed, ci.LookupFailed, ci.Sources = meta.ReportAsOf, meta.MissingSnapshot, meta.ReadFailed, meta.LookupFailed, meta.Sources
 		return ci
 	}
-	// Persist transitions, not each token. Partial text can split credentials.
-	var lastPhase, lastModel string
-	ans, ctxInfo, askErr := svc.Respond(ctx, observation, question, replay, opts, func(partial sidequestion.Answer, ci sidequestion.ContextInfo) {
-		if ci.Phase == lastPhase && ci.AnswerModel == lastModel {
+	// Stream redacted accumulated text. Persist less often than SSE so a
+	// reconnect can catch up without writing every token.
+	const sideStreamFlush = 50 * time.Millisecond
+	const sideStreamPersist = 250 * time.Millisecond
+	var lastPhase, lastModel, lastPublished string
+	var lastPublish, lastPersist time.Time
+	publishPartial := func(text string, usage llm.Usage, ci sidequestion.ContextInfo, force bool) {
+		text = redact(text)
+		phaseChanged := ci.Phase != lastPhase || ci.AnswerModel != lastModel
+		if !force && !phaseChanged && text == lastPublished {
 			return
 		}
-		lastPhase, lastModel = ci.Phase, ci.AnswerModel
+		now := time.Now()
+		if !force && !phaseChanged && !lastPublish.IsZero() && now.Sub(lastPublish) < sideStreamFlush {
+			return
+		}
+		lastPhase, lastModel, lastPublished, lastPublish = ci.Phase, ci.AnswerModel, text, now
 		seq++
 		ci = decorate(ci)
-		partial.Text = ""
-		partial.Usage.Add(extra)
-		_ = r.store.UpdateSideRequest(ctx, ex.ID, "running", "", "", seq, partial.Usage, ci)
+		if force || phaseChanged || lastPersist.IsZero() || now.Sub(lastPersist) >= sideStreamPersist {
+			_ = r.store.UpdateSideRequest(ctx, ex.ID, "running", text, "", seq, usage, ci)
+			lastPersist = now
+		}
 		if publish != nil {
 			cp := *ex
-			cp.Answer = partial.Text
+			cp.Answer = text
 			cp.Sequence = seq
-			cp.Usage = partial.Usage
+			cp.Usage = usage
 			cp.Context = ci
 			publish(cp)
 		}
+	}
+	ans, ctxInfo, askErr := svc.Respond(ctx, observation, question, replay, opts, func(partial sidequestion.Answer, ci sidequestion.ContextInfo) {
+		partial.Usage.Add(extra)
+		publishPartial(partial.Text, partial.Usage, ci, false)
 	})
 	ctxInfo = decorate(ctxInfo)
 	ans.Usage.Add(extra)

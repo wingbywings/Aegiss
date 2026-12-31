@@ -118,6 +118,7 @@ function SideThread({
   const latest = items.at(-1);
   const running = latest?.status === "running";
   const activeModel = running ? latest.context?.answer_model : undefined;
+  const listRef = useRef<HTMLDivElement>(null);
   const statusLabels: Record<string, string> = {
     running: copy.running,
     completed: locale === "zh" ? "已回答" : "Answered",
@@ -160,6 +161,10 @@ function SideThread({
       source.close();
     };
   }, [mode, targetId, intentId, role, receive, selection, refresh, zh]);
+
+  useEffect(() => {
+    if (running && latest) listRef.current?.scrollTo({ top: 0 });
+  }, [running, latest]);
 
   async function handleAsk(e: FormEvent) {
     e.preventDefault();
@@ -293,7 +298,7 @@ function SideThread({
           <p className="wrap-anywhere rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>
         )}
       </div>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+      <div ref={listRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
         <div className="min-w-0 space-y-3">
           {items.length === 0 ? (
             <p className="py-10 text-center text-xs text-muted-foreground">{consoleCopy[locale].emptyState}</p>
@@ -354,7 +359,7 @@ function SideThread({
                     </button>
                   )}
                 </div>
-                {item.context?.answer_model && item.status !== "running" && (
+                {item.context?.answer_model && (
                   <p className="wrap-anywhere text-muted-foreground text-xs">
                     {copy.sideAnswerModel} · {item.context.answer_model}
                   </p>
@@ -364,10 +369,21 @@ function SideThread({
                     {item.error}
                   </p>
                 )}
-                {item.answer && (
+                {(item.answer || item.status === "running") && (
                   <div className="min-w-0 border-t pt-2.5">
-                    <Markdown text={item.answer} className="mx-0 max-w-none" />
-                    {canInspect && !archive && scope && (
+                    {item.answer ? (
+                      <Markdown text={item.answer} className="mx-0 max-w-none" />
+                    ) : (
+                      <p className="text-muted-foreground text-xs">
+                        {item.context?.phase === "answering"
+                          ? t("正在生成回答…", "Generating answer…")
+                          : t("正在准备上下文…", "Preparing context…")}
+                      </p>
+                    )}
+                    {item.status === "running" && item.answer && (
+                      <span className="bg-foreground/70 ml-0.5 inline-block h-4 w-1.5 animate-pulse align-text-bottom" />
+                    )}
+                    {canInspect && !archive && scope && item.status !== "running" && item.answer && (
                       <SideCitations
                         key={`${scope.revision}-${scope.attempt_id}-${refresh}`}
                         text={item.answer}

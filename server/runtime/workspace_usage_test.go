@@ -37,24 +37,33 @@ func TestMeasureWorkspaceUsageCountsRegularFiles(t *testing.T) {
 	}
 }
 
-func TestCachedWorkspaceUsageReusesRecentMeasurement(t *testing.T) {
+func TestWorkspaceUsageReusesStoredMeasurementUntilRefresh(t *testing.T) {
 	resetWorkspaceUsageCache()
-	root := t.TempDir()
+	dataDir := t.TempDir()
+	api := &aegissAPI{dataDir: dataDir}
+	root := api.explorationWorkspaceRoot(1)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("abcd"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if got := cachedWorkspaceUsage(ctx, root); got != 4 {
+	if got := api.taskWorkspaceBytes(ctx, 1, false); got != 4 {
 		t.Fatalf("first measurement = %d", got)
 	}
 	if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("ef"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := cachedWorkspaceUsage(ctx, root); got != 4 {
-		t.Fatalf("cached measurement = %d, want 4", got)
+	if got := api.taskWorkspaceBytes(ctx, 1, false); got != 4 {
+		t.Fatalf("stored measurement = %d, want 4", got)
 	}
-	resetWorkspaceUsageCache()
-	if got := cachedWorkspaceUsage(ctx, root); got != 6 {
+	if got := api.taskWorkspaceBytes(ctx, 1, true); got != 6 {
 		t.Fatalf("refreshed measurement = %d, want 6", got)
+	}
+	api.persistWorkspaceUsage()
+	resetWorkspaceUsageCache()
+	if got := api.taskWorkspaceBytes(ctx, 1, false); got != 6 {
+		t.Fatalf("persisted measurement = %d, want 6", got)
 	}
 }

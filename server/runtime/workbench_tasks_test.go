@@ -190,6 +190,24 @@ func TestWorkbenchTaskWorkspaceBytes(t *testing.T) {
 	if runs.Executions[0].WorkspaceBytes == nil || *runs.Executions[0].WorkspaceBytes != 14 {
 		t.Fatalf("execution workspace_bytes = %v, body %s", runs.Executions[0].WorkspaceBytes, w.Body.String())
 	}
+	if err = os.WriteFile(filepath.Join(root, "out", "more.txt"), []byte("more"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w = read("")
+	if err = json.Unmarshal(w.Body.Bytes(), &list); err != nil || list.Tasks[0].WorkspaceBytes == nil || *list.Tasks[0].WorkspaceBytes != 14 {
+		t.Fatalf("list workspace_bytes = %v, body %s", list.Tasks[0].WorkspaceBytes, w.Body.String())
+	}
+	refresh := httptest.NewRequest(http.MethodPost, "/", nil)
+	refresh.SetPathValue("project", itoa(p.ID))
+	refresh.Header.Set("Idempotency-Key", "refresh-workspace-usage")
+	refreshed := httptest.NewRecorder()
+	api.refreshWorkbenchWorkspaceUsage(refreshed, refresh)
+	if refreshed.Code != 200 {
+		t.Fatal(refreshed.Body.String())
+	}
+	if err = json.Unmarshal(refreshed.Body.Bytes(), &list); err != nil || list.Tasks[0].WorkspaceBytes == nil || *list.Tasks[0].WorkspaceBytes != 18 {
+		t.Fatalf("refreshed workspace_bytes = %v, body %s", list.Tasks[0].WorkspaceBytes, refreshed.Body.String())
+	}
 }
 
 func TestCopyWorkspaceSnapshotFiltersEntries(t *testing.T) {

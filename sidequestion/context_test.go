@@ -38,6 +38,15 @@ func TestSideAnswerTracksPoolFallbackIndependentlyOfSnapshot(t *testing.T) {
 	}
 }
 
+func isSummaryCall(r llm.CompletionRequest) bool {
+	for _, s := range r.System {
+		if s == summaryInstruction || s == summaryRetryInstruction {
+			return true
+		}
+	}
+	return false
+}
+
 func replayFixture(history []Exchange, memory *Memory) Replay {
 	return Replay{Memory: *memory, Load: func(_ context.Context, after int64) ([]Exchange, error) {
 		var page []Exchange
@@ -136,12 +145,15 @@ func TestSideLongExchangeAndSnapshotCompactionAreBounded(t *testing.T) {
 			calls, answers := 0, 0
 			var final llm.CompletionRequest
 			p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-				if r.Thinking == "disabled" {
+				if isSummaryCall(r) {
 					calls++
 					if len(r.Tools) != 0 || EstimateInputTokens(r)+r.MaxTokens > 32000 || !utf8.ValidString(r.Messages[0].Text()) {
 						t.Fatal("unsafe summary request")
 					}
 					return assistant("goal, evidence and unresolved questions"), "end_turn", llm.Usage{OutputTokens: 3}, nil
+				}
+				if r.Thinking != "disabled" {
+					t.Fatal("answer request kept thinking enabled")
 				}
 				answers++
 				final = r
@@ -185,9 +197,12 @@ func TestSideOverflowRecoveryOnceAndFailureUsage(t *testing.T) {
 		t.Run(fmt.Sprint(twice), func(t *testing.T) {
 			answers, summaries := 0, 0
 			p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-				if r.Thinking == "disabled" {
+				if isSummaryCall(r) {
 					summaries++
 					return assistant("summary"), "end_turn", llm.Usage{InputTokens: 3}, nil
+				}
+				if r.Thinking != "disabled" {
+					t.Fatal("answer request kept thinking enabled")
 				}
 				answers++
 				if answers == 1 || twice {
@@ -234,8 +249,11 @@ func TestSideSummaryCancellationAndFailureDoNotAdvanceMemory(t *testing.T) {
 			p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 				calls++
 				usage := llm.Usage{InputTokens: 9}
-				if r.Thinking != "disabled" {
+				if !isSummaryCall(r) {
 					t.Fatal("failed summary continued to answer")
+				}
+				if r.Thinking != "disabled" {
+					t.Fatal("summary request kept thinking enabled")
 				}
 				switch mode {
 				case "cancel":
@@ -282,7 +300,10 @@ func TestSideSummaryRecoversWithoutSavingPartialOutput(t *testing.T) {
 			var requests []llm.CompletionRequest
 			answers, saves := 0, 0
 			p := fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-				if req.Thinking != "disabled" {
+				if !isSummaryCall(req) {
+					if req.Thinking != "disabled" {
+						t.Fatal("answer request kept thinking enabled")
+					}
 					answers++
 					if memory.History != "complete summary" || memory.Through != 1 {
 						t.Fatalf("answer started before complete summary was saved: %+v", memory)
@@ -398,7 +419,7 @@ func TestSideSummaryCallCapAndStaticBudget(t *testing.T) {
 	calls := 0
 	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if r.Thinking != "disabled" {
+		if !isSummaryCall(r) || r.Thinking != "disabled" {
 			t.Fatal("oversized request answered")
 		}
 		return assistant("bounded summary"), "end_turn", llm.Usage{OutputTokens: 1}, nil
@@ -427,9 +448,12 @@ func TestSideTwentyLongRepliesRespectSmallWindow(t *testing.T) {
 		if EstimateInputTokens(req)+req.MaxTokens > 32000 {
 			t.Fatal("request exceeds small model window")
 		}
-		if req.Thinking == "disabled" {
+		if isSummaryCall(req) {
 			calls++
 			return assistant("historical objectives and evidence"), "end_turn", llm.Usage{}, nil
+		}
+		if req.Thinking != "disabled" {
+			t.Fatal("answer request kept thinking enabled")
 		}
 		return assistant("answer"), "end_turn", llm.Usage{}, nil
 	}}
@@ -443,9 +467,12 @@ func TestSideTwentyLongRepliesRespectSmallWindow(t *testing.T) {
 func TestSideOverflowWithoutReductionDoesNotRepeatAnswer(t *testing.T) {
 	answers, summaries := 0, 0
 	p := fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		if req.Thinking == "disabled" {
+		if isSummaryCall(req) {
 			summaries++
 			return assistant(strings.Repeat("longer summary ", 100)), "end_turn", llm.Usage{InputTokens: 3}, nil
+		}
+		if req.Thinking != "disabled" {
+			t.Fatal("answer request kept thinking enabled")
 		}
 		answers++
 		return llm.Message{}, "", llm.Usage{InputTokens: 5}, errors.New("context_length_exceeded")
@@ -454,5 +481,35 @@ func TestSideOverflowWithoutReductionDoesNotRepeatAnswer(t *testing.T) {
 	out, _, err := (SideQuestionService{p}).Respond(t.Context(), snapshot, "question", Replay{}, ContextOptions{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "未能进一步缩减") || answers != 1 || summaries != 1 || out.Usage.InputTokens != 8 {
 		t.Fatalf("no-progress recovery: %d %d %+v %v", answers, summaries, out, err)
+	}
+}
+
+func TestSideAnswerDisablesThinkingAndStreamsText(t *testing.T) {
+	var seen []string
+	p := fakeProvider{
+		complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			if req.Thinking != "disabled" || len(req.Tools) != 0 {
+				t.Fatal("answer request kept thinking or tools")
+			}
+			return assistant("unused"), "end_turn", llm.Usage{}, nil
+		},
+		stream: func(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+			if req.Thinking != "disabled" || len(req.Tools) != 0 {
+				t.Fatal("stream request kept thinking or tools")
+			}
+			return func(y func(llm.StreamEvent, error) bool) {
+				y(llm.StreamEvent{Type: llm.SETextDelta, Text: "先看"}, nil)
+				y(llm.StreamEvent{Type: llm.SETextDelta, Text: "回执"}, nil)
+				y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+			}
+		},
+	}
+	out, _, err := (SideQuestionService{p}).Respond(t.Context(), Snapshot{Request: fixture(), Model: Model{Streaming: true}}, "刚才写入成功了吗", Replay{}, ContextOptions{}, func(a Answer, ci ContextInfo) {
+		if ci.Phase == "answering" && a.Text != "" && (len(seen) == 0 || seen[len(seen)-1] != a.Text) {
+			seen = append(seen, a.Text)
+		}
+	})
+	if err != nil || out.Text != "先看回执" || !reflect.DeepEqual(seen, []string{"先看", "先看回执"}) {
+		t.Fatalf("stream=%q updates=%v err=%v", out.Text, seen, err)
 	}
 }

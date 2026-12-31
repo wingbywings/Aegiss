@@ -314,6 +314,7 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 	}
 	req.MaxTokens = outputBudget(req, options.OutputTokens)
 	req.Tools = nil
+	req.Thinking = "disabled"
 	base := observationMessages(req.Messages)
 	limit := inputBudget(snapshot, req.MaxTokens)
 	if force {

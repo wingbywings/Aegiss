@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   ChevronRight,
+  HardDrive,
   ListChecks,
   MessageSquare,
   Plus,
@@ -30,7 +31,13 @@ import { Textarea } from "@/components/ui/textarea";
 import type { Cadence } from "@/lib/cadence";
 import { consoleCopy } from "@/lib/console-i18n";
 import { useLocale } from "@/lib/locale";
-import { type Exploration, getWorkerTradeTools, listExplorations, runtimeFetch } from "@/lib/runtime-api";
+import {
+  type Exploration,
+  getWorkerTradeTools,
+  listExplorations,
+  runtimeFetch,
+  runtimeMutate,
+} from "@/lib/runtime-api";
 import { createTaskWithFiles } from "@/lib/task-files";
 
 import { ExtensionPicker } from "../settings/domain-extensions";
@@ -85,6 +92,7 @@ function TaskIndex({ project }: { project: string }) {
   const [workerTradeTools, setWorkerTradeTools] = useState<string[] | null>(null);
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
+  const [usageBusy, setUsageBusy] = useState(false);
   useEffect(() => {
     if (!turboMode || !project) {
       setWorkerTradeTools(null);
@@ -136,6 +144,18 @@ function TaskIndex({ project }: { project: string }) {
       if (serial.current === n) setError(String(e));
     }
   }, [project]);
+  const updateWorkspaceUsage = useCallback(async () => {
+    if (usageBusy) return;
+    setUsageBusy(true);
+    try {
+      await runtimeMutate(`${tasksURL(project)}/workspace-usage`, {});
+      await reload();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setUsageBusy(false);
+    }
+  }, [project, reload, usageBusy]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh on server events
   useEffect(() => {
     void reload();
@@ -309,6 +329,10 @@ function TaskIndex({ project }: { project: string }) {
           <Button size="sm" variant="outline" onClick={() => void reload()}>
             <RefreshCw />
             {consoleCopy[locale].refresh}
+          </Button>
+          <Button size="sm" variant="outline" disabled={usageBusy} onClick={() => void updateWorkspaceUsage()}>
+            <HardDrive />
+            {usageBusy ? t("正在更新占用", "Updating usage") : t("更新占用", "Update usage")}
           </Button>
           <Button
             size="sm"

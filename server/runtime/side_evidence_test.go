@@ -91,7 +91,7 @@ func TestSideObservationIsolation(t *testing.T) {
 	}
 	before := state()
 	first := ask("first question", agentrt.SideOptions{})
-	if len(prov.calls) != 1 || len(prov.calls[0].Tools) != 0 || first.Context.ReportAsOf == "" || first.Context.AttemptID != n.AttemptID {
+	if len(prov.calls) != 1 || len(prov.calls[0].Tools) != 0 || prov.calls[0].Thinking != "disabled" || first.Context.ReportAsOf == "" || first.Context.AttemptID != n.AttemptID {
 		t.Fatal(first)
 	}
 	raw, _ := json.Marshal(prov.calls[0])

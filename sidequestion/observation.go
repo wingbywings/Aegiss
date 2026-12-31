@@ -51,6 +51,7 @@ func (s Snapshot) Observation(redact func(string) string) Snapshot {
 		req.Messages[i].Content = []llm.ContentBlock{llm.TextBlock(redact(m.Text()))}
 	}
 	req.System = []string{instruction}
+	req.Thinking = "disabled"
 	req.DynamicBoundary = 0
 	s.Request = req
 	return s
