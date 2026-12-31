@@ -63,7 +63,7 @@ func (es *ExplorationStore) operatorEligible(ctx context.Context, tx *sql.Tx, re
 	var ok bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.explorations e
  WHERE e.id=$1 AND e.revision=$2 AND e.status='open' AND (deadline_unix=0 OR deadline_unix>extract(epoch FROM clock_timestamp()))
- AND NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=e.id)
+ AND NOT EXISTS(SELECT FROM public.research_fires WHERE exploration_id=e.id AND NOT in_place)
  AND NOT EXISTS(SELECT FROM public.task_constraints WHERE exploration_id=e.id)
  AND NOT EXISTS(SELECT FROM public.approval_requests WHERE exploration_id=e.id AND status='pending')
  AND NOT EXISTS(SELECT FROM public.exploration_nodes WHERE exploration_id=e.id AND revision=e.revision AND kind='goal'

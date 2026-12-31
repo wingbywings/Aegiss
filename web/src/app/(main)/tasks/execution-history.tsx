@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import Link from "next/link";
 
+import { ClampContent } from "@/components/console/clamp-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -28,6 +29,7 @@ export type Execution = {
   trigger_reason?: string;
   turbo_mode: boolean;
   restricted_writes: boolean;
+  workspace_bytes?: number;
 };
 
 export type UnifiedTask = {
@@ -39,6 +41,7 @@ export type UnifiedTask = {
   execution_count: number;
   triggers: { key: string; type: string; enabled: boolean; revision: number; next_at?: string }[];
   created_at: string;
+  workspace_bytes?: number;
 };
 
 export function tasksURL(project: string) {
@@ -92,14 +95,17 @@ export function ExecutionHistory({
         if (!value) onClose();
       }}
     >
-      <SheetContent className="w-full! sm:max-w-xl!">
-        <SheetHeader className="border-b p-5">
+      <SheetContent className="w-full! gap-0 overflow-hidden sm:max-w-xl!">
+        <SheetHeader className="max-h-[45%] shrink-0 overflow-y-auto border-b p-5">
           <SheetTitle>
             {t("持续运行与历史", "Continuity & history")} · {runs?.length ?? task.execution_count}
           </SheetTitle>
-          <SheetDescription className="break-words">{task.title}</SheetDescription>
+          <SheetDescription className="sr-only">{task.title}</SheetDescription>
+          <ClampContent collapsedClassName="max-h-16" expandedClassName="max-h-40 overflow-y-auto">
+            <p className="break-words text-muted-foreground text-sm">{task.title}</p>
+          </ClampContent>
         </SheetHeader>
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 pb-6 text-sm">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-6 text-sm">
           <TaskAutomation
             base={base}
             project={project}
@@ -147,17 +153,23 @@ export function ExecutionHistory({
                   <p className="text-muted-foreground text-xs">
                     {new Date(run.started_at).toLocaleString(locale)} · {run.key} · r{run.revision}
                   </p>
-                  {run.summary && <p className="whitespace-pre-wrap break-words">{run.summary}</p>}
+                  {run.summary && (
+                    <ClampContent collapsedClassName="max-h-24">
+                      <p className="whitespace-pre-wrap break-words">{run.summary}</p>
+                    </ClampContent>
+                  )}
                   {run.handoff && (
                     <div className="space-y-1 rounded-md bg-muted/50 p-2.5 text-xs">
                       <p className="font-medium">{t("交接状态", "Handoff")}</p>
-                      <p className="whitespace-pre-wrap break-words">{run.handoff.progress_summary}</p>
-                      {run.handoff.next_actions && (
-                        <p className="whitespace-pre-wrap break-words text-muted-foreground">
-                          {t("下一轮跟进：", "Next: ")}
-                          {run.handoff.next_actions}
-                        </p>
-                      )}
+                      <ClampContent collapsedClassName="max-h-24">
+                        <p className="whitespace-pre-wrap break-words">{run.handoff.progress_summary}</p>
+                        {run.handoff.next_actions && (
+                          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                            {t("下一轮跟进：", "Next: ")}
+                            {run.handoff.next_actions}
+                          </p>
+                        )}
+                      </ClampContent>
                     </div>
                   )}
                   {!!policy.length && (

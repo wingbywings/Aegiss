@@ -25,12 +25,14 @@ import {
 } from "lucide-react";
 
 import { ApprovalFocus, ApprovalHistory, PendingApprovals } from "@/components/console/approval-records";
+import { ClampContent } from "@/components/console/clamp-content";
 import { DeleteResource } from "@/components/console/delete-resource";
 import { DeliveryPreviewDialog, deliveryDownloadUrl } from "@/components/console/delivery-preview-dialog";
 import { BackButton, ListPager, ModuleBlock, ModuleCard, usePagedItems } from "@/components/console/detail-layout";
 import { DomainKnowledge } from "@/components/console/domain-knowledge";
 import { ExplorationGraphView } from "@/components/console/exploration-graph";
 import Markdown from "@/components/console/markdown";
+import { PublishDeliveryButton } from "@/components/console/publish-delivery";
 import { DependencyList } from "@/components/console/task-dependencies";
 import { TaskSandboxControl } from "@/components/console/task-sandbox-control";
 import { WorkspaceFileExplorer } from "@/components/console/workspace-file-explorer";
@@ -237,7 +239,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
       setHistoryError(t("读取失败，请重试", "Unable to load. Retry."));
       return;
     }
-    setHistoryError(t("请从原任务列表打开重复与历史", "Open Repeat & history from the original task list"));
+    setHistoryError(t("未找到该任务的持续运行记录", "No continuity record found for this task"));
   }
   const tabs = [
     ["sessions", t("会话", "Sessions"), MessagesSquare],
@@ -340,6 +342,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
             <Download className="size-3.5" />
             <span>{t("下载", "Download")}</span>
           </a>
+          <PublishDeliveryButton project={project} taskId={id} file={file} />
         </div>
       </div>
     );
@@ -378,6 +381,9 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           {top}
           <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
           <span className="font-mono text-muted-foreground text-xs">#{id}</span>
+          {(task.execution_count ?? 0) > 1 && task.run_ordinal ? (
+            <Badge variant="outline">{t(`重复任务第 ${task.run_ordinal} 轮`, `Repeat run ${task.run_ordinal}`)}</Badge>
+          ) : null}
           <h1 className="truncate font-semibold text-sm" title={task.goal}>
             {task.goal}
           </h1>
@@ -448,6 +454,9 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           <span className="hidden shrink-0 items-center gap-1.5 text-muted-foreground text-xs sm:flex">
             <span className={`size-1.5 rounded-full${online ? "bg-emerald-500" : "bg-amber-500"}`} />
             {online ? t("实时", "Live") : t("连接中", "Connecting")} · {t("轮次", "Round")} {task.round_no}
+            {(task.execution_count ?? 0) > 1 && task.run_ordinal
+              ? ` · ${t(`重复任务第 ${task.run_ordinal} 轮`, `Repeat run ${task.run_ordinal}`)}`
+              : ""}
           </span>
         </div>
         <TabsContent value="sessions" className="min-w-0">
@@ -468,6 +477,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
         <TabsContent value="overview" className="space-y-4">
           <PauseMetrics key={id} task={task} version={reportVersion} onReview={() => changeTab("intercept")} />
           <ModuleCard
+            collapsible
             tone="sky"
             title={t("任务信息", "Task information")}
             actions={
@@ -516,9 +526,13 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               </p>
             )}
             <ModuleBlock title={t("目标与描述", "Goal and description")}>
-              <p className="wrap-anywhere whitespace-pre-wrap">{task.goal}</p>
+              <ClampContent>
+                <p className="wrap-anywhere whitespace-pre-wrap">{task.goal}</p>
+              </ClampContent>
               {task.description && (
-                <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground">{task.description}</p>
+                <ClampContent>
+                  <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground">{task.description}</p>
+                </ClampContent>
               )}
               <DependencyList items={task.dependencies} />
             </ModuleBlock>
@@ -630,6 +644,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
           </ModuleCard>
           {task.handoff && (
             <ModuleCard
+              collapsible
               tone="teal"
               title={t("跨轮交接状态", "Continuity handoff")}
               actions={
@@ -641,18 +656,24 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               }
             >
               <ModuleBlock title={t("累计进展", "Progress summary")}>
-                <p className="wrap-anywhere whitespace-pre-wrap">{task.handoff.progress_summary}</p>
+                <ClampContent>
+                  <p className="wrap-anywhere whitespace-pre-wrap">{task.handoff.progress_summary}</p>
+                </ClampContent>
               </ModuleBlock>
               {task.handoff.next_actions && (
                 <ModuleBlock title={t("下一轮跟进事项", "Next actions")}>
-                  <p className="wrap-anywhere whitespace-pre-wrap">{task.handoff.next_actions}</p>
+                  <ClampContent>
+                    <p className="wrap-anywhere whitespace-pre-wrap">{task.handoff.next_actions}</p>
+                  </ClampContent>
                 </ModuleBlock>
               )}
               {task.handoff.persistent_state && Object.keys(task.handoff.persistent_state).length > 0 && (
                 <ModuleBlock title={t("持久化状态账本", "Persistent state")}>
-                  <pre className="max-h-60 overflow-auto rounded-md bg-muted/60 p-3 text-xs">
-                    {JSON.stringify(task.handoff.persistent_state, null, 2)}
-                  </pre>
+                  <ClampContent collapsedClassName="max-h-40">
+                    <pre className="overflow-auto rounded-md bg-muted/60 p-3 text-xs">
+                      {JSON.stringify(task.handoff.persistent_state, null, 2)}
+                    </pre>
+                  </ClampContent>
                 </ModuleBlock>
               )}
             </ModuleCard>
@@ -675,12 +696,14 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
             </ModuleCard>
           )}
           {(deliveryGroups.length > 0 || !!task.summary) && (
-            <ModuleCard tone="emerald" title={t("交付与摘要", "Deliveries and summary")}>
+            <ModuleCard collapsible tone="emerald" title={t("交付与摘要", "Deliveries and summary")}>
               {task.summary && (
                 <ModuleBlock title={t("任务摘要", "Task summary")}>
-                  <div className="rounded-lg border border-background/70 bg-background/75 px-4 py-2 dark:border-white/10 dark:bg-background/40">
-                    <Markdown text={task.summary} className="mx-0 max-w-none" />
-                  </div>
+                  <ClampContent>
+                    <div className="rounded-lg border border-background/70 bg-background/75 px-4 py-2 dark:border-white/10 dark:bg-background/40">
+                      <Markdown text={task.summary} className="mx-0 max-w-none" />
+                    </div>
+                  </ClampContent>
                 </ModuleBlock>
               )}
               {deliveryGroups.length > 0 && (
@@ -735,6 +758,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
             </ModuleCard>
           )}
           <ModuleCard
+            collapsible
             tone="teal"
             title={
               <>
@@ -760,7 +784,7 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                     ) : (
                       <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     )}
-                    <span className="wrap-anywhere min-w-0 flex-1">
+                    <span className="wrap-anywhere line-clamp-3 min-w-0 flex-1 group-open:line-clamp-none">
                       #{n.id} {field(n)} <GoalCheckLabel state={graph.goal_checks?.[n.id]} />
                     </span>
                     <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
@@ -789,7 +813,9 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
                           <p>{t("历史证据", "Legacy evidence")}</p>
                         )}
                         #{f.id} · {field(f)}
-                        <p className="mt-1 whitespace-pre-wrap">{field(f, "evidence") || field(f, "detail")}</p>
+                        <ClampContent collapsedClassName="max-h-24">
+                          <p className="mt-1 whitespace-pre-wrap">{field(f, "evidence") || field(f, "detail")}</p>
+                        </ClampContent>
                         <EvidenceDetails task={id} node={f} reload={reload} />
                       </div>
                     ))}
@@ -844,15 +870,19 @@ export function TaskDetail({ id, project }: { id: number; project: string }) {
               </p>
             )}
           </ModuleCard>
-          <ModuleCard tone="rose" title={copy.tasks.constraintsTitle}>
+          <ModuleCard collapsible tone="rose" title={copy.tasks.constraintsTitle}>
             {!graph.constraints.length && <p className="text-muted-foreground text-xs">{copy.emptyState}</p>}
             {pagedConstraints.items.map((c) => (
-              <p
+              <div
                 key={c.id}
                 className="wrap-anywhere rounded-lg border border-background/70 bg-background/75 px-3 py-2 dark:border-white/10 dark:bg-background/40"
               >
-                {constraintModeLabel(locale, c.mode)} · {c.rule}
-              </p>
+                <ClampContent collapsedClassName="max-h-16">
+                  <p>
+                    {constraintModeLabel(locale, c.mode)} · {c.rule}
+                  </p>
+                </ClampContent>
+              </div>
             ))}
             <ListPager
               page={pagedConstraints.page}

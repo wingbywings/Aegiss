@@ -475,10 +475,10 @@ func (v runtimeValues) build(startup context.Context, manager *runtimeManager, g
 	// Recover tasks once. A settings PATCH may arrive while previous HTTP
 	// handlers are still serving SSE connections for the same tasks.
 	if manager.live == nil {
-		manager.liveCtx, manager.stopLive = context.WithCancel(context.Background())
+		manager.liveCtx, manager.stopLive = context.WithCancelCause(context.Background())
 		manager.live = runtimeapi.NewLiveEngine(store, engine, nil)
 		if err := manager.live.Coordinator().InitErr; err != nil {
-			manager.stopLive()
+			manager.stopLive(err)
 			manager.live = nil
 			return fmt.Errorf("initialize approvals: %w", err)
 		}

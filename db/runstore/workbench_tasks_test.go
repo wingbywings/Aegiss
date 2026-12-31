@@ -2,7 +2,9 @@ package runstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,25 +13,36 @@ import (
 	"time"
 )
 
-func achieveTestRun(t *testing.T, s *AegissStore, ctx context.Context, expID int64, summary string) {
+func achieveTestRun(t *testing.T, s *AegissStore, ctx context.Context, expID int64, summary string) (goalID, factID int64, rev int64) {
 	t.Helper()
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT revision FROM public.explorations WHERE id=$1`, expID).Scan(&rev))
+	ctx = WithExecution(ctx, rev, 0)
 	g := s.ExplorationGraph(expID)
-	goalID, err := g.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "complete run"}, 1, "open", "system")
+	var err error
+	goalID, err = g.AddNode(ctx, NodeKindGoal, map[string]any{"summary": "complete run"}, 1, "open", "system")
 	requireP0(t, err)
 	intentID, err := g.AddNode(ctx, NodeKindIntent, map[string]any{"summary": "execute"}, 1, "running", "planner")
 	requireP0(t, err)
 	requireP0(t, g.Link(ctx, goalID, intentID, RelSpawns))
 	var attemptID int64
-	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.exploration_attempts(exploration_id,revision,intent_id,owner,state) VALUES($1,1,$2,'w1','done') RETURNING id`, expID, intentID).Scan(&attemptID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `INSERT INTO public.exploration_attempts(exploration_id,revision,intent_id,owner,state) VALUES($1,$2,$3,'w1','done') RETURNING id`, expID, rev, intentID).Scan(&attemptID))
 	_, err = s.pool.ExecContext(ctx, `UPDATE public.exploration_nodes SET state='done',owner='w1',attempt_id=$2 WHERE id=$1`, intentID, attemptID)
 	requireP0(t, err)
-	factID, err := g.AddNode(ctx, NodeKindFact, map[string]any{"summary": "verified", "evidence": "live check", "confidence": "observed"}, 0, "confirmed", "w1")
+	factID, err = g.AddNode(ctx, NodeKindFact, map[string]any{"summary": "verified", "evidence": "live check", "confidence": "observed"}, 0, "confirmed", "w1")
 	requireP0(t, err)
 	_, err = s.pool.ExecContext(ctx, `UPDATE public.exploration_nodes SET attempt_id=$2 WHERE id=$1`, factID, attemptID)
 	requireP0(t, err)
 	requireP0(t, g.Link(ctx, intentID, factID, RelYields))
 	requireP0(t, g.ProveGoal(ctx, goalID, []int64{factID}, "ok"))
 	requireP0(t, s.SetExplorationStatus(ctx, expID, "achieved", summary))
+	return goalID, factID, rev
+}
+
+func recordTestDelivery(t *testing.T, s *AegissStore, ctx context.Context, expID, rev, goalID, factID int64, name string, body []byte) {
+	t.Helper()
+	sum := sha256.Sum256(body)
+	_, err := s.pool.ExecContext(ctx, `INSERT INTO public.exploration_deliveries(exploration_id,revision,goal_id,fact_id,name,digest,content) VALUES($1,$2,$3,$4,$5,$6,$7)`, expID, rev, goalID, factID, name, hex.EncodeToString(sum[:]), body)
+	requireP0(t, err)
 }
 
 func TestWorkbenchTaskProjection(t *testing.T) {
@@ -113,7 +126,8 @@ func TestContinuousTriggerLifecycleAndHandoff(t *testing.T) {
 	})
 	requireP0(t, err)
 
-	achieveTestRun(t, s, ctx, root.ID, "run 1 done")
+	g1, f1, r1 := achieveTestRun(t, s, ctx, root.ID, "run 1 done")
+	recordTestDelivery(t, s, ctx, root.ID, r1, g1, f1, "report.md", []byte("delivery-v1\n"))
 
 	due, err := s.DueTaskTriggers(ctx, time.Now().Add(time.Second))
 	requireP0(t, err)
@@ -121,40 +135,56 @@ func TestContinuousTriggerLifecycleAndHandoff(t *testing.T) {
 		t.Fatalf("expected continuous trigger due, got %v", due)
 	}
 
+	copyCalled := false
 	var copiedFrom, copiedTo int64
 	batch := &TaskFileBatch{
 		InheritWorkspace: func(src, dst int64) ([]string, error) {
+			copyCalled = true
 			copiedFrom, copiedTo = src, dst
-			return []string{"state.json", "scripts/check.py"}, nil
+			return []string{"ledger.json"}, nil
 		},
 	}
-	fire, err := s.DispatchTaskTrigger(ctx, p, tr.ID, 0, "", time.Now().Add(time.Second), batch)
+	fire, err := s.DispatchTaskTriggerWithNote(ctx, p, tr.ID, 0, "", "focus on pair A", time.Now().Add(time.Second), batch)
 	requireP0(t, err)
-	if fire.State != "started" || fire.Task == 0 {
-		t.Fatalf("expected follow-up started, got %+v", fire)
+	if fire.State != "started" || fire.Task == root.ID || fire.InPlace || fire.Revision != 1 {
+		t.Fatalf("expected follow-up on a new task from root=%d, got %+v", root.ID, fire)
 	}
-	if copiedFrom != root.ID || copiedTo != fire.Task {
-		t.Fatalf("expected workspace inherit %d->%d, got %d->%d", root.ID, fire.Task, copiedFrom, copiedTo)
+	if !copyCalled || copiedFrom != root.ID || copiedTo != fire.Task {
+		t.Fatalf("expected workspace inherit %d -> %d, copyCalled=%v from=%d to=%d", root.ID, fire.Task, copyCalled, copiedFrom, copiedTo)
+	}
+
+	rootAfter, err := s.GetExploration(ctx, root.ID)
+	requireP0(t, err)
+	if rootAfter.Revision != 1 || rootAfter.Description != "track target" || rootAfter.RunOrdinal != 1 || rootAfter.ExecutionCount != 2 {
+		t.Fatalf("expected root to stay on revision 1 as run 1, got %+v", rootAfter)
 	}
 	run2, err := s.GetExploration(ctx, fire.Task)
 	requireP0(t, err)
-	if !strings.Contains(run2.Description, "found candidate pair A") || !strings.Contains(run2.Description, "state.json") {
-		t.Fatalf("expected handoff & inherited files in description: %s", run2.Description)
-	}
-	var rootReq, run2Req string
-	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT requirements::text FROM public.exploration_requirements WHERE exploration_id=$1 AND revision=1 AND goal_id=0`, root.ID).Scan(&rootReq))
-	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT requirements::text FROM public.exploration_requirements WHERE exploration_id=$1 AND revision=1 AND goal_id=0`, run2.ID).Scan(&run2Req))
-	if run2Req != rootReq {
-		t.Fatalf("expected appended continuous context not to alter frozen root requirements: root=%s run2=%s", rootReq, run2Req)
+	if run2.Revision != 1 || run2.RunOrdinal != 2 || run2.RootID != root.ID || !strings.Contains(run2.Description, "found candidate pair A") || !strings.Contains(run2.Description, "focus on pair A") {
+		t.Fatalf("expected new child run with inherited context, got %+v", run2)
 	}
 
-	// Same-lineage report authorization allows run2 to reference root.ID.
-	if _, err := s.RelatedReport(ctx, p, run2.ID, 0, root.ID); errors.Is(err, ErrReportUnauthorized) {
-		t.Fatalf("expected same-lineage authorization, got ErrReportUnauthorized")
+	chargeID, err := s.ReserveResearchCall(ctx, fire.Task, "test-model", ModelPricing{}, 100, 100, false)
+	requireP0(t, err)
+	var chargedFire int64
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT fire_id FROM public.research_call_charges WHERE id=$1`, chargeID).Scan(&chargedFire))
+	if chargedFire != fire.ID {
+		t.Fatalf("expected charge bound to fire %d, got %d", fire.ID, chargedFire)
 	}
 
-	// Achieve run 2; max_runs=2 must auto-disable continuous trigger.
-	achieveTestRun(t, s, ctx, run2.ID, "run 2 done")
+	wbTask, err := s.WorkbenchTask(ctx, p, fmt.Sprintf("react:%d", root.ID))
+	requireP0(t, err)
+	if wbTask.ExecutionCount != 2 {
+		t.Fatalf("expected ExecutionCount=2, got %d", wbTask.ExecutionCount)
+	}
+	execs, err := s.WorkbenchExecutions(ctx, p, fmt.Sprintf("react:%d", root.ID))
+	requireP0(t, err)
+	if len(execs) != 2 || execs[0].Ordinal != 2 || execs[0].ExplorationID == nil || *execs[0].ExplorationID != fire.Task || execs[1].Ordinal != 1 || execs[1].ExplorationID == nil || *execs[1].ExplorationID != root.ID {
+		t.Fatalf("unexpected workbench executions: %+v", execs)
+	}
+
+	g2, f2, r2 := achieveTestRun(t, s, ctx, fire.Task, "run 2 done")
+	recordTestDelivery(t, s, ctx, fire.Task, r2, g2, f2, "report.md", []byte("delivery-v2\n"))
 
 	var stillEnabled bool
 	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT enabled FROM public.workbench_triggers WHERE id=$1`, tr.ID).Scan(&stillEnabled))
@@ -162,10 +192,97 @@ func TestContinuousTriggerLifecycleAndHandoff(t *testing.T) {
 		t.Fatal("expected continuous trigger to stop after max_runs=2")
 	}
 
-	diff, err := s.ExecutionDiff(ctx, p, fmt.Sprintf("react:%d", root.ID), root.ID, run2.ID)
+	diff, err := s.ExecutionDiffBySpec(ctx, p, fmt.Sprintf("react:%d", root.ID), fmt.Sprintf("%d:1", root.ID), fmt.Sprintf("%d:1", fire.Task))
 	requireP0(t, err)
-	if !strings.Contains(diff, "run 1 done") || !strings.Contains(diff, "run 2 done") {
-		t.Fatalf("expected diff to compare runs, got: %s", diff)
+	if !strings.Contains(diff, "run 1 done") || !strings.Contains(diff, "run 2 done") || !strings.Contains(diff, "delivery-v1") || !strings.Contains(diff, "delivery-v2") {
+		t.Fatalf("expected diff to compare revisions and deliveries, got: %s", diff)
+	}
+
+	hooks := DeletionHooks{
+		Stop:  func(DeletionScope) error { return nil },
+		Stage: func(DeletionScope) error { return nil },
+	}
+	requireP0(t, s.DeleteExploration(ctx, fire.Task, hooks))
+	requireP0(t, s.DeleteExploration(ctx, root.ID, hooks))
+}
+
+func TestContinuousInPlaceThreeRunsAndCleanMix(t *testing.T) {
+	ctx, s, p, _ := m2Store(t)
+	now := time.Now().UTC()
+
+	root, err := s.CreateExploration(ctx, p, nil, "base desc", "long running goal", 2, 0)
+	requireP0(t, err)
+	achieveTestRun(t, s, ctx, root.ID, "r1 summary")
+
+	inPlaceCfg := TriggerConfig{
+		Kind:          "manual",
+		WorkspaceMode: WorkspaceModeInPlace,
+		Carryover:     true,
+		Limits:        testSchedulePlanConfig().Limits,
+	}
+	inPlaceCfg.Schedule.At = ""
+	inPlaceCfg.Schedule.Weekdays = nil
+	trManual, err := s.SaveTaskTrigger(ctx, p, root.ID, inPlaceCfg, now)
+	requireP0(t, err)
+
+	fire2, err := s.DispatchTaskTriggerWithNote(ctx, p, trManual.ID, trManual.Revision, "run-2", "step 2 note", now, nil)
+	requireP0(t, err)
+	if fire2.Task == root.ID || fire2.InPlace || fire2.Revision != 1 {
+		t.Fatalf("unexpected fire2: %+v", fire2)
+	}
+	replay, err := s.DispatchTaskTriggerWithNote(ctx, p, trManual.ID, trManual.Revision, "run-2", "step 2 note", now, nil)
+	requireP0(t, err)
+	if !replay.Replay || replay.Task != fire2.Task || replay.InPlace || replay.Revision != 1 {
+		t.Fatalf("unexpected replay: %+v", replay)
+	}
+	c2, err := s.ReserveResearchCall(ctx, fire2.Task, "m", ModelPricing{}, 10, 10, false)
+	requireP0(t, err)
+	achieveTestRun(t, s, ctx, fire2.Task, "r2 summary")
+
+	fire3, err := s.DispatchTaskTriggerWithNote(ctx, p, trManual.ID, trManual.Revision, "run-3", "step 3 note", now, nil)
+	requireP0(t, err)
+	if fire3.Task == root.ID || fire3.Task == fire2.Task || fire3.InPlace || fire3.Revision != 1 {
+		t.Fatalf("unexpected fire3: %+v", fire3)
+	}
+	c3, err := s.ReserveResearchCall(ctx, fire3.Task, "m", ModelPricing{}, 10, 10, false)
+	requireP0(t, err)
+	var f2ID, f3ID int64
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT fire_id FROM public.research_call_charges WHERE id=$1`, c2).Scan(&f2ID))
+	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT fire_id FROM public.research_call_charges WHERE id=$1`, c3).Scan(&f3ID))
+	if f2ID != fire2.ID || f3ID != fire3.ID || f2ID == f3ID {
+		t.Fatalf("expected isolated fire charges: f2=%d f3=%d fire2=%d fire3=%d", f2ID, f3ID, fire2.ID, fire3.ID)
+	}
+	after3, err := s.GetExploration(ctx, root.ID)
+	requireP0(t, err)
+	if after3.Description != "base desc" {
+		t.Fatalf("root description should stay clean across follow-up runs, got %q", after3.Description)
+	}
+	achieveTestRun(t, s, ctx, fire3.Task, "r3 summary")
+
+	cleanCfg := inPlaceCfg
+	cleanCfg.Revision = trManual.Revision
+	cleanCfg.WorkspaceMode = WorkspaceModeClean
+	trClean, err := s.SaveTaskTrigger(ctx, p, root.ID, cleanCfg, now)
+	requireP0(t, err)
+	fire4, err := s.DispatchTaskTriggerWithNote(ctx, p, trClean.ID, trClean.Revision, "run-4-clean", "fresh check", now, nil)
+	requireP0(t, err)
+	if fire4.State != "started" || fire4.InPlace || fire4.Task == root.ID || fire4.Revision != 1 {
+		t.Fatalf("expected clean child task, got %+v", fire4)
+	}
+	achieveTestRun(t, s, ctx, fire4.Task, "clean run 4 summary")
+
+	execs, err := s.WorkbenchExecutions(ctx, p, fmt.Sprintf("react:%d", root.ID))
+	requireP0(t, err)
+	if len(execs) != 4 {
+		t.Fatalf("expected 4 total executions, got %d: %+v", len(execs), execs)
+	}
+	if execs[0].Ordinal != 4 || *execs[0].ExplorationID != fire4.Task || execs[3].Ordinal != 1 || execs[3].Revision != 1 {
+		t.Fatalf("unexpected execution ordering: %+v", execs)
+	}
+	diff, err := s.ExecutionDiffBySpec(ctx, p, fmt.Sprintf("react:%d", root.ID), fmt.Sprintf("%d:1", fire2.Task), fmt.Sprintf("%d:1", fire4.Task))
+	requireP0(t, err)
+	if !strings.Contains(diff, "r2 summary") || !strings.Contains(diff, "clean run 4 summary") {
+		t.Fatalf("expected cross-mode diff, got: %s", diff)
 	}
 }
 
@@ -203,5 +320,47 @@ func TestContinuousTriggerStopsWhenGoalFulfilled(t *testing.T) {
 	requireP0(t, s.pool.QueryRowContext(ctx, `SELECT enabled, next_slot FROM public.workbench_triggers WHERE id=$1`, tr.ID).Scan(&enabled, &next))
 	if enabled || next.Valid {
 		t.Fatalf("expected trigger stopped on goal_fulfilled=true, got enabled=%v next=%v", enabled, next)
+	}
+}
+
+func TestDeleteArchivedInPlaceRun(t *testing.T) {
+	ctx, s, p, _ := m2Store(t)
+	root, err := s.CreateExploration(ctx, p, nil, "history", "keep root", 1, 0)
+	requireP0(t, err)
+	achieveTestRun(t, s, ctx, root.ID, "run 1 archived")
+	_, err = s.pool.ExecContext(ctx, `INSERT INTO public.exploration_revisions(
+ exploration_id,revision,goal,description,inputs,constraints,run_archived,status,summary,started_at,finished_at)
+ SELECT id,revision,goal,description,'{}'::jsonb,'[]'::jsonb,true,status,summary,created_at,updated_at
+ FROM public.explorations WHERE id=$1`, root.ID)
+	requireP0(t, err)
+	_, err = s.pool.ExecContext(ctx, `UPDATE public.explorations SET revision=2,status='achieved',summary='run 2 live' WHERE id=$1`, root.ID)
+	requireP0(t, err)
+	execs, err := s.WorkbenchExecutions(ctx, p, fmt.Sprintf("react:%d", root.ID))
+	requireP0(t, err)
+	if len(execs) < 2 {
+		t.Fatalf("expected archived history plus current run, got %+v", execs)
+	}
+	var archivedKey string
+	for _, item := range execs {
+		if item.Revision == 1 {
+			archivedKey = item.Key
+		}
+	}
+	if archivedKey == "" {
+		t.Fatalf("missing archived execution: %+v", execs)
+	}
+	requireP0(t, s.DeleteWorkbenchExecution(ctx, p, fmt.Sprintf("react:%d", root.ID), archivedKey, DeletionHooks{
+		Stop:  func(DeletionScope) error { return nil },
+		Stage: func(DeletionScope) error { return nil },
+	}))
+	left, err := s.WorkbenchExecutions(ctx, p, fmt.Sprintf("react:%d", root.ID))
+	requireP0(t, err)
+	if len(left) != 1 || left[0].Revision != 2 {
+		t.Fatalf("expected only current run after deleting archive, got %+v", left)
+	}
+	live, err := s.GetExploration(ctx, root.ID)
+	requireP0(t, err)
+	if live == nil || live.Revision != 2 {
+		t.Fatalf("root task should remain after deleting archived run, got %+v", live)
 	}
 }

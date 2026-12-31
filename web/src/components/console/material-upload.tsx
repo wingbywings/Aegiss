@@ -29,6 +29,11 @@ export function materialError(t: Translate, code?: string) {
       );
     case "invalid_document":
       return t("无法解析，请检查格式或移除文档密码", "Check the format or remove password protection.");
+    case "delivery_not_found":
+    case "file_not_found":
+      return t("找不到这份交付快照", "Delivery snapshot not found.");
+    case "invalid_artifact_size":
+      return t("超过 32 MiB", "Exceeds 32 MiB");
     default:
       return t("操作失败，请刷新后重试", "Operation failed. Refresh and retry.");
   }

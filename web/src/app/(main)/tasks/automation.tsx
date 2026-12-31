@@ -35,7 +35,7 @@ export type TriggerConfig = {
   min_seconds?: number;
   cooldown_seconds?: number;
   max_runs?: number;
-  workspace_mode?: "inherit" | "clean";
+  workspace_mode?: "in_place" | "inherit" | "clean";
   extra_instructions?: string;
   interval?: Interval;
   schedule?: { timezone: string; at?: string; weekdays?: number[]; window_minutes: number; misfire: "latest" };
@@ -49,6 +49,8 @@ type Fire = {
   id: number;
   trigger_id: number;
   exploration_id?: number;
+  exploration_revision?: number;
+  in_place?: boolean;
   created_at: string;
   state: string;
   reason: string;
@@ -116,7 +118,7 @@ function TriggerEditor({
     setLimitError("");
     const picker = ev.currentTarget.elements.namedItem("extension_id");
     const topic = picker instanceof HTMLSelectElement ? picker.selectedOptions[0]?.dataset.topic : undefined;
-    const workspaceMode = fd.get("workspace_mode") === "clean" ? "clean" : "inherit";
+    const workspaceMode = fd.get("workspace_mode") === "clean" ? "clean" : "in_place";
     const extraInstructions = String(fd.get("extra_instructions") ?? "").trim();
     save({
       kind,
@@ -255,12 +257,17 @@ function TriggerEditor({
             id="rerun-workspace-mode"
             name="workspace_mode"
             className="h-9 rounded-md border bg-background px-2 text-sm"
-            defaultValue={existing?.config.workspace_mode ?? "inherit"}
+            defaultValue={existing?.config.workspace_mode === "clean" ? "clean" : "in_place"}
           >
-            <option value="inherit">
-              {t("继承上一轮工作区文件快照（推荐）", "Inherit previous workspace snapshot (recommended)")}
+            <option value="in_place">
+              {t(
+                "继承上一轮工作区，并分配新任务编号（推荐）",
+                "Inherit the previous workspace and assign a new task number (recommended)",
+              )}
             </option>
-            <option value="clean">{t("每轮使用干净工作区", "Fresh clean workspace each run")}</option>
+            <option value="clean">
+              {t("每轮新建独立任务与干净工作区", "New isolated task with clean workspace each run")}
+            </option>
           </select>
         </label>
         <label htmlFor="rerun-extra-instructions" className="grid gap-1">
@@ -538,9 +545,7 @@ export function TaskAutomation({
               {plan.enabled ? t("已启用", "Enabled") : t("已暂停", "Paused")}
             </Badge>
             <Badge variant="outline">
-              {plan.config.workspace_mode === "inherit"
-                ? t("继承工作区", "Inherit workspace")
-                : t("干净工作区", "Clean workspace")}
+              {plan.config.workspace_mode === "clean" ? t("干净工作区", "Clean workspace") : t("原地延续", "In-place")}
             </Badge>
             {plan.config.carryover && <Badge variant="outline">{t("延续交接状态", "Carryover handoff")}</Badge>}
             {plan.config.turbo_mode && <Badge variant="destructive">Turbo</Badge>}
@@ -635,6 +640,7 @@ export function TaskAutomation({
                   {fire.exploration_id && (
                     <Link className="underline" href={`/tasks/?project=${project}&id=${fire.exploration_id}`}>
                       #{fire.exploration_id}
+                      {fire.exploration_revision ? ` r${fire.exploration_revision}` : ""}
                     </Link>
                   )}
                 </div>
@@ -660,13 +666,17 @@ export function ExecutionDiff({ base, runs }: { base: string; runs: Execution[] 
   const [error, setError] = useState("");
   const candidates = runs.filter((run) => !!run.exploration_id);
   if (candidates.length < 2) return null;
-  const a = from || String(candidates[1].exploration_id);
-  const b = to || String(candidates[0].exploration_id);
+  const specOf = (run: Execution) => `${run.exploration_id}:${run.revision}`;
+  const a = from || specOf(candidates[1]);
+  const b = to || specOf(candidates[0]);
   async function load() {
     setError("");
     setBusy(true);
     try {
-      const result = await runtimeFetch<{ diff: string }>(`${base}/diff?from=${a}&to=${b}`, { cache: "no-store" });
+      const result = await runtimeFetch<{ diff: string }>(
+        `${base}/diff?from=${encodeURIComponent(a)}&to=${encodeURIComponent(b)}`,
+        { cache: "no-store" },
+      );
       setDiff(result.diff);
     } catch (err) {
       setError(String(err));
@@ -697,8 +707,9 @@ export function ExecutionDiff({ base, runs }: { base: string; runs: Execution[] 
               }}
             >
               {candidates.map((run) => (
-                <option key={run.key} value={run.exploration_id}>
-                  #{run.exploration_id} · {new Date(run.started_at).toLocaleString(locale)}
+                <option key={run.key} value={specOf(run)}>
+                  {t("轮次", "Run")} #{run.ordinal} (#{run.exploration_id} · r{run.revision}) ·{" "}
+                  {new Date(run.started_at).toLocaleString(locale)}
                 </option>
               ))}
             </select>

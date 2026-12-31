@@ -4,7 +4,7 @@ import { type ComponentProps, type HTMLAttributes, type ReactNode, useEffect, us
 
 import Link from "next/link";
 
-import { ArrowLeft, type LucideIcon, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, type LucideIcon, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -246,6 +246,8 @@ export function ModuleCard({
   children,
   className,
   id,
+  collapsible = false,
+  defaultOpen = true,
 }: {
   tone?: ModuleTone;
   title?: ReactNode;
@@ -255,7 +257,17 @@ export function ModuleCard({
   children: ReactNode;
   className?: string;
   id?: string;
+  collapsible?: boolean;
+  defaultOpen?: boolean;
 }) {
+  const zh = useLocale().locale === "zh";
+  const [open, setOpen] = useState(defaultOpen);
+  const body = (
+    <>
+      {description && <div className="text-muted-foreground text-xs leading-relaxed">{description}</div>}
+      {children}
+    </>
+  );
   return (
     <section
       id={id}
@@ -269,6 +281,17 @@ export function ModuleCard({
         <div className="flex flex-wrap items-start justify-between gap-3">
           {title && (
             <h2 className="flex min-w-0 items-center gap-2 font-semibold">
+              {collapsible && (
+                <button
+                  type="button"
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-background/70"
+                  aria-expanded={open}
+                  aria-label={open ? (zh ? "收起" : "Collapse") : zh ? "展开" : "Expand"}
+                  onClick={() => setOpen((value) => !value)}
+                >
+                  <ChevronRight className={cn("size-4 transition-transform", open && "rotate-90")} />
+                </button>
+              )}
               {icon}
               <span className="wrap-anywhere min-w-0">{title}</span>
             </h2>
@@ -276,8 +299,7 @@ export function ModuleCard({
           {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
         </div>
       )}
-      {description && <div className="text-muted-foreground text-xs leading-relaxed">{description}</div>}
-      {children}
+      {collapsible ? open && body : body}
     </section>
   );
 }

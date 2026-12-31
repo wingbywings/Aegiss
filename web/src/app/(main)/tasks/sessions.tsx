@@ -577,6 +577,11 @@ export function Sessions({
               <h2 className="truncate font-semibold" title={title}>
                 {title}
               </h2>
+              {(task.execution_count ?? 0) > 1 && task.run_ordinal ? (
+                <p className="text-muted-foreground text-xs">
+                  {t(`重复任务第 ${task.run_ordinal} 轮`, `Repeat run ${task.run_ordinal}`)}
+                </p>
+              ) : null}
               {selected?.model && <p className="wrap-anywhere text-muted-foreground text-xs">{selected.model}</p>}
             </div>
             {(selected?.state || historical?.state) && (

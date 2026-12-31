@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -19,7 +19,7 @@ import {
 
 import { CadenceFields } from "@/components/console/cadence-fields";
 import { EmptyDomain, useConsoleContext } from "@/components/console/console-shell";
-import { DeleteResource } from "@/components/console/delete-resource";
+import { DeleteExecution, DeleteResource } from "@/components/console/delete-resource";
 import { TaskFilePicker, taskUploadError, useTaskAttachments } from "@/components/console/task-attachments";
 import { choices, DependencyPicker, dependencyError, type Selected } from "@/components/console/task-dependencies";
 import { Badge } from "@/components/ui/badge";
@@ -36,9 +36,26 @@ import { createTaskWithFiles } from "@/lib/task-files";
 import { ExtensionPicker } from "../settings/domain-extensions";
 import { AcceptanceFields, acceptanceFrom } from "./acceptance";
 import type { TriggerConfig } from "./automation";
-import { ExecutionHistory, tasksURL, type UnifiedTask } from "./execution-history";
+import { type Execution, tasksURL, type UnifiedTask } from "./execution-history";
 import { stateLabel, TaskControls, TaskStatus } from "./task-controls";
 import { TaskDetail } from "./task-detail";
+
+function childTaskNumber(rootId: string, run: Execution) {
+  if (run.exploration_id && String(run.exploration_id) !== rootId) return `#${run.exploration_id}`;
+  return `#${rootId}-${run.ordinal}`;
+}
+
+function formatWorkspaceSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function workspaceSizeLabel(bytes: number | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—";
+  return formatWorkspaceSize(bytes);
+}
 
 function TaskIndex({ project }: { project: string }) {
   const { eventTick, projects } = useConsoleContext();
@@ -47,7 +64,8 @@ function TaskIndex({ project }: { project: string }) {
   const router = useRouter();
   const [items, setItems] = useState<UnifiedTask[] | null>(null);
   const [ordinary, setOrdinary] = useState(new Map<number, Exploration>());
-  const [historyKey, setHistoryKey] = useState<string>();
+  const [childRuns, setChildRuns] = useState(new Map<string, Execution[]>());
+  const [collapsed, setCollapsed] = useState(new Set<string>());
   const [restricted, setRestricted] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
@@ -57,7 +75,7 @@ function TaskIndex({ project }: { project: string }) {
   const [enableContinuity, setEnableContinuity] = useState(false);
   const [contKind, setContKind] = useState<"continuous" | "schedule" | "event">("continuous");
   const [contCadence, setContCadence] = useState<Cadence>({ weekday: 1, at: "09:00" });
-  const [contWorkspaceMode, setContWorkspaceMode] = useState<"inherit" | "clean">("inherit");
+  const [contWorkspaceMode, setContWorkspaceMode] = useState<"in_place" | "clean">("in_place");
   const [contCarryover, setContCarryover] = useState(true);
   const [contActivateNow, setContActivateNow] = useState(true);
   const { files: attachments, change: setAttachments, error: invalid } = useTaskAttachments();
@@ -92,9 +110,26 @@ function TaskIndex({ project }: { project: string }) {
         runtimeFetch<{ tasks: UnifiedTask[] }>(tasksURL(project), { cache: "no-store" }),
         listExplorations(project),
       ]);
+      const tasks = result.tasks ?? [];
+      const nested = await Promise.all(
+        tasks
+          .filter((task) => task.execution_count > 1)
+          .map(async (task) => {
+            try {
+              const payload = await runtimeFetch<{ executions: Execution[] }>(
+                `${tasksURL(project)}/${encodeURIComponent(task.key)}/executions`,
+                { cache: "no-store" },
+              );
+              return [task.key, payload.executions ?? []] as const;
+            } catch {
+              return [task.key, [] as Execution[]] as const;
+            }
+          }),
+      );
       if (serial.current === n) {
-        setItems(result.tasks ?? []);
+        setItems(tasks);
         setOrdinary(new Map(explorations.map((item) => [item.id, item])));
+        setChildRuns(new Map(nested));
         setError("");
       }
     } catch (e) {
@@ -118,25 +153,64 @@ function TaskIndex({ project }: { project: string }) {
       updated_at: exp?.updated_at || task.latest_execution?.started_at || task.created_at,
     };
   });
+  const needle = query.trim().toLowerCase();
+  const matchesRun = (
+    task: UnifiedTask,
+    exp: Exploration | undefined,
+    run: UnifiedTask["latest_execution"] | Execution | undefined,
+  ) => {
+    const text = [
+      task.key,
+      task.title,
+      "#" + task.key.split(":")[1],
+      exp?.goal,
+      exp?.description,
+      task.triggers.map((tr) => tr.type).join(" "),
+      run?.turbo_mode ? "turbo" : "",
+      run?.restricted_writes ? "限制写入 restricted writes" : "",
+      run && "ordinal" in run ? `第${run.ordinal}轮 run ${run.ordinal}` : "",
+      run && "exploration_id" in run && run.exploration_id ? "#" + run.exploration_id : "",
+      run && "ordinal" in run ? `#${task.key.split(":")[1]}-${run.ordinal}` : "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return (!filter || (exp?.status ?? run?.status ?? "waiting") === filter) && text.includes(needle);
+  };
   const visible = rows
     .filter(({ task, exp }) => {
-      const run = task.latest_execution;
-      const text = [
-        task.key,
-        task.title,
-        "#" + task.key.split(":")[1],
-        exp?.goal,
-        exp?.description,
-        task.triggers.map((tr) => tr.type).join(" "),
-        run?.turbo_mode ? "turbo" : "",
-        run?.restricted_writes ? "限制写入 restricted writes" : "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return (!filter || (run?.status || "waiting") === filter) && text.includes(query.trim().toLowerCase());
+      if (matchesRun(task, exp, task.latest_execution)) return true;
+      return (childRuns.get(task.key) ?? []).some((run) =>
+        matchesRun(task, run.exploration_id ? ordinary.get(run.exploration_id) : undefined, run),
+      );
     })
     .sort((a, b) => (Date.parse(a[sort]) - Date.parse(b[sort])) * (desc ? -1 : 1));
   const href = (id: number) => `/tasks/?project=${project}&id=${id}`;
+  const toggleChildren = (key: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: expand collapsed parents when search matches a child run
+  useEffect(() => {
+    if (!needle && !filter) return;
+    setCollapsed((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const task of items ?? []) {
+        if (task.execution_count <= 1 || !next.has(task.key)) continue;
+        const matched = (childRuns.get(task.key) ?? []).some((run) =>
+          matchesRun(task, run.exploration_id ? ordinary.get(run.exploration_id) : undefined, run),
+        );
+        if (matched) {
+          next.delete(task.key);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [needle, filter, items, childRuns, ordinary]);
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -246,7 +320,7 @@ function TaskIndex({ project }: { project: string }) {
               setEnableContinuity(false);
               setContKind("continuous");
               setContCadence({ weekday: 1, at: "09:00" });
-              setContWorkspaceMode("inherit");
+              setContWorkspaceMode("in_place");
               setContCarryover(true);
               setContActivateNow(true);
               setCreating(true);
@@ -285,6 +359,11 @@ function TaskIndex({ project }: { project: string }) {
               "cancelled",
               "failed",
               ...rows.map(({ task }) => task.latest_execution?.status || "waiting"),
+              ...[...childRuns.values()].flatMap((runs) =>
+                runs.map(
+                  (run) => (run.exploration_id ? ordinary.get(run.exploration_id)?.status : undefined) || run.status,
+                ),
+              ),
             ]),
           ].map((k) => (
             <option key={k} value={k}>
@@ -316,6 +395,7 @@ function TaskIndex({ project }: { project: string }) {
                 <th className="hidden md:table-cell">{t("目标进度", "Goals")}</th>
                 <th className="hidden lg:table-cell">{t("执行中", "In flight")}</th>
                 <th className="hidden sm:table-cell">{t("轮次", "Rounds")}</th>
+                <th className="hidden whitespace-nowrap sm:table-cell">{t("工作区", "Workspace")}</th>
                 <th className="hidden lg:table-cell">
                   <button
                     type="button"
@@ -334,6 +414,7 @@ function TaskIndex({ project }: { project: string }) {
                 const { task, exp } = row;
                 const latest = task.latest_execution;
                 const rootId = task.key.split(":")[1];
+                const rootExp = ordinary.get(Number(rootId));
                 const latestExpId = latest?.exploration_id;
                 const target = latestExpId
                   ? `/tasks/?project=${project}&id=${latestExpId}&root=${rootId}`
@@ -347,108 +428,306 @@ function TaskIndex({ project }: { project: string }) {
                   event: t("事件", "Event"),
                 };
                 const schedule = task.triggers?.find((item) => item.enabled && item.next_at);
+                const runs = childRuns.get(task.key) ?? [];
+                const hasChildren = task.execution_count > 1;
+                const open = hasChildren && !collapsed.has(task.key);
+                const childRows = [...runs].sort((a, b) => b.ordinal - a.ordinal);
                 return (
-                  <tr key={task.key} className="border-t hover:bg-muted/30 [&>td]:px-2 [&>td]:py-3 xl:[&>td]:px-3">
-                    <td className="hidden sm:table-cell">
-                      <Link className="font-mono text-sm font-medium text-primary hover:underline" href={target}>
-                        #{id}
-                      </Link>
-                    </td>
-                    <td className="w-full max-w-0 min-w-32 xl:min-w-44">
-                      <Link className="block hover:underline" href={target}>
-                        <span className="mr-2 text-xs font-medium text-primary sm:hidden">#{id}</span>
-                        {activeAuto ? (
-                          <Badge variant="secondary" className="mr-1 mb-1">
-                            {t("持续运行", "Continuous")} · {triggerTypeLabel[activeAuto.type] ?? activeAuto.type}
-                          </Badge>
-                        ) : autoTriggers.length > 0 ? (
-                          <Badge variant="outline" className="mr-1 mb-1">
-                            {t("持续已暂停", "Continuity paused")}
-                          </Badge>
-                        ) : null}
-                        {latest?.turbo_mode && (
-                          <Badge
-                            variant="secondary"
-                            className="mr-1 mb-1 gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
-                          >
-                            <Zap className="size-3" />
-                            Turbo
-                          </Badge>
-                        )}
-                        {latest?.restricted_writes && (
-                          <Badge variant="secondary">{t("限制写入", "Restricted writes")}</Badge>
-                        )}
-                        <div className="line-clamp-2 wrap-anywhere font-medium">{exp?.goal || task.title}</div>
-                        {exp?.description && (
-                          <div className="mt-1 truncate text-xs text-muted-foreground">{exp.description}</div>
-                        )}
-                        {schedule?.next_at && (
-                          <div className="mt-1 truncate text-xs text-muted-foreground">
-                            {t("下次执行", "Next run")} · {new Date(schedule.next_at).toLocaleString(locale)}
-                          </div>
-                        )}
-                      </Link>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="mt-1.5 h-8 border-primary/40 text-primary"
-                        onClick={() => setHistoryKey(task.key)}
-                      >
-                        {t("持续运行与历史", "Continuity & history")} · {task.execution_count}
-                      </Button>
-                      {latestExpId && String(latestExpId) !== rootId && (
-                        <span className="ml-2 text-xs text-muted-foreground">
-                          {t(`最新 #${latestExpId}`, `Latest #${latestExpId}`)}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      {exp ? (
-                        <TaskStatus task={exp} stacked />
-                      ) : (
-                        <Badge variant="outline">{stateLabel(latest?.status || "waiting", locale)}</Badge>
-                      )}
-                    </td>
-                    <td className="hidden md:table-cell">
-                      {exp ? (
-                        <div className="flex items-center gap-2 text-xs tabular-nums">
-                          <progress className="h-1.5 w-14 accent-emerald-600" max={exp.goals || 1} value={exp.met} />
-                          {exp.met}/{exp.goals}
+                  <Fragment key={task.key}>
+                    <tr className="border-t hover:bg-muted/30 [&>td]:px-2 [&>td]:py-3 xl:[&>td]:px-3">
+                      <td className="hidden sm:table-cell">
+                        <div className="flex items-center gap-1">
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted"
+                              aria-expanded={open}
+                              aria-label={
+                                open ? t("收起子任务", "Collapse subtasks") : t("展开子任务", "Expand subtasks")
+                              }
+                              onClick={() => toggleChildren(task.key)}
+                            >
+                              <ChevronRight className={`size-4 transition-transform ${open ? "rotate-90" : ""}`} />
+                            </button>
+                          ) : (
+                            <span className="inline-block size-6 shrink-0" aria-hidden="true" />
+                          )}
+                          <Link className="font-mono text-sm font-medium text-primary hover:underline" href={target}>
+                            #{id}
+                          </Link>
                         </div>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="hidden whitespace-nowrap lg:table-cell">
-                      {exp ? `${exp.running} / ${exp.max_workers}` : "—"}
-                    </td>
-                    <td className="hidden tabular-nums sm:table-cell">{exp?.round_no ?? "—"}</td>
-                    <td className="hidden whitespace-nowrap text-xs text-muted-foreground lg:table-cell">
-                      {new Date(row[sort]).toLocaleString(locale, {
-                        month: "short",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </td>
-                    <td>
-                      <div className="flex items-center justify-end gap-1 whitespace-nowrap">
-                        {exp && (
-                          <>
-                            <TaskControls task={exp} reload={reload} compact />
-                            <DeleteResource compact task={exp} onDeleted={() => void reload()} />
-                          </>
+                      </td>
+                      <td className="w-full max-w-0 min-w-32 xl:min-w-44">
+                        <div className="flex items-start gap-1">
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted sm:hidden"
+                              aria-expanded={open}
+                              aria-label={
+                                open ? t("收起子任务", "Collapse subtasks") : t("展开子任务", "Expand subtasks")
+                              }
+                              onClick={() => toggleChildren(task.key)}
+                            >
+                              <ChevronRight className={`size-4 transition-transform ${open ? "rotate-90" : ""}`} />
+                            </button>
+                          ) : null}
+                          <div className="min-w-0 flex-1">
+                            <Link className="block hover:underline" href={target}>
+                              <span className="mr-2 text-xs font-medium text-primary sm:hidden">#{id}</span>
+                              {activeAuto ? (
+                                <Badge variant="secondary" className="mr-1 mb-1">
+                                  {t("持续运行", "Continuous")} · {triggerTypeLabel[activeAuto.type] ?? activeAuto.type}
+                                </Badge>
+                              ) : autoTriggers.length > 0 ? (
+                                <Badge variant="outline" className="mr-1 mb-1">
+                                  {t("持续已暂停", "Continuity paused")}
+                                </Badge>
+                              ) : null}
+                              {latest?.turbo_mode && (
+                                <Badge
+                                  variant="secondary"
+                                  className="mr-1 mb-1 gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                                >
+                                  <Zap className="size-3" />
+                                  Turbo
+                                </Badge>
+                              )}
+                              {latest?.restricted_writes && (
+                                <Badge variant="secondary">{t("限制写入", "Restricted writes")}</Badge>
+                              )}
+                              <div className="line-clamp-2 wrap-anywhere font-medium">{exp?.goal || task.title}</div>
+                              {exp?.description && (
+                                <div className="mt-1 truncate text-xs text-muted-foreground">{exp.description}</div>
+                              )}
+                              {schedule?.next_at && (
+                                <div className="mt-1 truncate text-xs text-muted-foreground">
+                                  {t("下次执行", "Next run")} · {new Date(schedule.next_at).toLocaleString(locale)}
+                                </div>
+                              )}
+                              <div className="text-muted-foreground mt-1 text-xs tabular-nums sm:hidden">
+                                {t("工作区", "Workspace")} · {workspaceSizeLabel(task.workspace_bytes)}
+                              </div>
+                            </Link>
+                            {hasChildren && (
+                              <div className="mt-1 text-xs text-muted-foreground">
+                                {t(`${task.execution_count} 轮执行`, `${task.execution_count} runs`)}
+                                {latestExpId && String(latestExpId) !== rootId
+                                  ? ` · ${t(`最新 #${latestExpId}`, `Latest #${latestExpId}`)}`
+                                  : ""}
+                              </div>
+                            )}
+                            {!hasChildren && latestExpId && String(latestExpId) !== rootId && (
+                              <span className="text-xs text-muted-foreground">
+                                {t(`最新 #${latestExpId}`, `Latest #${latestExpId}`)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        {exp ? (
+                          <TaskStatus task={exp} stacked />
+                        ) : (
+                          <Badge variant="outline">{stateLabel(latest?.status || "waiting", locale)}</Badge>
                         )}
-                        <Link
-                          href={target}
-                          className="inline-flex h-8 items-center rounded-md px-1 text-xs hover:bg-muted"
-                        >
-                          {t("详情", "Open")}
-                          <ChevronRight className="size-4" />
-                        </Link>
-                      </div>
-                    </td>
-                  </tr>
+                      </td>
+                      <td className="hidden md:table-cell">
+                        {exp ? (
+                          <div className="flex items-center gap-2 text-xs tabular-nums">
+                            <progress className="h-1.5 w-14 accent-emerald-600" max={exp.goals || 1} value={exp.met} />
+                            {exp.met}/{exp.goals}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="hidden whitespace-nowrap lg:table-cell">
+                        {exp ? `${exp.running} / ${exp.max_workers}` : "—"}
+                      </td>
+                      <td className="hidden tabular-nums sm:table-cell">{exp?.round_no ?? "—"}</td>
+                      <td
+                        className="text-muted-foreground hidden whitespace-nowrap text-xs tabular-nums sm:table-cell"
+                        title={t("任务工作区占用", "Task workspace size")}
+                      >
+                        {workspaceSizeLabel(task.workspace_bytes)}
+                      </td>
+                      <td className="hidden whitespace-nowrap text-xs text-muted-foreground lg:table-cell">
+                        {new Date(row[sort]).toLocaleString(locale, {
+                          month: "short",
+                          day: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </td>
+                      <td>
+                        <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                          {exp && <TaskControls task={exp} reload={reload} compact />}
+                          {rootExp && <DeleteResource compact task={rootExp} onDeleted={() => void reload()} />}
+                          <Link
+                            href={target}
+                            className="inline-flex h-8 items-center rounded-md px-1 text-xs hover:bg-muted"
+                          >
+                            {t("详情", "Open")}
+                            <ChevronRight className="size-4" />
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                    {open &&
+                      (childRows.length
+                        ? childRows.map((run) => {
+                            const childId = run.exploration_id;
+                            const independent = !!childId && String(childId) !== rootId;
+                            const liveRoot = ordinary.get(Number(rootId));
+                            const archivedInPlace =
+                              !!childId &&
+                              String(childId) === rootId &&
+                              (liveRoot ? run.revision !== liveRoot.revision : run.key.includes(":r"));
+                            const childExp = independent && childId ? ordinary.get(childId) : undefined;
+                            const childNumber = childTaskNumber(rootId, run);
+                            const childTarget = childId
+                              ? `/tasks/?project=${project}&id=${childId}&root=${rootId}`
+                              : target;
+                            const childTime = childExp?.updated_at || run.started_at;
+                            return (
+                              <tr
+                                key={run.key}
+                                className="border-t bg-muted/20 hover:bg-muted/40 [&>td]:px-2 [&>td]:py-2.5 xl:[&>td]:px-3"
+                              >
+                                <td className="hidden sm:table-cell">
+                                  <div className="flex items-center gap-1 pl-6">
+                                    <span className="inline-block size-6 shrink-0" aria-hidden="true" />
+                                    {childId ? (
+                                      <Link
+                                        className="font-mono text-sm font-medium text-primary hover:underline"
+                                        href={childTarget}
+                                      >
+                                        {childNumber}
+                                      </Link>
+                                    ) : (
+                                      <span className="font-mono text-sm text-muted-foreground">—</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="w-full max-w-0 min-w-32 xl:min-w-44">
+                                  <div className="pl-6 sm:pl-7">
+                                    <Link className="block hover:underline" href={childTarget}>
+                                      <span className="mr-2 text-xs font-medium text-primary sm:hidden">
+                                        {childId ? childNumber : "—"}
+                                      </span>
+                                      <Badge variant="outline" className="mr-1 mb-1">
+                                        {t(`第 ${run.ordinal} 轮`, `Run ${run.ordinal}`)}
+                                      </Badge>
+                                      {run.turbo_mode && (
+                                        <Badge
+                                          variant="secondary"
+                                          className="mr-1 mb-1 gap-1 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                                        >
+                                          <Zap className="size-3" />
+                                          Turbo
+                                        </Badge>
+                                      )}
+                                      {run.restricted_writes && (
+                                        <Badge variant="secondary">{t("限制写入", "Restricted writes")}</Badge>
+                                      )}
+                                      <div className="line-clamp-2 wrap-anywhere font-medium">
+                                        {childExp?.goal || task.title}
+                                      </div>
+                                      {childExp?.description && (
+                                        <div className="mt-1 truncate text-xs text-muted-foreground">
+                                          {childExp.description}
+                                        </div>
+                                      )}
+                                      {run.trigger_reason && (
+                                        <div className="mt-1 truncate text-xs text-muted-foreground">
+                                          {run.trigger_reason}
+                                        </div>
+                                      )}
+                                      <div className="text-muted-foreground mt-1 text-xs tabular-nums sm:hidden">
+                                        {t("工作区", "Workspace")} · {workspaceSizeLabel(run.workspace_bytes)}
+                                      </div>
+                                    </Link>
+                                  </div>
+                                </td>
+                                <td>
+                                  {childExp ? (
+                                    <TaskStatus task={childExp} stacked />
+                                  ) : (
+                                    <Badge variant="outline">{stateLabel(run.status || "waiting", locale)}</Badge>
+                                  )}
+                                </td>
+                                <td className="hidden md:table-cell">
+                                  {childExp ? (
+                                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                                      <progress
+                                        className="h-1.5 w-14 accent-emerald-600"
+                                        max={childExp.goals || 1}
+                                        value={childExp.met}
+                                      />
+                                      {childExp.met}/{childExp.goals}
+                                    </div>
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                                <td className="hidden whitespace-nowrap lg:table-cell">
+                                  {childExp ? `${childExp.running} / ${childExp.max_workers}` : "—"}
+                                </td>
+                                <td className="hidden tabular-nums sm:table-cell">{childExp?.round_no ?? "—"}</td>
+                                <td
+                                  className="text-muted-foreground hidden whitespace-nowrap text-xs tabular-nums sm:table-cell"
+                                  title={t("任务工作区占用", "Task workspace size")}
+                                >
+                                  {workspaceSizeLabel(run.workspace_bytes)}
+                                </td>
+                                <td className="hidden whitespace-nowrap text-xs text-muted-foreground lg:table-cell">
+                                  {new Date(childTime).toLocaleString(locale, {
+                                    month: "short",
+                                    day: "numeric",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </td>
+                                <td>
+                                  <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                                    {childExp && <TaskControls task={childExp} reload={reload} compact />}
+                                    {childExp && (
+                                      <DeleteResource compact task={childExp} onDeleted={() => void reload()} />
+                                    )}
+                                    {!childExp && (archivedInPlace || run.status === "archived") && (
+                                      <DeleteExecution
+                                        compact
+                                        project={project}
+                                        taskKey={task.key}
+                                        executionKey={run.key}
+                                        label={childNumber}
+                                        running={run.status === "open"}
+                                        onDeleted={() => void reload()}
+                                      />
+                                    )}
+                                    <Link
+                                      href={childTarget}
+                                      className="inline-flex h-8 items-center rounded-md px-1 text-xs hover:bg-muted"
+                                    >
+                                      {t("详情", "Open")}
+                                      <ChevronRight className="size-4" />
+                                    </Link>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        : [
+                            <tr key={`${task.key}-loading`} className="border-t bg-muted/20 [&>td]:px-2 [&>td]:py-2.5">
+                              <td colSpan={9} className="pl-10 text-xs text-muted-foreground">
+                                {childRuns.has(task.key)
+                                  ? t("暂无子任务记录", "No subtask records")
+                                  : t("正在加载子任务…", "Loading subtasks…")}
+                              </td>
+                            </tr>,
+                          ])}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -465,32 +744,19 @@ function TaskIndex({ project }: { project: string }) {
           </div>
         )}
       </div>
-      {(() => {
-        const activeHistory = historyKey ? items?.find((item) => item.key === historyKey) : undefined;
-        return (
-          activeHistory && (
-            <ExecutionHistory
-              task={activeHistory}
-              project={project}
-              onRefresh={() => void reload()}
-              onClose={() => setHistoryKey(undefined)}
-            />
-          )
-        );
-      })()}
       <Sheet
         open={creating}
         onOpenChange={(v) => {
           if (!saving) setCreating(v);
         }}
       >
-        <SheetContent className="w-full! sm:max-w-xl!">
-          <SheetHeader className="border-b p-5">
+        <SheetContent className="w-full! gap-0 overflow-hidden sm:max-w-xl!">
+          <SheetHeader className="shrink-0 border-b p-5">
             <SheetTitle>{t("新建任务", "New task")}</SheetTitle>
             <SheetDescription>{projects.find((p) => String(p.id) === project)?.name}</SheetDescription>
           </SheetHeader>
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={create}>
-            <div className="flex-1 space-y-5 overflow-y-auto px-5 py-2">
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-2">
               <label htmlFor="task-description" className="grid gap-2">
                 {t("描述", "Description")}
                 <Textarea
@@ -616,8 +882,8 @@ function TaskIndex({ project }: { project: string }) {
                     </span>
                     <span className="block text-xs text-muted-foreground">
                       {t(
-                        "适用于长期目标跟踪、套利追求、持续渗透测试等。创建后也可在「持续运行与历史」中随时修改。",
-                        "For long-term tracking, arbitrage pursuit, ongoing pentesting, etc. Editable anytime after creation.",
+                        "适用于长期目标跟踪、套利追求、持续渗透测试等。创建后可在任务详情的「持续运行与历史」中随时修改。",
+                        "For long-term tracking, arbitrage pursuit, ongoing pentesting, etc. Editable later from Continuity & history on the task detail page.",
                       )}
                     </span>
                   </span>
@@ -707,12 +973,17 @@ function TaskIndex({ project }: { project: string }) {
                         id="cont-workspace-mode"
                         className="h-9 rounded-md border bg-background px-2 text-sm"
                         value={contWorkspaceMode}
-                        onChange={(e) => setContWorkspaceMode(e.target.value as "inherit" | "clean")}
+                        onChange={(e) => setContWorkspaceMode(e.target.value as "in_place" | "clean")}
                       >
-                        <option value="inherit">
-                          {t("继承上一轮工作区文件快照（推荐）", "Inherit previous workspace snapshot (recommended)")}
+                        <option value="in_place">
+                          {t(
+                            "继承上一轮工作区，并分配新任务编号（推荐）",
+                            "Inherit the previous workspace and assign a new task number (recommended)",
+                          )}
                         </option>
-                        <option value="clean">{t("每轮使用干净工作区", "Fresh clean workspace each run")}</option>
+                        <option value="clean">
+                          {t("每轮新建独立任务与干净工作区", "New isolated task with clean workspace each run")}
+                        </option>
                       </select>
                     </label>
                     <label className="flex items-center gap-2 text-xs">
@@ -781,7 +1052,7 @@ function TaskIndex({ project }: { project: string }) {
                 </p>
               )}
             </div>
-            <div className="flex justify-end gap-2 border-t p-5">
+            <div className="flex shrink-0 justify-end gap-2 border-t p-5">
               <Button type="button" variant="outline" disabled={saving} onClick={() => setCreating(false)}>
                 {t("取消", "Cancel")}
               </Button>

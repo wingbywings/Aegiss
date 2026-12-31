@@ -252,3 +252,54 @@ func TestUnifiedMigrationPreservesResearchReports(t *testing.T) {
 		t.Fatalf("expected withdrawn research report to remain unavailable (errReport), got %v", err)
 	}
 }
+
+func TestOriginalUnifiedMigrationChecksum(t *testing.T) {
+	data, err := migrations.ReadFile("migrations/000101_unified_continuous_tasks.sql")
+	requireP0(t, err)
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != "f2679b374664c2206ef91883a57805c3e8912ab6dc41b6e145728e88b9c86654" {
+		t.Fatalf("000101 checksum %s, want the applied production checksum", got)
+	}
+}
+
+func TestRepairLegacyResearchReportIndex(t *testing.T) {
+	ctx, dsn, db := newAegissTestDatabase(t)
+	store, err := OpenAegiss(ctx, dsn)
+	requireP0(t, err)
+	defer store.Close()
+	requireP0(t, store.SetInitialPassword(ctx, []byte("fixture")))
+
+	proj, err := store.CreateProject(ctx, "repair", "repair-case")
+	requireP0(t, err)
+	source, err := store.CreateExploration(ctx, proj.ID, nil, "desc", "historical report", 1, 0)
+	requireP0(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE public.explorations SET status='achieved' WHERE id=$1`, source.ID)
+	requireP0(t, err)
+
+	body := "# Recovered Research Report\nConfirmed metrics."
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	var artifactID int64
+	requireP0(t, db.QueryRowContext(ctx, `INSERT INTO public.domain_artifacts(
+project_id, source_task, source_path, name, summary, version, content, digest, body, is_material, kind
+) VALUES ($1,$2,'research-v9.md',$3,'Migrated continuous research report',1,$4,$5,$6,false,'material') RETURNING id`,
+		proj.ID, source.ID, fmt.Sprintf("research-report-%d-v9.md", source.ID), []byte(body), digest, body).Scan(&artifactID))
+
+	idx, err := json.Marshal(TaskReport{ResearchVersion: 9, Revision: 1, Task: source.ID, Name: "research-v9.md", Digest: digest})
+	requireP0(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO public.task_activities(exploration_id,worker,kind,summary,detail,attempt_id) VALUES ($1,'system','report_index','old',$2,0)`, source.ID, string(idx))
+	requireP0(t, err)
+
+	_, err = db.ExecContext(ctx, `DELETE FROM public.schema_migrations WHERE version>=104`)
+	requireP0(t, err)
+	conn, err := db.Conn(ctx)
+	requireP0(t, err)
+	defer conn.Close()
+	requireP0(t, migrateAegiss(ctx, conn, nil))
+
+	reader, err := store.CreateExploration(ctx, proj.ID, nil, fmt.Sprintf("compare task #%d", source.ID), "follow up", 1, 0)
+	requireP0(t, err)
+	rep, err := store.RelatedReport(ctx, proj.ID, reader.ID, 0, source.ID)
+	requireP0(t, err)
+	if rep.Content != body || rep.Digest != digest || rep.Name != "research-v9.md" || rep.Version != artifactID || rep.ResearchVersion != 0 {
+		t.Fatalf("unexpected repaired report: %+v", rep)
+	}
+}

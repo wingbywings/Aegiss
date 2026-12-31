@@ -23,6 +23,9 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+//go:embed preserve_research_reports.sql
+var preserveResearchReportsSQL string
+
 const (
 	maxOpenConns  = 32
 	schemaLockKey = 7337741001
@@ -279,6 +282,13 @@ func applyAegissMigrationTx(ctx context.Context, conn *sql.Conn, version int, ch
 			return err
 		}
 		if err := guardLegacyResearch(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if version == 101 || version == 104 {
+		// 000101 is frozen at the checksum already applied in production.
+		// Copy surviving research reports before that migration drops the tables.
+		if _, err := tx.ExecContext(ctx, preserveResearchReportsSQL); err != nil {
 			return err
 		}
 	}

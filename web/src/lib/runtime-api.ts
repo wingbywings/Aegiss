@@ -188,6 +188,9 @@ export type Exploration = {
   trade_writes_block_reason?: string;
   created_at: string;
   updated_at: string;
+  root_id?: number;
+  run_ordinal?: number;
+  execution_count?: number;
 };
 
 export type ExplorationNode = {
@@ -705,6 +708,14 @@ export function deleteProject(project: ProjectSummary) {
 
 export function deleteExploration(id: number) {
   return runtimeMutate<DeletionResult>(`/api/v1/explorations/${id}`, undefined, "DELETE");
+}
+
+export function deleteWorkbenchExecution(project: string | number, taskKey: string, executionKey: string) {
+  return runtimeMutate<DeletionResult>(
+    `/api/v1/projects/${encodeURIComponent(String(project))}/workbench/tasks/${encodeURIComponent(taskKey)}/executions/${encodeURIComponent(executionKey)}`,
+    undefined,
+    "DELETE",
+  );
 }
 
 // Explorations (ReAct)

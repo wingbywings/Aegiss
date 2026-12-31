@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,7 +46,7 @@ func (s *AegissStore) TaskAutomation(ctx context.Context, p, root int64) (json.R
  SELECT jsonb_agg(jsonb_build_object('id',g.id,'revision',g.revision,'enabled',g.enabled,'config',g.config,'next_at',g.next_slot) ORDER BY g.id)
  FROM public.workbench_triggers g WHERE g.project_id=$1 AND g.root_id=$2),'[]'),
  'fires',coalesce((SELECT jsonb_agg(to_jsonb(h) ORDER BY h.id DESC) FROM (
- SELECT f.id,f.trigger_id,f.exploration_id,f.source_execution_id,f.created_at,f.state,f.reason,
+ SELECT f.id,f.trigger_id,f.exploration_id,f.exploration_revision,f.in_place,f.source_execution_id,f.created_at,f.state,f.reason,
  count(c.id) calls,coalesce(sum(c.input_tokens+c.output_tokens),0) tokens,
  count(c.id) FILTER (WHERE c.state<>'settled') AS estimated,
  CASE WHEN bool_and(c.cost_micros IS NOT NULL AND c.state='settled') THEN sum(c.cost_micros) END AS cost_micros
@@ -59,21 +60,53 @@ func (s *AegissStore) OwnsTaskTrigger(ctx context.Context, p, root, id int64) er
 	return s.pool.QueryRowContext(ctx, `SELECT id FROM public.workbench_triggers WHERE project_id=$1 AND root_id=$2 AND id=$3`, p, root, id).Scan(&id)
 }
 
+func parseDiffSpec(raw string) (id, rev int64, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0, false
+	}
+	left, right, hasRev := strings.Cut(raw, ":")
+	id, err := strconv.ParseInt(left, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, 0, false
+	}
+	if !hasRev {
+		return id, 0, true
+	}
+	rev, err = strconv.ParseInt(right, 10, 64)
+	if err != nil || rev <= 0 {
+		return 0, 0, false
+	}
+	return id, rev, true
+}
+
 func (s *AegissStore) ExecutionDiff(ctx context.Context, p int64, key string, from, to int64) (string, error) {
 	if from <= 0 || to <= 0 || from == to {
+		return "", ErrResearch
+	}
+	return s.ExecutionDiffBySpec(ctx, p, key, strconv.FormatInt(from, 10), strconv.FormatInt(to, 10))
+}
+
+func (s *AegissStore) ExecutionDiffBySpec(ctx context.Context, p int64, key, fromSpec, toSpec string) (string, error) {
+	fromID, fromRev, ok1 := parseDiffSpec(fromSpec)
+	toID, toRev, ok2 := parseDiffSpec(toSpec)
+	if !ok1 || !ok2 || (fromID == toID && fromRev == toRev) {
 		return "", ErrResearch
 	}
 	items, err := s.WorkbenchExecutions(ctx, p, key)
 	if err != nil {
 		return "", err
 	}
-	show := func(id int64) ([]byte, error) {
+	show := func(id, rev int64) ([]byte, error) {
 		for _, item := range items {
 			if item.ExplorationID == nil || *item.ExplorationID != id {
 				continue
 			}
+			if rev > 0 && item.Revision != rev {
+				continue
+			}
 			var report strings.Builder
-			fmt.Fprintf(&report, "Status %s\n%s\n", item.Status, item.Summary)
+			fmt.Fprintf(&report, "Status %s (r%d)\n%s\n", item.Status, item.Revision, item.Summary)
 			if item.Handoff != nil {
 				fmt.Fprintf(&report, "\n[Handoff]\nfulfilled=%t\nprogress=%s\n", item.Handoff.GoalFulfilled, item.Handoff.ProgressSummary)
 				if item.Handoff.NextActions != "" {
@@ -83,7 +116,7 @@ func (s *AegissStore) ExecutionDiff(ctx context.Context, p int64, key string, fr
 					fmt.Fprintf(&report, "persistent_state=%s\n", string(item.Handoff.PersistentState))
 				}
 			}
-			rows, err := s.pool.QueryContext(ctx, `SELECT d.name,d.digest,d.content FROM public.exploration_deliveries d JOIN public.explorations e ON e.id=d.exploration_id WHERE e.project_id=$1 AND e.id=$2 AND e.revision=d.revision ORDER BY d.name,d.digest`, p, id)
+			rows, err := s.pool.QueryContext(ctx, `SELECT d.name,d.digest,d.content FROM public.exploration_deliveries d JOIN public.explorations e ON e.id=d.exploration_id WHERE e.project_id=$1 AND d.exploration_id=$2 AND d.revision=$3 ORDER BY d.name,d.digest`, p, id, item.Revision)
 			if err != nil {
 				return nil, err
 			}
@@ -107,11 +140,11 @@ func (s *AegissStore) ExecutionDiff(ctx context.Context, p int64, key string, fr
 		}
 		return nil, sql.ErrNoRows
 	}
-	a, err := show(from)
+	a, err := show(fromID, fromRev)
 	if err != nil {
 		return "", err
 	}
-	b, err := show(to)
+	b, err := show(toID, toRev)
 	if err != nil {
 		return "", err
 	}
