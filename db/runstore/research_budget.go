@@ -37,7 +37,11 @@ func (s *AegissStore) PrepareResearchRun(ctx context.Context, task int64) (int64
 	var fire, deadline int64
 	err = tx.QueryRowContext(ctx, `SELECT f.id,coalesce(f.deadline_unix,0)
  FROM public.research_fires f
- WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &deadline)
+ JOIN public.explorations e ON e.id=f.exploration_id
+ WHERE f.exploration_id=$1
+   AND (NOT f.in_place OR f.exploration_revision=e.revision)
+ ORDER BY f.id DESC LIMIT 1
+ FOR UPDATE OF f`, task).Scan(&fire, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -65,7 +69,9 @@ func scheduledOutcome(ctx context.Context, tx *sql.Tx, task int64, _ bool) error
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.approval_requests a WHERE a.exploration_id=e.id AND a.status='pending')
  FROM public.research_fires f
  JOIN public.explorations e ON e.id=f.exploration_id
- WHERE e.id=$1`, task).Scan(&pending)
+ WHERE e.id=$1
+   AND (NOT f.in_place OR f.exploration_revision=e.revision)
+ ORDER BY f.id DESC LIMIT 1`, task).Scan(&pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -119,7 +125,11 @@ func (s *AegissStore) ReserveResearchCall(ctx context.Context, task int64, model
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `SELECT f.id,f.project_id,f.config->'limits',coalesce(f.deadline_unix,0)
  FROM public.research_fires f
- WHERE f.exploration_id=$1 FOR UPDATE OF f`, task).Scan(&fire, &project, &raw, &deadline)
+ JOIN public.explorations e ON e.id=f.exploration_id
+ WHERE f.exploration_id=$1
+   AND (NOT f.in_place OR f.exploration_revision=e.revision)
+ ORDER BY f.id DESC LIMIT 1
+ FOR UPDATE OF f`, task).Scan(&fire, &project, &raw, &deadline)
 	if err != nil {
 		return 0, err
 	}
@@ -227,7 +237,9 @@ func checkPeriodEdit(ctx context.Context, tx *sql.Tx, task int64, workers int, r
  (coalesce(f.deadline_unix,0)>0 AND f.deadline_unix<=extract(epoch FROM clock_timestamp()))
  FROM public.research_fires f
  JOIN public.explorations e ON e.id=f.exploration_id
- WHERE f.exploration_id=$1`, task).Scan(&workerCap, &status, &expired)
+ WHERE f.exploration_id=$1
+   AND (NOT f.in_place OR f.exploration_revision=e.revision)
+ ORDER BY f.id DESC LIMIT 1`, task).Scan(&workerCap, &status, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

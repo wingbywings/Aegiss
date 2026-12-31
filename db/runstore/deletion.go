@@ -93,13 +93,16 @@ func (s *AegissStore) DeleteExploration(ctx context.Context, id int64, hooks Del
 	}
 	if installed {
 		var busy bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.workbench_triggers g LEFT JOIN public.research_fires f ON f.trigger_id=g.id WHERE g.root_id=$1 AND ((g.kind<>'manual' AND g.enabled) OR f.exploration_id IS NOT NULL))`, id).Scan(&busy); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.workbench_triggers g LEFT JOIN public.research_fires f ON f.trigger_id=g.id WHERE g.root_id=$1 AND ((g.kind<>'manual' AND g.enabled) OR (f.exploration_id IS NOT NULL AND NOT f.in_place)))`, id).Scan(&busy); err != nil {
 			return err
 		}
 		if busy {
 			return ErrAegissConflict
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM public.workbench_triggers WHERE root_id=$1", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM public.research_fires WHERE exploration_id=$1 AND NOT in_place", id); err != nil {
 			return err
 		}
 	}

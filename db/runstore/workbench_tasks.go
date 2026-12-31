@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +21,7 @@ type WorkbenchTask struct {
 	ExecutionCount  int                 `json:"execution_count"`
 	Triggers        []WorkbenchTrigger  `json:"triggers"`
 	CreatedAt       time.Time           `json:"created_at"`
+	WorkspaceBytes  *int64              `json:"workspace_bytes,omitempty"`
 }
 
 type WorkbenchExecution struct {
@@ -37,6 +41,7 @@ type WorkbenchExecution struct {
 	TriggerReason    string       `json:"trigger_reason,omitempty"`
 	TurboMode        bool         `json:"turbo_mode"`
 	RestrictedWrites bool         `json:"restricted_writes"`
+	WorkspaceBytes   *int64       `json:"workspace_bytes,omitempty"`
 }
 
 type WorkbenchTrigger struct {
@@ -57,22 +62,50 @@ WITH tasks AS (
  FROM public.explorations e
  WHERE e.project_id=$1 AND ($2='' OR $2='react:'||e.id)
    AND NOT EXISTS (SELECT 1 FROM public.research_fires f
-                   WHERE f.exploration_id=e.id)
-), executions AS (
- SELECT t.key AS task_key,'exp:'||e.id AS key,e.id AS exploration_id,NULL::bigint AS period_id,
-        1 AS ordinal,e.status,e.revision,NULL::bigint AS source_version_id,
-        e.created_at AS started_at,'' AS acceptance,e.summary,e.handoff,'' AS trigger_reason,e.turbo_mode,e.restricted_writes
- FROM tasks t JOIN public.explorations e ON e.project_id=t.project_id AND e.id=t.exploration_id
+                   WHERE f.exploration_id=e.id AND NOT f.in_place)
+), raw_executions AS (
+ SELECT t.key AS task_key,'exp:'||r.exploration_id||':r'||r.revision AS key,
+        r.exploration_id,NULL::bigint AS period_id,
+        coalesce(nullif(r.status,''),'archived') AS status,r.revision,NULL::bigint AS source_version_id,
+        coalesce(r.started_at, CASE WHEN r.revision=1 THEN e.created_at ELSE r.created_at END) AS started_at,'' AS acceptance,
+        coalesce(r.summary,'') AS summary,r.handoff,coalesce(r.trigger_reason,'') AS trigger_reason,
+        coalesce((f.frozen_input->>'turbo_mode')::boolean,e.turbo_mode) AS turbo_mode,
+        e.restricted_writes,
+        coalesce(r.run_fire_id,0) AS sort_fire_id
+ FROM tasks t
+ JOIN public.explorations e ON e.project_id=t.project_id AND e.id=t.exploration_id
+ JOIN public.exploration_revisions r ON r.exploration_id=e.id AND r.revision<e.revision AND r.run_archived
+ LEFT JOIN public.research_fires f ON f.id=r.run_fire_id
+ UNION ALL
+ SELECT t.key AS task_key,
+        CASE WHEN f.id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM public.exploration_revisions r WHERE r.exploration_id=e.id AND r.revision<e.revision AND r.run_archived
+        ) THEN 'exp:'||e.id ELSE 'exp:'||e.id||':r'||e.revision END AS key,
+        e.id AS exploration_id,NULL::bigint AS period_id,
+        e.status,e.revision,NULL::bigint AS source_version_id,
+        coalesce(f.created_at,e.created_at) AS started_at,'' AS acceptance,
+        e.summary,e.handoff,coalesce(f.reason,'') AS trigger_reason,
+        e.turbo_mode,e.restricted_writes,
+        coalesce(f.id,0) AS sort_fire_id
+ FROM tasks t
+ JOIN public.explorations e ON e.project_id=t.project_id AND e.id=t.exploration_id
+ LEFT JOIN public.research_fires f ON f.project_id=e.project_id AND f.exploration_id=e.id
+   AND f.in_place AND f.exploration_revision=e.revision AND f.state='started'
  UNION ALL
  SELECT t.key,coalesce('exp:'||e.id,'fire:'||f.id),e.id,NULL::bigint,
-        1+row_number() OVER(PARTITION BY t.key ORDER BY f.id),
         coalesce(e.status,'archived'),coalesce(e.revision,0),NULL::bigint,
         coalesce(e.created_at,f.created_at),'',coalesce(e.summary,''),e.handoff,f.reason,
         coalesce(e.turbo_mode,(f.frozen_input->>'turbo_mode')::boolean,false),
-        coalesce(e.restricted_writes,(f.frozen_input->>'restricted_writes')::boolean,false)
+        coalesce(e.restricted_writes,(f.frozen_input->>'restricted_writes')::boolean,false),
+        f.id AS sort_fire_id
  FROM tasks t JOIN public.workbench_triggers g ON g.project_id=t.project_id AND g.root_id=t.exploration_id
- JOIN public.research_fires f ON f.project_id=g.project_id AND f.trigger_id=g.id AND f.state='started'
- LEFT JOIN public.explorations e ON e.project_id=f.project_id AND e.id=f.exploration_id
+ JOIN public.research_fires f ON f.project_id=g.project_id AND f.trigger_id=g.id AND f.state='started' AND NOT f.in_place
+ JOIN public.explorations e ON e.project_id=f.project_id AND e.id=f.exploration_id
+), executions AS (
+ SELECT task_key,key,exploration_id,period_id,
+        row_number() OVER (PARTITION BY task_key ORDER BY started_at ASC, sort_fire_id ASC, revision ASC)::int AS ordinal,
+        status,revision,source_version_id,started_at,acceptance,summary,handoff,trigger_reason,turbo_mode,restricted_writes
+ FROM raw_executions
 )`
 
 // Read only operator-provided checks for the current revision.
@@ -185,4 +218,143 @@ func (s *AegissStore) WorkbenchExecutions(ctx context.Context, project int64, ke
 		return nil, sql.ErrNoRows
 	}
 	return out, nil
+}
+
+func (s *AegissStore) attachContinuity(ctx context.Context, e *Exploration) {
+	if s == nil || e == nil || e.ID <= 0 {
+		return
+	}
+	root := e.ID
+	var childRoot int64
+	err := s.pool.QueryRowContext(ctx, `SELECT g.root_id FROM public.research_fires f
+ JOIN public.workbench_triggers g ON g.project_id=f.project_id AND g.id=f.trigger_id
+ WHERE f.exploration_id=$1 AND NOT f.in_place LIMIT 1`, e.ID).Scan(&childRoot)
+	if err == nil && childRoot > 0 {
+		root = childRoot
+	}
+	e.RootID = root
+	e.RunOrdinal = 1
+	e.ExecutionCount = 1
+	execs, err := s.WorkbenchExecutions(ctx, e.ProjectID, fmt.Sprintf("react:%d", root))
+	if err != nil || len(execs) == 0 {
+		return
+	}
+	e.ExecutionCount = len(execs)
+	for _, item := range execs {
+		if item.ExplorationID != nil && *item.ExplorationID == e.ID && item.Revision == e.Revision {
+			e.RunOrdinal = item.Ordinal
+			return
+		}
+	}
+}
+
+func parseWorkbenchRoot(key string) (int64, error) {
+	id, ok := strings.CutPrefix(key, "react:")
+	if !ok {
+		return 0, sql.ErrNoRows
+	}
+	root, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || root <= 0 {
+		return 0, sql.ErrNoRows
+	}
+	return root, nil
+}
+
+// DeleteWorkbenchExecution removes one historical or child run. The live root
+// task is deleted through DeleteExploration after its child runs are gone.
+func (s *AegissStore) DeleteWorkbenchExecution(ctx context.Context, project int64, taskKey, executionKey string, hooks DeletionHooks) error {
+	root, err := parseWorkbenchRoot(taskKey)
+	if err != nil {
+		return err
+	}
+	execs, err := s.WorkbenchExecutions(ctx, project, taskKey)
+	if err != nil {
+		return err
+	}
+	var target *WorkbenchExecution
+	for i := range execs {
+		if execs[i].Key == executionKey {
+			target = &execs[i]
+			break
+		}
+	}
+	if target == nil {
+		return sql.ErrNoRows
+	}
+	if target.ExplorationID != nil && *target.ExplorationID != root {
+		return s.DeleteExploration(ctx, *target.ExplorationID, hooks)
+	}
+	var liveRev int64
+	var liveStatus string
+	if err = s.pool.QueryRowContext(ctx, `SELECT revision,status FROM public.explorations WHERE project_id=$1 AND id=$2`, project, root).Scan(&liveRev, &liveStatus); err != nil {
+		return err
+	}
+	if target.Revision == liveRev {
+		return ErrAegissConflict
+	}
+	if liveStatus == "open" && target.Status == "open" {
+		return DeletionBlockers{{Task: root}}
+	}
+	return s.deleteArchivedRunRevision(ctx, project, root, target.Revision)
+}
+
+func (s *AegissStore) deleteArchivedRunRevision(ctx context.Context, project, root, revision int64) error {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var liveRev int64
+	if err = tx.QueryRowContext(ctx, `SELECT revision FROM public.explorations WHERE id=$1 FOR UPDATE`, root).Scan(&liveRev); err != nil {
+		return err
+	}
+	if revision >= liveRev {
+		return ErrAegissConflict
+	}
+	var exists bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM public.exploration_revisions WHERE exploration_id=$1 AND revision=$2 AND run_archived)`, root, revision).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return sql.ErrNoRows
+	}
+	for _, item := range []struct {
+		table, query string
+		project      bool
+	}{
+		{"exploration_deliveries", `DELETE FROM public.exploration_deliveries WHERE exploration_id=$1 AND revision=$2`, false},
+		{"execution_receipts", `DELETE FROM public.execution_receipts WHERE exploration_id=$1 AND revision=$2`, false},
+		{"exploration_attempts", `DELETE FROM public.exploration_attempts WHERE exploration_id=$1 AND revision=$2`, false},
+		{"exploration_proof_gaps", `DELETE FROM public.exploration_proof_gaps WHERE exploration_id=$1 AND revision=$2`, false},
+		{"exploration_requirements", `DELETE FROM public.exploration_requirements WHERE exploration_id=$1 AND revision=$2`, false},
+		// Detach knowledge provenance for nodes in the deleted revision so the FK
+		// on knowledge_versions(source_task, source_node) does not block deletion,
+		// while preventing invalid/non-confirmed sources from reviving as active.
+		{"knowledge_versions", `UPDATE public.knowledge_versions k
+ SET source_task=NULL,source_node=NULL,
+  state=CASE WHEN k.state='verified' AND (n.kind<>'fact' OR n.state<>'confirmed')
+   THEN 'withdrawn' ELSE k.state END
+ FROM public.exploration_nodes n
+ WHERE k.source_task=$1 AND k.source_node=n.id AND n.exploration_id=$1 AND n.revision=$2`, false},
+		{"exploration_nodes", `DELETE FROM public.exploration_nodes WHERE exploration_id=$1 AND revision=$2`, false},
+		{"exploration_revisions", `DELETE FROM public.exploration_revisions WHERE exploration_id=$1 AND revision=$2 AND run_archived`, false},
+		{"research_fires", `DELETE FROM public.research_fires WHERE project_id=$3 AND exploration_id=$1 AND in_place AND exploration_revision=$2`, true},
+	} {
+		var present bool
+		if err = tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, "public."+item.table).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		args := []any{root, revision}
+		if item.project {
+			args = append(args, project)
+		}
+		if _, err = tx.ExecContext(ctx, item.query, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

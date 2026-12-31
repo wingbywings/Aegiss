@@ -1556,7 +1556,11 @@ func (le *LiveEngine) runPlannerLoop(rt *expRuntime, expID int64, release func()
 				info := intercept.ContextInfoFrom(execCtx)
 				info.Worker = "goals"
 				goalCtx := llmrec.WithAttribution(intercept.WithContextInfo(execCtx, info), llmrec.Attribution{ProjectID: exp.ProjectID, Worker: info.Worker})
-				_ = agentrt.DecomposeGoalsWithLocale(goalCtx, goals.Provider, exp.Description, exp.Goal, exp.OutputLocale, ts, selection, execution.AssemblyConfig{
+				goalDesc := exp.Description
+				if runCtx, cerr := le.store.ActiveRunContext(execCtx, exp.ID, exp.Revision); cerr == nil && runCtx != "" {
+					goalDesc += runCtx
+				}
+				_ = agentrt.DecomposeGoalsWithLocale(goalCtx, goals.Provider, goalDesc, exp.Goal, exp.OutputLocale, ts, selection, execution.AssemblyConfig{
 					CurrentEngine: le.engine.Load,
 					Store:         le.store, DataDir: le.engine.Load().DataDir, Sandbox: le.engine.Load().Sandbox, TaskID: exp.ID, ProjectID: exp.ProjectID,
 					OnSkillLoad: func(id int64, name string) {

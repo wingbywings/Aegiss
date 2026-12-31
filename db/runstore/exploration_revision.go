@@ -255,6 +255,29 @@ func archiveRevision(ctx context.Context, tx *sql.Tx, id int64) error {
 	return err
 }
 
+// archiveRunRevision snapshots a finished in-place execution revision before
+// starting the next revision on the same exploration row and workspace.
+func archiveRunRevision(ctx context.Context, tx *sql.Tx, id int64, fireID sql.NullInt64, triggerReason string, startedAt sql.NullTime) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO public.exploration_revisions(
+ exploration_id,revision,goal,description,inputs,constraints,
+ run_archived,run_fire_id,status,summary,handoff,trigger_reason,started_at,finished_at)
+ SELECT id,revision,goal,description,
+ jsonb_build_object('dependencies',e.dependencies,'artifact_imports',e.artifact_imports,'artifacts',ARRAY(SELECT artifact_id FROM public.domain_references WHERE exploration_id=e.id AND unpinned_at IS NULL),
+ 'uploads',ARRAY(SELECT id FROM public.task_activities WHERE exploration_id=e.id AND kind='attachments')),
+ coalesce((SELECT jsonb_agg(to_jsonb(c)) FROM public.task_constraints c WHERE c.exploration_id=e.id),'[]'::jsonb),
+ true,$2,e.status,e.summary,e.handoff,$3,coalesce($4,e.created_at),e.updated_at
+ FROM public.explorations e WHERE id=$1`, id, fireID, triggerReason, startedAt)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE public.exploration_attempts SET state='superseded',finished_at=clock_timestamp() WHERE exploration_id=$1 AND state='running'`, id)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE public.exploration_nodes SET state='stopped',completed_at=now(),blocked_reason='superseded' WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused')`, id)
+	return err
+}
+
 func (s *AegissStore) OpenExplorationsAfter(ctx context.Context, after int64) ([]*Exploration, error) {
 	rows, err := s.pool.QueryContext(ctx, `SELECT `+expCols+progressCols+` FROM public.explorations WHERE status='open' AND id>$1 ORDER BY id LIMIT 64`, after)
 	if err != nil {

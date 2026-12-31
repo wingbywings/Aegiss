@@ -63,9 +63,7 @@ func (a *aegissAPI) taskDiff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
-	to, _ := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
-	diff, err := a.store.ExecutionDiff(r.Context(), project, r.PathValue("key"), from, to)
+	diff, err := a.store.ExecutionDiffBySpec(r.Context(), project, r.PathValue("key"), r.URL.Query().Get("from"), r.URL.Query().Get("to"))
 	a.planResponse(w, map[string]string{"diff": diff}, err)
 }
 
@@ -178,11 +176,15 @@ func (le *LiveEngine) launchOrdinary(ctx context.Context, fire db.ResearchFire) 
 	if fire.Replay || fire.Task == 0 || fire.State != "started" {
 		return
 	}
+	if fire.InPlace {
+		_ = le.waitCancelledRuntime(ctx, fire.Task, true)
+	}
 	exp, err := le.store.GetExploration(ctx, fire.Task)
 	if err != nil || exp == nil || exp.Status != "open" {
 		return
 	}
 	le.Start(ctx, exp)
+	le.bc.PublishStatus(expStreamKey(exp.ID), StreamStatus{Status: exp.Status})
 	le.bc.PublishGlobal(GlobalEvent{Type: "exploration_status", ProjectID: exp.ProjectID, ExplorationID: exp.ID, Status: exp.Status})
 }
 

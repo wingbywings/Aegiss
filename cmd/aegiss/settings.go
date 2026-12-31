@@ -19,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	db "github.com/wingbywings/Aegiss/db/runstore"
+	"github.com/wingbywings/Aegiss/internal/agentrt"
 	"github.com/wingbywings/Aegiss/internal/egressproxy"
 	"github.com/wingbywings/Aegiss/internal/execution"
 	"github.com/wingbywings/Aegiss/internal/modelprovider"
@@ -54,7 +55,7 @@ type runtimeManager struct {
 	live           *runtimeapi.LiveEngine
 	auditWG        sync.WaitGroup
 	liveCtx        context.Context
-	stopLive       context.CancelFunc
+	stopLive       context.CancelCauseFunc
 	store          *db.AegissStore
 	file           settings.File
 	host           settings.Values
@@ -86,15 +87,19 @@ func (m *runtimeManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (m *runtimeManager) close() {
 	m.edit.Lock()
 	defer m.edit.Unlock()
-	m.stopLive()
-	m.auditWG.Wait()
 	m.live.Shutdown()
-	if sb := m.current.engine.Sandbox; sb != nil && sb.Enabled() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		sb.Shutdown(ctx)
+	if m.stopLive != nil {
+		m.stopLive(agentrt.AbortServerShutdown)
 	}
-	m.current.release()
+	m.auditWG.Wait()
+	if m.current != nil {
+		if sb := m.current.engine.Sandbox; sb != nil && sb.Enabled() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			sb.Shutdown(ctx)
+		}
+		m.current.release()
+	}
 }
 
 func (m *runtimeManager) start(ctx context.Context, probe bool) error {

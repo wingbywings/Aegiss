@@ -142,11 +142,13 @@ func (c ResearchPlanConfig) next(after time.Time) (time.Time, error) {
 }
 
 type ResearchFire struct {
-	Replay bool   `json:"replay,omitempty"`
-	ID     int64  `json:"id"`
-	Task   int64  `json:"exploration_id,omitempty"`
-	State  string `json:"state"`
-	Reason string `json:"reason"`
+	Replay   bool   `json:"replay,omitempty"`
+	ID       int64  `json:"id"`
+	Task     int64  `json:"exploration_id,omitempty"`
+	Revision int64  `json:"exploration_revision,omitempty"`
+	InPlace  bool   `json:"in_place,omitempty"`
+	State    string `json:"state"`
+	Reason   string `json:"reason"`
 }
 
 func addNotice(ctx context.Context, tx *sql.Tx, fire int64, category, key, detail string) error {

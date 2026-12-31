@@ -347,6 +347,7 @@ func prepareTaskInputs(ctx context.Context, b *taskUpload, root func(int64) stri
 		b.contents[name] = bytes.NewReader(data)
 		return nil
 	}
+	b.PresentIn = func(id int64, name string) bool { return importedFilePresent(root(id), name) }
 	b.Install = func(id int64) error { return b.install(ctx, root(id)) }
 	b.InheritWorkspace = func(sourceTaskID, targetTaskID int64) ([]string, error) {
 		targetRoot := root(targetTaskID)
@@ -361,9 +362,9 @@ func prepareTaskInputs(ctx context.Context, b *taskUpload, root func(int64) stri
 }
 
 const (
-	maxInheritFileBytes  int64 = 32 << 20
-	maxInheritTotalBytes int64 = 128 << 20
-	maxInheritFiles            = 1024
+	maxInheritFileBytes  int64 = 256 << 20
+	maxInheritTotalBytes int64 = 1 << 30
+	maxInheritFiles            = 4096
 )
 
 func isExcludedInheritEntry(name string, isDir bool) bool {

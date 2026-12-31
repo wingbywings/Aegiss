@@ -22,6 +22,7 @@ import {
   type DeletionBlocker,
   deleteExploration,
   deleteProject,
+  deleteWorkbenchExecution,
   type Exploration,
   type ProjectSummary,
   projectDeletionBlockers,
@@ -178,6 +179,108 @@ export function DeleteResource(props: Target & { compact?: boolean }) {
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t("取消", "Cancel")}</AlertDialogCancel>
           {!blocked && !checkFailed && !checking && (
+            <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+              {busy ? t("正在删除…", "Deleting…") : t("确认删除", "Confirm deletion")}
+            </Button>
+          )}
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+export function DeleteExecution({
+  project,
+  taskKey,
+  executionKey,
+  label,
+  running,
+  compact,
+  onDeleted,
+}: {
+  project: string;
+  taskKey: string;
+  executionKey: string;
+  label: string;
+  running?: boolean;
+  compact?: boolean;
+  onDeleted: () => void;
+}) {
+  const { locale } = useLocale();
+  const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const stopFirst = t("任务正在进行中，请先停止任务。", "Stop this running task before deleting it.");
+  async function remove() {
+    if (busy || running) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await deleteWorkbenchExecution(project, taskKey, executionKey);
+      if (result.cleanup_failed)
+        window.alert(
+          t(
+            "记录已删除，但部分文件清理失败，请检查服务日志。",
+            "Records deleted. Some files could not be removed. Check the server logs.",
+          ),
+        );
+    } catch (e) {
+      if (!(e instanceof RuntimeAPIError && e.status === 404 && e.code === "not_found")) {
+        setError(t("删除失败，请稍后重试。", "Could not delete. Please try again."));
+        setBusy(false);
+        return;
+      }
+    }
+    setOpen(false);
+    onDeleted();
+  }
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(value) => {
+        if (!busy) {
+          setOpen(value);
+          setError("");
+        }
+      }}
+    >
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          size={compact ? "icon-sm" : "sm"}
+          variant={compact ? "ghost" : "destructive"}
+          className="text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
+          disabled={!!running}
+          title={running ? stopFirst : t("删除任务", "Delete task")}
+          aria-label={`${t("删除任务", "Delete task")} ${label}`}
+        >
+          <Trash2 />
+          {!compact && t("删除任务", "Delete task")}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">
+            {t(`删除任务 ${label}？`, `Delete task ${label}?`)}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {running
+              ? stopFirst
+              : t(
+                  "将永久删除该轮执行记录、会话和工作区文件。已发布的领域成果和领域记忆会保留。此操作无法撤销。",
+                  "This permanently deletes this run’s history, chats and workspace files. Published artifacts and domain memory will remain. This cannot be undone.",
+                )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>{t("取消", "Cancel")}</AlertDialogCancel>
+          {!running && (
             <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
               {busy ? t("正在删除…", "Deleting…") : t("确认删除", "Confirm deletion")}
             </Button>

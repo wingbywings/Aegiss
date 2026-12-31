@@ -23,6 +23,7 @@ type TaskFile struct {
 type TaskFileBatch struct {
 	Dependencies     []DependencyChoice
 	Present          func(string) bool
+	PresentIn        func(taskID int64, path string) bool
 	Stage            func(path string, data []byte) error
 	Files            []TaskFile
 	Install          func(taskID int64) error

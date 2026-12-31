@@ -317,6 +317,8 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 		RequireText bool   `json:"require_text"`
 		Task        *int64 `json:"source_task"`
 		Path        string `json:"source_path"`
+		Goal        *int64 `json:"source_goal"`
+		Fact        *int64 `json:"source_fact"`
 		Name        string `json:"name"`
 		Summary     string `json:"summary"`
 	}
@@ -332,45 +334,72 @@ func (a *aegissAPI) publishArtifact(w http.ResponseWriter, r *http.Request, proj
 		aegissError(w, 422, "invalid_artifact")
 		return
 	}
-	root := a.projectWorkspaceRoot(project)
-	if req.Task != nil {
+	var (
+		rel  string
+		data []byte
+	)
+	if req.Goal != nil || req.Fact != nil {
+		if req.Task == nil || req.Goal == nil || req.Fact == nil || *req.Goal <= 0 || *req.Fact <= 0 {
+			aegissError(w, 422, "invalid_file_path")
+			return
+		}
 		exp, err := a.store.GetExploration(r.Context(), *req.Task)
 		if err != nil || exp == nil || exp.ProjectID != project {
 			aegissError(w, 404, "not_found")
 			return
 		}
-		root = a.explorationWorkspaceRoot(*req.Task)
-	}
-	defer execution.LockWorkspace(root)()
-	_, rel, err := resolveSafeWorkspacePath(root, req.Path)
-	if err != nil || rel == "" {
-		aegissError(w, 422, "invalid_file_path")
-		return
-	}
-	dir, err := os.OpenRoot(root)
-	if err != nil {
-		aegissError(w, 404, "file_not_found")
-		return
-	}
-	defer dir.Close()
-	// Publish ordinary files only, never an alias to a hidden credential.
-	for sub := rel; sub != "."; sub = path.Dir(sub) {
-		st, e := dir.Lstat(sub)
-		if e != nil || st.Mode()&os.ModeSymlink != 0 || (sub == rel && !st.Mode().IsRegular()) {
+		name, snapshot, err := a.store.ExplorationGraph(*req.Task).Delivery(r.Context(), *req.Goal, *req.Fact)
+		if err != nil || !validTaskPath(name) {
+			aegissError(w, 404, "delivery_not_found")
+			return
+		}
+		if len(snapshot) > maxWorkspaceDownloadBytes {
+			aegissError(w, 422, "invalid_artifact_size")
+			return
+		}
+		rel, data = name, snapshot
+	} else {
+		root := a.projectWorkspaceRoot(project)
+		if req.Task != nil {
+			exp, err := a.store.GetExploration(r.Context(), *req.Task)
+			if err != nil || exp == nil || exp.ProjectID != project {
+				aegissError(w, 404, "not_found")
+				return
+			}
+			root = a.explorationWorkspaceRoot(*req.Task)
+		}
+		defer execution.LockWorkspace(root)()
+		_, resolved, err := resolveSafeWorkspacePath(root, req.Path)
+		if err != nil || resolved == "" {
 			aegissError(w, 422, "invalid_file_path")
 			return
 		}
-	}
-	f, err := dir.Open(rel)
-	if err != nil {
-		aegissError(w, 404, "file_not_found")
-		return
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxWorkspaceDownloadBytes+1))
-	if err != nil || len(data) > maxWorkspaceDownloadBytes {
-		aegissError(w, 422, "invalid_artifact_size")
-		return
+		dir, err := os.OpenRoot(root)
+		if err != nil {
+			aegissError(w, 404, "file_not_found")
+			return
+		}
+		defer dir.Close()
+		// Publish ordinary files only, never an alias to a hidden credential.
+		for sub := resolved; sub != "."; sub = path.Dir(sub) {
+			st, e := dir.Lstat(sub)
+			if e != nil || st.Mode()&os.ModeSymlink != 0 || (sub == resolved && !st.Mode().IsRegular()) {
+				aegissError(w, 422, "invalid_file_path")
+				return
+			}
+		}
+		f, err := dir.Open(resolved)
+		if err != nil {
+			aegissError(w, 404, "file_not_found")
+			return
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, maxWorkspaceDownloadBytes+1))
+		if err != nil || len(raw) > maxWorkspaceDownloadBytes {
+			aegissError(w, 422, "invalid_artifact_size")
+			return
+		}
+		rel, data = resolved, raw
 	}
 	if wallet.IsWalletEnvelope(data) || req.Kind == db.ArtifactWallet || strings.HasSuffix(strings.ToLower(rel), ".bgwkey") {
 		meta, merr := wallet.InspectPublicMeta(data)
