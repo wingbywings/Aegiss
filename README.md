@@ -1,6 +1,6 @@
 # Aegiss
 
-[English](README_EN.md) · [版本说明 (v1.0.4)](CHANGELOG.md) · [文档索引](docs/README.md) · [部署手册](docs/Aegiss/15-Deployment.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
+[English](README_EN.md) · [版本说明 (v1.2.0)](CHANGELOG.md) · [文档索引](docs/README.md) · [部署手册](docs/Aegiss/15-Deployment.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
 Aegiss 是个人自托管的任务工作台。按领域管理单次与长期持续任务，在会话中跟踪 Planner 和 Worker 的工作，核对目标、证据和交付文件。前端静态导出并内嵌于单个可执行文件，默认以最小权限与加密存储设计运行。
 
@@ -200,7 +200,7 @@ docker run --rm -v aegiss_aegiss_data:/from -v "$(pwd)/data:/to" alpine sh -c 'c
 | 部署、升级与回滚 | 支持 `./install.sh` 与 `./update.sh`（默认监听 `8585` 端口，Docker 模式默认启用 `docker-proxy` 沙箱，支持 `--no-sandbox` 回退本地模式、按时区切换中英文提示、升级前自动打快照及健康检查失败自动回滚；升级前空闲检查已适配 schema v101+ 统一任务触发器 `continuous`/`schedule`/`event`，不再查询已下线的 `research_plans`；回归脚本见 `scripts/deploy_test.sh`）；HTTPS 反向代理可设置 `AEGISS_TRUST_PROXY=1` 透传 `X-Forwarded-Proto`；登录、Webhook 与 MCP 入口内置按 IP 限流防爆破，HTTP 响应默认附带 `X-Frame-Options`、`Referrer-Policy` 与 `Content-Security-Policy`；原生运行时支持通过 `/api/v1/system/metrics` 与 `/api/v1/system/update/*` 在 Web 页面查看运行指标、检查更新与执行 `ExitRestart` 安全自升级。 |
 | Web 控制台 | `/tasks/`（统一任务列表与详情，支持单次与长期持续运行、手动推进、自动接续、定时周期与事件触发，以及原任务原地延续（`in_place`）与 Handoff 状态交接；右上方提供重启/停止/删除及暂停/恢复控制按钮，探索轨迹、内联审批卡片、DAG 拓扑、`Steer/Kill`、Intent 控制、`/btw` 弹窗、任务概览「交付与摘要」交付快照文件宽屏弹窗预览与下载、工作区文件编辑器与任务沙箱 `reset/remove`；旧 `/research/` 自动重定向至 `/tasks/`）、`/chat/`（异步对话 + 停止 + 模型选择 + 重命名/旁路问答弹窗 + 会话文件浏览与下载，内置 `@auto` 支持直接规划并配置持续任务）、`/artifacts/`（成果库，支持 PDF/Office 文本提取及 PDFium WASM 首次编译缓存与单文档 30s 超时隔离）、`/knowledge/`（长期记忆与知识图）、`/skills/`（技能与MCP，含全局技能、MCP 服务与 Agent 调用记录）、`/approvals/`（审批记录、拦截规则与模型复核）、`/settings/`（全局角色模型、领域管理、实例配置、模型池/拉取/草稿测试、录制详情查看、沙箱覆写持久化、实时日志 SSE 与系统指标/自升级）。所有表单输入、创建/编辑、选择与旁路问答均统一使用模态弹窗交互，且默认禁用点击遮罩自动关闭以防止未提交内容丢失。 |
 | 领域凭据与对外 MCP | 新领域默认关闭对外 MCP 访问。在「领域管理 → 领域信息」开启「允许外部 MCP 客户端访问」，再在「系统配置 → 对外 MCP 服务 → 服务配置」设置全局令牌。全局令牌调用领域工具时须传入 `project_id`。控制面 MCP 令牌在解析 `arguments` 前优先校验工具名称与权限，拒绝未知或越权工具（如领域扩展专用的 `emit_event`）并写入审计。首次启动默认自动生成凭据主密钥，用于 AES-256-GCM 静态加密领域凭据、模型 API Key（`llm_profiles.api_key`）及 MCP 环境变量（`mcp_servers.env`）。请单独备份数据目录中的 `.credential-key`，在「系统配置 → 凭据与接入 → 密钥管理」查看密钥来源，在「领域管理 → 领域凭据」创建、轮换或撤销凭据。在「系统配置 → 对外 MCP 服务」的「API 令牌」中签发令牌，在「MCP 审计日志」中查看调用记录。也可通过 `/api/v1/tokens` 签发带领域作用域与 `read`/`write`/`run_create`/`run_control` 权限的 Bearer 令牌，并通过 `/api/v1/mcp/audit` 查看外部 `POST /api/v1/mcp` 的审计日志。`list_tasks` 与 `spawn_task` 对应工作台任务，`list_project_tasks` 对应内置文件工作流。[工具与权限](docs/Aegiss/10-APIDesign.md#mcp)。 |
-| 备份与恢复 | 用随包的 `aegiss-recovery` [备份整机或单领域](docs/Aegiss/15-Deployment.md#一致性恢复演练)，恢复到独立新库和新目录。部署更新与回退流程见 [构建与更新](docs/Aegiss/15-Deployment.md#构建与更新)。 |
+| 备份与恢复 | 用随包的 `aegiss-recovery` [备份整机或单领域](docs/Aegiss/15-Deployment.md#一致性恢复演练)，恢复到独立新库和新目录；也可在「设置 → 领域管理」执行[单领域导出与导入](docs/Aegiss/Domain-Transfer-Plan.md)（支持文件浏览器图钉保留、`age` 加密打包、断点续传与目标端解密预检，创建独立新领域）。部署更新与回退流程见 [构建与更新](docs/Aegiss/15-Deployment.md#构建与更新)。 |
 
 Compose 的 Web 设置保存在 `AEGISS_HOST_DATA_DIR` 挂载的宿主机数据目录中。若需用环境变量固定配置，在 [编排文件](docker-compose.yml) 的 `services.aegiss.environment` 中显式传入，再执行 `docker compose up -d`。
 

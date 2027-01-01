@@ -305,6 +305,7 @@ export type SideQuestionExchange = {
   answer: string;
   snapshot_at?: string;
   context?: SideScope & {
+    phase?: string;
     answer_model?: string;
     report_as_of?: string;
     snapshot_summarized?: boolean;

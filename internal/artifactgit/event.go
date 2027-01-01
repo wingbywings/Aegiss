@@ -28,6 +28,11 @@ const MaxContentBytes = 8 << 20
 var sensitiveName = regexp.MustCompile(`(?i)(wallet|mnemonic|credential|private[._ -]?key|api[._ -]?key|seed[._ -]?phrase|secret|keystore|password|passwd|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.netrc|(^|[/\\.])env($|[./\\])|[.](bgwkey|bgwcred|p12|pfx|pem|key|p8|jks|kdbx|age|gpg|sqlite|sqlite3|db)($|[.]))`)
 var sensitiveData = regexp.MustCompile(`(?i)(-----BEGIN [^\r\n-]*PRIVATE KEY[^\r\n-]*-----|enc:v1:|age-encryption\.org/v1|(?:api[_-]?key|private[_-]?key|priv[_-]?key|mnemonic|seed[_ -]?phrase|secret[_-]?key|access[_-]?token|password|passphrase)["']?\s*[:=]\s*["']?[^\s"'}]+|(?:private|secret|priv|seed|wallet)[^\r\n]{0,32}\b(?:0x)?[0-9a-f]{64}\b|bearer\s+[a-z0-9._-]{8,}|authorization\s*:\s*basic\s+[a-z0-9+/=]{8,}|\bext_[A-Za-z0-9_-]{40,}|\b(?:sk-|sk_live_|sk_test_|ghp_|github_pat_|AKIA|xox[bpas]-|AIza)[a-zA-Z0-9_-]{12,}|\bxprv[1-9A-HJ-NP-Za-km-z]{80,})`)
 
+// SensitiveContent applies the content checks independently of the Git size policy.
+func SensitiveContent(data []byte) bool {
+	return bytes.Contains(data, []byte("BGWKEY")) || sensitiveData.Match(data)
+}
+
 // Exclusion returns a stable reason code, never the matched input.
 func Exclusion(name, path, kind string, data []byte) string {
 	if len(name)+len(path)+len(kind) > 64<<10 || len(data) > MaxContentBytes {
@@ -38,7 +43,7 @@ func Exclusion(name, path, kind string, data []byte) string {
 			return "sensitive-metadata"
 		}
 	}
-	if bytes.Contains(data, []byte("BGWKEY")) || sensitiveData.Match(data) {
+	if SensitiveContent(data) {
 		return "sensitive-content"
 	}
 	return ""

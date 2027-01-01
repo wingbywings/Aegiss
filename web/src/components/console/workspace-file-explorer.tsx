@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { Download, FileText, Folder, FolderUp, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
+import { Download, FileText, Folder, FolderUp, Pin, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 
 import { ListPager, moduleToneClass, usePagedItems } from "@/components/console/detail-layout";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +24,8 @@ import {
   type Exploration,
   getWorkspaceFileContent,
   listWorkspaceFiles,
+  runtimeFetch,
+  runtimeMutate,
   saveWorkspaceFileContent,
   type WorkspaceFileContent,
   type WorkspaceFileEntry,
@@ -65,6 +67,51 @@ export function WorkspaceFileExplorer({
   const [receipt, setReceipt] = useState("");
   const { locale } = useLocale();
   const t = (zh: string, en: string) => (locale === "zh" ? zh : en);
+
+  const pinURL = project ? "/api/v1/projects/" + project + "/transfer-pins" : "";
+  type TransferPin = { scope: WorkspaceFileMode; owner: number; path: string };
+  const [pins, setPins] = useState<TransferPin[]>([]);
+  const [savingPin, setSavingPin] = useState(false);
+  useEffect(() => {
+    if (!pinURL) return;
+    const ctrl = new AbortController();
+    runtimeFetch<TransferPin[]>(pinURL, { signal: ctrl.signal })
+      .then((items) => {
+        if (!ctrl.signal.aborted) setPins(items);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setError(locale === "zh" ? "无法读取迁移标记" : "Could not load transfer pins");
+      });
+    return () => ctrl.abort();
+  }, [pinURL, locale]);
+  function pinned(path: string) {
+    return pins.some((p) => p.scope === mode && p.owner === targetId && p.path === path);
+  }
+  async function togglePin(path: string) {
+    setSavingPin(true);
+    setError("");
+    try {
+      const keep = !pinned(path);
+      setPins(await runtimeMutate<TransferPin[]>(pinURL, { pin: { scope: mode, owner: targetId, path }, keep }, "PUT"));
+      setStatusMsg(
+        keep
+          ? t(
+              "已标记为迁移时保留，受保护内容仍会排除。",
+              "Marked for transfer. Protected content will still be excluded.",
+            )
+          : t("已取消迁移标记。", "Transfer pin removed."),
+      );
+    } catch {
+      setError(
+        t(
+          "无法保存迁移标记，请检查文件是否受保护。",
+          "Could not save transfer pin. Check whether the file is protected.",
+        ),
+      );
+    } finally {
+      setSavingPin(false);
+    }
+  }
 
   const [curDir, setCurDir] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -482,6 +529,26 @@ export function WorkspaceFileExplorer({
                 <div className="flex shrink-0 items-center gap-1">
                   {!entry.is_dir && (
                     <span className="text-[10px] text-muted-foreground">{formatBytes(entry.size)}</span>
+                  )}
+                  {pinURL && (
+                    <button
+                      type="button"
+                      disabled={savingPin}
+                      aria-pressed={pinned(entry.path)}
+                      title={
+                        pinned(entry.path)
+                          ? t("取消迁移标记", "Remove transfer pin")
+                          : t("迁移时保留", "Keep on migration")
+                      }
+                      aria-label={t("迁移时保留", "Keep on migration") + " " + entry.name}
+                      className={cn(
+                        "rounded p-1 text-muted-foreground hover:text-foreground",
+                        pinned(entry.path) && "bg-primary/10 text-primary",
+                      )}
+                      onClick={() => void togglePin(entry.path)}
+                    >
+                      <Pin className="size-3" fill={pinned(entry.path) ? "currentColor" : "none"} />
+                    </button>
                   )}
                   <a
                     href={workspaceFileDownloadUrl(mode, targetId, entry.path)}

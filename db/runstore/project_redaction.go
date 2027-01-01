@@ -24,6 +24,17 @@ func (s *AegissStore) ProjectTextRedactor(ctx context.Context, vault *credential
 		return nil, err
 	}
 	defer tx.Rollback()
+	redact, err := projectTextRedactorTx(ctx, tx, vault, project)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return redact, nil
+}
+
+func projectTextRedactorTx(ctx context.Context, tx *sql.Tx, vault *credential.Vault, project int64) (func(string) string, error) {
 	var marks []credential.RedactionMark
 	stored, err := tx.QueryContext(ctx, `SELECT byte_length,key_tag,prefix_mac,exact_mac
 		FROM public.credential_redaction_marks WHERE project_id=$1`, project)
@@ -90,9 +101,6 @@ func (s *AegissStore) ProjectTextRedactor(ctx context.Context, vault *credential
 		secret.Clear()
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	if vault == nil {

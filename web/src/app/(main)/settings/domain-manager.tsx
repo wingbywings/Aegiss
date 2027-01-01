@@ -23,6 +23,7 @@ import { usePanel, useText } from "./common";
 import { DomainAgents } from "./domain-agents";
 import { DomainExtensions } from "./domain-extensions";
 import { ProfileEditor } from "./domain-profile";
+import { DomainTransfer } from "./domain-transfer";
 import { MemoryAuditSettings } from "./memory-audit";
 import { InstanceSettings } from "./settings-panel";
 
@@ -336,10 +337,13 @@ export function DomainList({ tab, target }: { tab: string; target?: string }) {
         </>
       }
       actions={
-        <Button size="sm" onClick={openNewProject}>
-          <FolderPlus />
-          {copy.newProject}
-        </Button>
+        <>
+          {tab === "domains" && <DomainTransfer />}
+          <Button size="sm" onClick={openNewProject}>
+            <FolderPlus />
+            {copy.newProject}
+          </Button>
+        </>
       }
     >
       {target && (
@@ -367,7 +371,12 @@ export function DomainList({ tab, target }: { tab: string; target?: string }) {
               {String(p.id) === projectId && <Badge variant="secondary">{t("当前领域", "Current")}</Badge>}
               <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
             </Link>
-            {tab === "domains" && <DeleteResource compact project={p} />}
+            {tab === "domains" && (
+              <>
+                <DomainTransfer project={p} compact />
+                <DeleteResource compact project={p} />
+              </>
+            )}
           </li>
         ))}
       </ul>
@@ -382,6 +391,10 @@ export function DomainManager({ tab, project }: { tab: string; project: ProjectS
     <div className="min-w-0 space-y-4" key={projectId}>
       {tab === "domains" && (
         <>
+          <div className="flex flex-wrap justify-end gap-2">
+            <DomainTransfer />
+            <DomainTransfer project={project} />
+          </div>
           <DomainName project={project} />
           <MCPVisibility project={project} />
           <ProfileEditor project={projectId} />

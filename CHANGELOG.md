@@ -2,9 +2,29 @@
 
 ## [Unreleased]
 
+## [v1.2.0] - 2027-01-01
+
+合并普通任务与连续研究为统一任务模型并支持原地跨轮延续，新增单领域加密导出与导入、V3 工作台与扩展事件触发、Turbo 模式与交易/钱包专用沙箱、流式旁路问答与沙箱防反制加固，以及服务优雅停机恢复（含数据库迁移 schema 68–106，升级时自动应用）。
+
+### 单领域导出与导入
+
+- **单领域加密迁移**　新增 `aegiss.domain.transfer.v1` 单领域导出与导入（数据库迁移 `000106_domain_transfer_pins.sql` / schema 106），支持将单个领域复制到另一台 Aegiss 或在已有实例中新建独立领域复用，不覆盖已有领域。[使用说明](docs/Aegiss/Domain-Transfer-Plan.md)
+- **三层文件选择与预检**　在任务与对话文件浏览器中新增「迁移时保留」图钉标记（P0 强制排除敏感与受保护路径、P1 手动保留、P2 业务依赖）；工作区文件分块读取、按 SHA-256 去重并以每次独立生成的 `age` X25519 密钥加密打包；目标端支持断点续传、解密预检、记录数与警告核对及只读预检脚本 `scripts/scan-domain.py`。
+
+### 统一任务模型与持续运行
+
+- **统一持续任务与原地延续**　原「普通任务」与「连续研究」合并为统一任务模型（schema 101–105），支持手动推进（`manual`）、自动接续（`continuous`）、定时周期（`schedule`）与外部事件触发（`event`）四种驱动方式；默认在原任务工作区原地推进新修订轮次（`workspace_mode="in_place"`，零拷贝保留脚本、缓存与大数据集），按 `(exploration_id, revision)` 隔离预算、审批与交付快照，并通过 `save_continuity_state` 传递结构化交接状态；旧 `/research/` 链接自动重定向至 `/tasks/`，原 `@research_planner` 合并至 `@auto`。
+- **Turbo 模式与 V3 工作台**　新增任务与持续运行 Turbo 模式（已授权原生交易工具免逐笔确认并记录审计，硬拒绝优先）、V3 成果库 Git 版本历史与提案/标签（schema 92–94）、工作台触发器与领域扩展事件（schema 95–100）、按文件名与 SHA-256 去重的交付快照宽屏预览以及工作区占用统计持久化。
+- **优雅停机与分层超时自恢复**　服务优雅停机或重启时先以 `server_shutdown` 中断运行中 Worker 并将未完成 Intent 归还为 `open`，重启后自动恢复；Worker 超时默认采用分层自恢复策略（只读与本地工作区写入/普通沙箱 `Bash` 交由 Planner 自检恢复，高危外部写操作保护性暂停，连续无进展超时触发防空转暂停）。
+- **沙箱防反制加固**　强化 Docker 与本地沙箱隔离（`ReadonlyRootfs`、`nosuid,nodev` tmpfs、移除可写 `.local/bin` PATH、注入 Git 安全基线、HTTP 控制面拒绝沙箱网桥来源 IP、macOS 本地沙箱封禁回环监听与本地 PostgreSQL 端口直连）。
+
+### 交易、钱包与技能扩展
+
+- **内置分层技能与专用沙箱**　新增领域钱包成果与分片审计日志，内置 `bitget-wallet`、`tether-wdk`、`polymarket`、`kalshi` 与 `prediction-arbitrage` 技能（默认停用），配套 `Dockerfile.sandbox.wallet`、`Dockerfile.sandbox.wdk` 与 `Dockerfile.sandbox.polymarket` 专用签名/交易沙箱镜像，并强化存款钱包校验与交易回执验证。
+
 ### 旁路问答
 
-- **执行者与规划者查证**　Worker 可核对本次执行的步骤、事实、回执和归档文本，Planner 可解释任务图、待办、验收缺口及暂停原因。支持手动引用和可选的自动补查。查询不会唤醒或调整原任务。
+- **执行者与规划者查证与流式回复**　Worker 可核对本次执行的步骤、事实、回执和归档文本，Planner 可解释任务图、待办、验收缺口及暂停原因。支持手动引用、可选自动补查与流式回答输出。查询不会唤醒或调整原任务。
 - **历史复盘与草稿**　按修订和执行编号隔离问答，保留升级前的只读历史。主会话与独立对话忙时显示「只读追问」，空闲时收进更多菜单。旁问可转为待确认的草稿。[使用说明](docs/Aegiss/Side-Question-Review.md)
 
 ### 界面调整

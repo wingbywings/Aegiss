@@ -35,6 +35,7 @@ import (
 const aegissSessionCookie = "aegiss_session"
 
 type aegissAPI struct {
+	transfers          transferRegistry
 	store              *db.AegissStore
 	version            string
 	dataDir            string
@@ -141,6 +142,7 @@ func NewAegissHandler(engine execution.Engine, version string, vault *credential
 	mux.HandleFunc("POST /api/v1/sessions", a.login)
 	mux.HandleFunc("DELETE /api/v1/sessions/current", a.auth(a.logout))
 	a.workspaceRoutes(mux)
+	a.transferRoutes(mux)
 	mux.HandleFunc("GET /api/v1/activity", a.auth(func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.RecentTasks(r.Context())
 		if err != nil {
@@ -511,6 +513,7 @@ func (a *aegissAPI) logout(w http.ResponseWriter, r *http.Request) {
 		aegissStoreError(w, err)
 		return
 	}
+	a.transfers.releaseSession(hash)
 	http.SetCookie(w, &http.Cookie{
 		Name: aegissSessionCookie, Path: "/", HttpOnly: true, MaxAge: -1,
 		Secure: a.requestIsHTTPS(r), SameSite: http.SameSiteStrictMode,
