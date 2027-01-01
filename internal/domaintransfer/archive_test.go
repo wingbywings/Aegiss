@@ -2,7 +2,10 @@ package domaintransfer
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -111,7 +114,7 @@ func TestDomainTransferLargeSelection(t *testing.T) {
 	out, err := os.CreateTemp(t.TempDir(), "cipher")
 	must(t, err)
 	defer out.Close()
-	m := &Manifest{Project: 2, Rows: map[string][]Row{"explorations": {{"id": int64(1)}}}, Pins: []Pin{{"exploration", 1, "data.bin"}, {"exploration", 1, "alias"}}}
+	m := &Manifest{Project: 2, Rows: map[string][]Row{"explorations": {{"id": int64(1), "turbo_mode": false, "restricted_writes": false}}}, Pins: []Pin{{"exploration", 1, "data.bin"}, {"exploration", 1, "alias"}}}
 	must(t, Write(t.Context(), out, key.Recipient(), func(w *Writer) (*Manifest, error) {
 		selection := NewSelection()
 		if stress {
@@ -134,5 +137,41 @@ func TestDomainTransferLargeSelection(t *testing.T) {
 	}
 	if len(read.Files) != expected || read.Files[0].Size != size || read.Warnings["protected"] != 1 {
 		t.Fatal(read.Files, read.Warnings)
+	}
+}
+
+func TestDomainTransferModeCompatibility(t *testing.T) {
+	key, err := age.GenerateX25519Identity()
+	must(t, err)
+	// Encode a manifest directly to exercise the decoder with old or invalid data.
+	read := func(format string, task Row) (*Manifest, error) {
+		t.Helper()
+		var buf bytes.Buffer
+		enc, err := age.Encrypt(&buf, key.Recipient())
+		must(t, err)
+		z := gzip.NewWriter(enc)
+		raw, err := json.Marshal(Manifest{Project: 1, Format: format, Rows: map[string][]Row{
+			"explorations":       {task},
+			"workbench_triggers": {{"config": Row{"turbo_mode": true}}},
+		}})
+		must(t, err)
+		must(t, binary.Write(z, binary.BigEndian, [32]byte{}))
+		must(t, binary.Write(z, binary.BigEndian, uint64(len(raw))))
+		_, err = z.Write(raw)
+		must(t, err)
+		must(t, z.Close())
+		must(t, enc.Close())
+		return Read(t.Context(), &buf, key, t.TempDir())
+	}
+	m, err := read("aegiss.domain.transfer.v1", Row{"id": 1})
+	must(t, err)
+	task := m.Rows["explorations"][0]
+	if m.Format != Format || task["turbo_mode"] != false || task["restricted_writes"] != true || m.Warnings["legacy_task_mode"] != 1 || m.Rows["workbench_triggers"][0]["config"].(Row)["turbo_mode"] != nil {
+		t.Fatal("unsafe legacy mode fallback")
+	}
+	for _, task := range []Row{{"id": 1}, {"id": 1, "turbo_mode": "true", "restricted_writes": false}, {"id": 1, "turbo_mode": true, "restricted_writes": true}} {
+		if _, err = read(Format, task); !errors.Is(err, ErrInvalid) {
+			t.Fatal("accepted invalid task mode", task, err)
+		}
 	}
 }

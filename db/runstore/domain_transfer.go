@@ -29,7 +29,7 @@ var transferTables = []transferTable{
 	{"chat_agents", "agent_key,name,prompt", projectFilter},
 	{"conversations", "id,agent_key,agent_kind,agent_name,agent_prompt,title,pinned_at,created_at,updated_at", projectFilter},
 	{"conversation_activities", "id,conversation_id,worker,kind,summary,detail,created_at", "conversation_id IN (SELECT id FROM public.conversations WHERE project_id=$1) AND kind IN ('user','text','assistant')"},
-	{"explorations", "id,description,goal,status,round_no,summary,max_workers,created_at,updated_at,output_locale,revision,dependencies,artifact_imports,handoff", projectFilter},
+	{"explorations", "id,description,goal,status,round_no,summary,max_workers,created_at,updated_at,output_locale,revision,dependencies,artifact_imports,handoff,turbo_mode,restricted_writes", projectFilter},
 	{"exploration_nodes", "id,exploration_id,kind,payload,priority,state,origin,blocked_reason,created_at,updated_at,completed_at,revision", taskFilter},
 	{"exploration_edges", "exploration_id,src_id,dst_id,rel,created_at", taskFilter},
 	{"task_constraints", "id,exploration_id,mode,rule,created_at", taskFilter},
@@ -38,7 +38,7 @@ var transferTables = []transferTable{
 	{"exploration_deliveries", "exploration_id,revision,goal_id,fact_id,name,digest,created_at", taskFilter},
 	{"task_activities", "id,exploration_id,worker,kind,summary,detail,created_at", taskFilter + " AND kind IN ('attachments','report_index','user','text','assistant')"},
 	{"workbench_triggers", "id,root_id,kind,revision,config,created_at", projectFilter},
-	{"research_fires", "id,plan_revision,config,slot,event_key,state,reason,exploration_id,created_at,trigger_id,source_execution_id,exploration_revision,in_place", projectFilter + " AND state IN ('started','skipped','merged') AND trigger_id IS NOT NULL"},
+	{"research_fires", "id,plan_revision,config,slot,event_key,state,reason,exploration_id,created_at,trigger_id,source_execution_id,exploration_revision,in_place,frozen_input", projectFilter + " AND state IN ('started','skipped','merged') AND trigger_id IS NOT NULL"},
 	{"exploration_revisions", "exploration_id,revision,goal,description,inputs,constraints,created_at,run_archived,run_fire_id,status,summary,handoff,trigger_reason,started_at,finished_at", taskFilter},
 	{"knowledge_entities", "id,kind,label,canonical", projectFilter},
 	{"knowledge_versions", "id,prior,version,subject_id,object_id,predicate,category,body,applies,evidence,expires_at,source_task,source_node,artifact_id,state,created_at,decided_at,aliases,object_aliases,scope,starts_at,extraction_sources,distinct_names,object_distinct_names", projectFilter},
@@ -240,6 +240,14 @@ func (s *AegissStore) ExportDomain(ctx context.Context, project int64, vault *cr
 	var expanded int64
 	for _, t := range transferTables {
 		fields := t.fields
+		if t.name == "research_fires" {
+			// Archived runs can differ from the current task. Keep only mode
+			// flags, never the event payload, prompts or execution context.
+			fields = strings.TrimSuffix(fields, ",frozen_input") + `,
+				CASE WHEN frozen_input IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+					'turbo_mode',frozen_input->'turbo_mode',
+					'restricted_writes',frozen_input->'restricted_writes')) END AS frozen_input`
+		}
 		binary := t.name == "domain_artifacts" || t.name == "exploration_deliveries"
 		q := "SELECT to_jsonb(q) FROM (SELECT " + fields + " FROM public." + t.name + " WHERE " + t.filter
 		if strings.HasPrefix(fields, "id,") {

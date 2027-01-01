@@ -165,7 +165,6 @@ func (ids transferIDs) rewrite(table string, r dt.Row) (bool, error) {
 		if r["status"] == "open" || r["status"] == "paused" {
 			r["status"] = "cancelled"
 		}
-		r["restricted_writes"] = true
 		ids.inputs(r)
 		for _, k := range []string{"goal", "description"} {
 			r[k] = ids.request(dt.Text(r[k]))
@@ -184,7 +183,6 @@ func (ids transferIDs) rewrite(table string, r dt.Row) (bool, error) {
 	case "workbench_triggers", "research_fires":
 		config := transferObject(r["config"])
 		delete(config, "extension_id")
-		delete(config, "turbo_mode")
 		ids.acceptance(config)
 		if table == "research_fires" && r["state"] == "waiting" {
 			return false, dt.ErrInvalid
@@ -255,9 +253,6 @@ func installTable(ctx context.Context, tx *sql.Tx, t transferTable, rows []dt.Ro
 	if hasProject {
 		fields += ",project_id"
 	}
-	if t.name == "explorations" {
-		fields += ",restricted_writes"
-	}
 	content := t.name == "domain_artifacts" || t.name == "exploration_deliveries"
 	cols, selects := fields, fields
 	if content {
@@ -311,7 +306,7 @@ func installTable(ctx context.Context, tx *sql.Tx, t transferTable, rows []dt.Ro
 
 func (s *AegissStore) ImportDomain(ctx context.Context, m *dt.Manifest, name, dir, data string, sandbox bool) (int64, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > 120 || m.Format != dt.Format {
+	if name == "" || utf8.RuneCountInString(name) > 120 || m.Format != dt.Format || !m.ValidTaskModes() {
 		return 0, dt.ErrInvalid
 	}
 	for k := range m.Rows {

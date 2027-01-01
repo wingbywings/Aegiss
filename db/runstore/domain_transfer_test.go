@@ -34,6 +34,10 @@ func TestDomainTransferRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	e, err := s.CreateExplorationWithPolicy(ctx, p, nil, "domain notes", "test", 1, 0, false, nil, "en", true, false)
 	check(err)
+	_, err = s.CreateExplorationWithPolicy(ctx, p, nil, "standard", "test", 1, 0, true, nil, "en", false, false)
+	check(err)
+	_, err = s.CreateExplorationWithPolicy(ctx, p, nil, "restricted", "test", 1, 0, true, nil, "en", false, true)
+	check(err)
 	root := filepath.Join(dir, "tasks", fmt.Sprint(e.ID))
 	check(os.MkdirAll(filepath.Join(root, "selected"), 0700))
 	for k, v := range map[string]string{"selected/previous": previous, "selected/current": current, "selected/big.data": "preserve", "selected/.env": "private", "selected/hidden": "BGWKEYhidden", "selected/copy.txt": "withdrawn bytes", "selected/edited.txt": "different bytes", "irrelevant.py": "ignore", "result.md": "updated", "input.bin": "user"} {
@@ -85,7 +89,7 @@ func TestDomainTransferRoundTrip(t *testing.T) {
 	exec("INSERT INTO task_constraints(exploration_id,mode,rule) VALUES($1,'deny','no writes')", e.ID)
 	exec("INSERT INTO exploration_revisions(exploration_id,revision,goal,description,inputs,constraints) VALUES($1,1,'old','desc','{}','[]')", e.ID)
 	exec("INSERT INTO workbench_triggers(project_id,root_id,kind,enabled,config) VALUES($1,$2,'continuous',true,$3)", p, e.ID, `{"kind":"continuous","turbo_mode":true}`)
-	exec("INSERT INTO research_fires(project_id,trigger_id,plan_revision,config,event_key,state,reason,exploration_id) SELECT project_id,id,1,config,'demo','started','manual',root_id FROM workbench_triggers WHERE root_id=$1", e.ID)
+	exec("INSERT INTO research_fires(project_id,trigger_id,plan_revision,config,event_key,state,reason,exploration_id,frozen_input) SELECT project_id,id,1,config,'demo','started','manual',root_id,$2 FROM workbench_triggers WHERE root_id=$1", e.ID, `{"turbo_mode":false,"restricted_writes":false,"event":"private-event-fixture"}`)
 	exec("INSERT INTO knowledge_entities(project_id,kind,label,canonical) VALUES($1,'concept','demo','demo')", p)
 	exec("INSERT INTO knowledge_versions(project_id,subject_id,predicate,category,body,evidence,source_task,source_node,artifact_id,state) SELECT $1,id,'has','fact','demo','yes',$2,$3,$4,'verified' FROM knowledge_entities WHERE project_id=$1", p, e.ID, fact, a.ID)
 	key, err := age.GenerateX25519Identity()
@@ -95,7 +99,7 @@ func TestDomainTransferRoundTrip(t *testing.T) {
 	stage := t.TempDir()
 	m, err := dt.Read(ctx, bytes.NewReader(packet.Bytes()), key, stage)
 	check(err)
-	if text := transferJSON(m); strings.Contains(text, previous) || strings.Contains(text, current) {
+	if text := transferJSON(m); strings.Contains(text, previous) || strings.Contains(text, current) || strings.Contains(text, "private-event-fixture") {
 		t.Fatal("credential in metadata")
 	}
 	if m.Warnings["unavailable_reference"] == 0 || len(m.Files) != 3 || len(m.Rows["domain_artifacts"]) != 1 || len(m.Rows["conversation_activities"]) != 1 {
@@ -115,7 +119,7 @@ func TestDomainTransferRoundTrip(t *testing.T) {
 	target := pins[0].Owner
 	imported, err := s.GetExploration(ctx, target)
 	check(err)
-	if imported.Status != "cancelled" || imported.TurboMode || !imported.RestrictedWrites || len(imported.Dependencies) != 1 || imported.Dependencies[0].ArtifactID == a.ID {
+	if imported.Status != "cancelled" || !imported.TurboMode || imported.RestrictedWrites || len(imported.Dependencies) != 1 || imported.Dependencies[0].ArtifactID == a.ID {
 		t.Fatal(imported)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "tasks", fmt.Sprint(target), "result.md"))
@@ -133,6 +137,23 @@ func TestDomainTransferRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("unmapped source or active trigger")
 	}
+	checkModes := func(store *AegissStore, project int64) {
+		t.Helper()
+		var valid bool
+		check(store.pool.QueryRowContext(ctx, `
+ SELECT (SELECT count(*)=3
+        AND count(*) FILTER (WHERE description='domain notes' AND turbo_mode AND NOT restricted_writes)=1
+        AND count(*) FILTER (WHERE description='standard' AND NOT turbo_mode AND NOT restricted_writes)=1
+        AND count(*) FILTER (WHERE description='restricted' AND NOT turbo_mode AND restricted_writes)=1
+        AND bool_and(status='cancelled') FROM explorations WHERE project_id=$1)
+   AND EXISTS(SELECT FROM workbench_triggers WHERE project_id=$1 AND NOT enabled AND config->>'turbo_mode'='true')
+   AND EXISTS(SELECT FROM research_fires WHERE project_id=$1 AND config->>'turbo_mode'='true'
+              AND frozen_input='{"turbo_mode":false,"restricted_writes":false}'::jsonb)`, project).Scan(&valid))
+		if !valid {
+			t.Fatal("task modes, trigger settings or disabled execution changed")
+		}
+	}
+	checkModes(s, newID)
 	// A second instance starts with no domains and uses a different workspace layout.
 	otherCtx, dsn, _ := newAegissTestDatabase(t)
 	other, err := OpenAegiss(otherCtx, dsn)
@@ -144,6 +165,7 @@ func TestDomainTransferRoundTrip(t *testing.T) {
 	check(copyManifest.Stage(otherCtx, otherStage))
 	copyID, err := other.ImportDomain(otherCtx, copyManifest, "standalone", otherStage, otherRoot, false)
 	check(err)
+	checkModes(other, copyID)
 	copyPins, err := other.TransferPins(otherCtx, copyID, nil, false)
 	check(err)
 	if len(copyPins) != 1 {

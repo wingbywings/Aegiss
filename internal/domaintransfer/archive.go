@@ -24,11 +24,12 @@ import (
 )
 
 const (
-	Format            = "aegiss.domain.transfer.v1"
-	MaxBytes    int64 = 128 << 30
-	MaxEntries        = 200000
-	MaxManifest       = 128 << 20
-	MaxSnapshot       = 32 << 20
+	legacyFormat       = "aegiss.domain.transfer.v1"
+	Format             = "aegiss.domain.transfer.v2"
+	MaxBytes     int64 = 128 << 30
+	MaxEntries         = 200000
+	MaxManifest        = 128 << 20
+	MaxSnapshot        = 32 << 20
 )
 
 var ErrInvalid = errors.New("invalid domain package")
@@ -57,6 +58,65 @@ type Manifest struct {
 	Pins     []Pin
 	Files    []File
 	Warnings map[string]int
+}
+
+// A task's mode and a trigger's mode are independent. Both are configuration,
+// never an instruction to resume execution or enable a trigger.
+func (m *Manifest) ValidTaskModes() bool {
+	for _, task := range m.Rows["explorations"] {
+		turbo, hasTurbo := task["turbo_mode"].(bool)
+		restricted, hasRestricted := task["restricted_writes"].(bool)
+		if !hasTurbo || !hasRestricted || (turbo && restricted) {
+			return false
+		}
+	}
+	for _, table := range []string{"workbench_triggers", "research_fires"} {
+		for _, row := range m.Rows[table] {
+			if snapshot := row["frozen_input"]; snapshot != nil {
+				flags, ok := snapshot.(Row)
+				if !ok {
+					return false
+				}
+				for key, value := range flags {
+					if _, ok := value.(bool); !ok || (key != "turbo_mode" && key != "restricted_writes") {
+						return false
+					}
+				}
+			}
+			cfg, _ := row["config"].(Row)
+			if raw, exists := cfg["turbo_mode"]; exists {
+				if _, ok := raw.(bool); !ok {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// v1 contained no task mode. Never infer permissions from an independent
+// trigger or from historical executions. Preserve the v1 import defaults.
+func (m *Manifest) upgradeLegacyModes() error {
+	delete(m.Warnings, "legacy_task_mode")
+	if m.Format != legacyFormat {
+		return nil
+	}
+	for _, task := range m.Rows["explorations"] {
+		if task == nil {
+			return ErrInvalid
+		}
+		task["turbo_mode"], task["restricted_writes"] = false, true
+		m.Warn("legacy_task_mode")
+	}
+	for _, table := range []string{"workbench_triggers", "research_fires"} {
+		for _, row := range m.Rows[table] {
+			cfg, _ := row["config"].(Row)
+			delete(cfg, "turbo_mode")
+			delete(row, "frozen_input")
+		}
+	}
+	m.Format = Format
+	return nil
 }
 
 func (m *Manifest) Warn(code string) {
@@ -154,6 +214,9 @@ func Write(ctx context.Context, dst io.Writer, recipient age.Recipient, build fu
 		return err
 	}
 	m.Format = Format
+	if !m.ValidTaskModes() {
+		return ErrInvalid
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -255,7 +318,10 @@ func Read(ctx context.Context, src io.Reader, identity age.Identity, dir string)
 			dec := json.NewDecoder(bytes.NewReader(raw))
 			dec.UseNumber()
 			dec.DisallowUnknownFields()
-			if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Format != Format || m.Project <= 0 || len(m.Files) > MaxEntries || len(m.Pins) > 4096 {
+			if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Project <= 0 || len(m.Files) > MaxEntries || len(m.Pins) > 4096 {
+				return nil, ErrInvalid
+			}
+			if m.upgradeLegacyModes() != nil || m.Format != Format || !m.ValidTaskModes() {
 				return nil, ErrInvalid
 			}
 			used := map[string]bool{}
