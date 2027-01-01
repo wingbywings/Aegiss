@@ -19,6 +19,8 @@ func TestDomainTransferHTTP(t *testing.T) {
 	status, err := x.store.SchemaStatus(x.ctx)
 	m4Check(t, err)
 	m4Check(t, execution.BindWorkspace(x.dir, status.InstanceID))
+	_, err = x.store.CreateExplorationWithPolicy(x.ctx, x.project, nil, "turbo", "test", 1, 0, true, nil, "en", true, false)
+	m4Check(t, err)
 	root := filepath.Join(x.dir, "projects", fmt.Sprint(x.project), "workspace")
 	m4Check(t, os.MkdirAll(root, 0700))
 	m4Check(t, os.WriteFile(filepath.Join(root, "input.txt"), []byte("retained"), 0600))
@@ -83,8 +85,8 @@ func TestDomainTransferHTTP(t *testing.T) {
 	call("POST", im+"/commit", nil, 409)
 	call("POST", im+"/preview", fmt.Appendf(nil, `{"key":%q}`, created.Key), 200)
 	v := wait(job.ID, "preview")
-	if v.Files != 1 {
-		t.Fatal("expected project file")
+	if v.Files != 1 || v.TurboTasks != 1 || v.RestrictedTasks != 0 {
+		t.Fatal("expected project file and Turbo task in preview")
 	}
 	result := call("POST", im+"/commit", []byte(`{"name":"new domain"}`), 200)
 	if !bytes.Equal(result, call("POST", im+"/commit", nil, 200)) {
@@ -93,6 +95,11 @@ func TestDomainTransferHTTP(t *testing.T) {
 	m4Check(t, json.Unmarshal(result, &v))
 	if v.Project == 0 || v.Project == x.project {
 		t.Fatal("project collision")
+	}
+	tasks, err := x.store.WorkbenchTasks(x.ctx, v.Project)
+	m4Check(t, err)
+	if len(tasks) != 1 || tasks[0].LatestExecution == nil || !tasks[0].LatestExecution.TurboMode || tasks[0].LatestExecution.RestrictedWrites || tasks[0].LatestExecution.Status != "cancelled" {
+		t.Fatal("workbench did not preserve Turbo on the inactive imported task")
 	}
 	b, err := os.ReadFile(filepath.Join(x.dir, "projects", fmt.Sprint(v.Project), "workspace", "input.txt"))
 	m4Check(t, err)

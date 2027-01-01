@@ -19,6 +19,9 @@ type Transfer = {
   name?: string;
   state: "packing" | "ready" | "uploading" | "checking" | "preview" | "imported" | "failed";
   tasks: number;
+  turbo_tasks: number;
+  restricted_tasks: number;
+  turbo_triggers: number;
   chats: number;
   files: number;
   artifacts: number;
@@ -221,8 +224,8 @@ export function DomainTransfer({ project, compact = false }: { project?: Project
                     "Includes materials, dependencies, deliveries and marked files. Excludes credentials, wallets and unselected workspace files.",
                   )
                 : t(
-                    "只新建领域。暂停的任务会转为已取消，自动执行、外部访问和 Turbo 默认关闭。请仅导入可信来源的文件。",
-                    "Creates a new domain. Paused tasks become cancelled. Automation, external access and Turbo start disabled. Only import trusted files.",
+                    "只新建领域。暂停的任务会转为已取消，自动触发和外部访问保持关闭。请仅导入可信来源的文件。",
+                    "Creates a new domain. Paused tasks become cancelled. Automation and external access stay disabled. Only import trusted files.",
                   )}
             </DialogDescription>
           </DialogHeader>
@@ -302,7 +305,31 @@ export function DomainTransfer({ project, compact = false }: { project?: Project
                     {t("成果", "artifacts")} · {job.knowledge} {t("知识", "knowledge records")} · {job.files}{" "}
                     {t("工作文件", "workspace files")}
                   </p>
-                  {job.warnings && (
+                  {job.tasks > 0 && (
+                    <p className="text-xs">
+                      {t("Turbo 任务", "Turbo tasks")} {job.turbo_tasks} · {t("普通任务", "Standard tasks")}{" "}
+                      {job.tasks - job.turbo_tasks - job.restricted_tasks} · {t("限制写入", "Restricted writes")}{" "}
+                      {job.restricted_tasks}
+                    </p>
+                  )}
+                  {state === "preview" && (job.turbo_tasks > 0 || job.turbo_triggers > 0) && (
+                    <p className="rounded-md bg-amber-500/10 p-2 text-xs">
+                      {t(
+                        "将保留原有的 Turbo 设置。导入不会启动任务或启用触发器。重新运行前请核对权限。",
+                        "Turbo settings will be preserved. Import will not start tasks or enable triggers. Review permissions before running.",
+                      )}{" "}
+                      {t("设为 Turbo 的触发器", "Triggers configured for Turbo")} {job.turbo_triggers}
+                    </p>
+                  )}
+                  {!!job.warnings?.legacy_task_mode && (
+                    <p role="alert" className="rounded-md bg-amber-500/10 p-2 text-xs">
+                      {t(
+                        "这个旧版包没有记录任务模式，导入后所有任务都会限制写入。要保留原模式，请升级源实例并重新导出。",
+                        "This older package lacks task modes. All tasks will use restricted writes. Update the source instance and export again to preserve the original modes.",
+                      )}
+                    </p>
+                  )}
+                  {job.warnings && Object.keys(job.warnings).some((key) => key !== "legacy_task_mode") && (
                     <div className="rounded-md bg-amber-500/10 p-2 text-xs">
                       {t("排除或缺失项目", "Omissions")} · {t("受保护", "Protected")} {job.warnings.protected ?? 0} ·{" "}
                       {t("缺少文件或标记", "Missing files or pins")}{" "}

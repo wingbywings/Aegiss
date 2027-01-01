@@ -69,19 +69,22 @@ type transferRegistry struct {
 	jobs map[string]*transferJob
 }
 type transferStatus struct {
-	ID        string         `json:"id"`
-	State     string         `json:"state"`
-	Project   int64          `json:"project,omitempty,string"`
-	Size      int64          `json:"size"`
-	Offset    int64          `json:"offset"`
-	Name      string         `json:"name,omitempty"`
-	Tasks     int            `json:"tasks"`
-	Chats     int            `json:"chats"`
-	Files     int            `json:"files"`
-	Artifacts int            `json:"artifacts"`
-	Knowledge int            `json:"knowledge"`
-	Warnings  map[string]int `json:"warnings,omitempty"`
-	Code      string         `json:"code,omitempty"`
+	ID              string         `json:"id"`
+	State           string         `json:"state"`
+	Project         int64          `json:"project,omitempty,string"`
+	Size            int64          `json:"size"`
+	Offset          int64          `json:"offset"`
+	Name            string         `json:"name,omitempty"`
+	Tasks           int            `json:"tasks"`
+	TurboTasks      int            `json:"turbo_tasks"`
+	RestrictedTasks int            `json:"restricted_tasks"`
+	TurboTriggers   int            `json:"turbo_triggers"`
+	Chats           int            `json:"chats"`
+	Files           int            `json:"files"`
+	Artifacts       int            `json:"artifacts"`
+	Knowledge       int            `json:"knowledge"`
+	Warnings        map[string]int `json:"warnings,omitempty"`
+	Code            string         `json:"code,omitempty"`
 }
 type transferJob struct {
 	mu       sync.Mutex
@@ -274,6 +277,20 @@ func (j *transferJob) finish(m *dt.Manifest, err error) {
 	v := &j.view
 	v.Name = m.Name
 	v.Tasks = len(m.Rows["explorations"])
+	for _, task := range m.Rows["explorations"] {
+		if task["turbo_mode"] == true {
+			v.TurboTasks++
+		}
+		if task["restricted_writes"] == true {
+			v.RestrictedTasks++
+		}
+	}
+	for _, trigger := range m.Rows["workbench_triggers"] {
+		cfg, _ := trigger["config"].(dt.Row)
+		if cfg["turbo_mode"] == true {
+			v.TurboTriggers++
+		}
+	}
 	v.Chats = len(m.Rows["conversations"])
 	v.Files = len(m.Files)
 	v.Artifacts = len(m.Rows["domain_artifacts"])
