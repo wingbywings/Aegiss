@@ -10,12 +10,12 @@ import (
 	"github.com/wingbywings/Aegiss/internal/resource"
 )
 
-func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
+func TestCatalogIncludesBuiltins(t *testing.T) {
 	entries, err := Catalog()
 	if err != nil {
 		t.Fatalf("Catalog() error = %v", err)
 	}
-	var foundPW, foundBGW, foundWDK, foundPM, foundKS bool
+	var foundPW, foundWDK, foundPM, foundKS bool
 	for _, entry := range entries {
 		if issues := entry.Manifest.CheckDependencies(true); len(issues) != 0 {
 			t.Fatalf("builtin %s has dependency issues: %+v", entry.Manifest.Name, issues)
@@ -36,14 +36,6 @@ func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
 			foundPW = true
 			if entry.DefaultState != "enabled" {
 				t.Fatalf("playwright-cli default state = %q, want enabled", entry.DefaultState)
-			}
-		case BitgetWalletName:
-			foundBGW = true
-			if entry.DefaultState != "revoked" {
-				t.Fatalf("bitget-wallet default state = %q, want revoked", entry.DefaultState)
-			}
-			if len(entry.DefaultRoles) != 0 {
-				t.Fatalf("bitget-wallet should have no default roles, got %v", entry.DefaultRoles)
 			}
 		case TetherWDKName:
 			foundWDK = true
@@ -71,8 +63,8 @@ func TestCatalogIncludesPlaywrightAndBitgetWallet(t *testing.T) {
 			}
 		}
 	}
-	if !foundPW || !foundBGW || !foundWDK || !foundPM || !foundKS {
-		t.Fatalf("missing builtins: playwright=%v bitget-wallet=%v tether-wdk=%v polymarket=%v kalshi=%v", foundPW, foundBGW, foundWDK, foundPM, foundKS)
+	if !foundPW || !foundWDK || !foundPM || !foundKS {
+		t.Fatalf("missing builtins: playwright=%v tether-wdk=%v polymarket=%v kalshi=%v", foundPW, foundWDK, foundPM, foundKS)
 	}
 }
 

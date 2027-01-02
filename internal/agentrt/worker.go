@@ -20,7 +20,6 @@ import (
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
 	"github.com/wingbywings/Aegiss/sidequestion"
-	"github.com/wingbywings/Aegiss/skills"
 )
 
 const workerDefaultPrompt = `You are a Worker agent executing one specific intent inside an autonomous task.
@@ -97,11 +96,6 @@ func (w *Worker) Execute(ctx context.Context, exp *db.Exploration, intent *db.Ex
 		}
 	}
 	sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprintf("%d", exp.ID), ProjectID: sbProjectID}
-	if w.cfg.Sandbox != nil && w.cfg.Sandbox.Enabled() {
-		if w.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "worker", 0, skills.BitgetWalletName) && w.cfg.Sandbox.WalletImageReady(ctx) {
-			sbTarget.ImageOverride = w.cfg.Sandbox.WalletImage()
-		}
-	}
 	taskRoot := filepath.Join(w.cfg.DataDir, "explorations", fmt.Sprintf("%d", exp.ID))
 	subdir := fmt.Sprintf("i%d", intent.ID)
 	workDir := filepath.Join(taskRoot, subdir)

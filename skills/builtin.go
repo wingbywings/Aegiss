@@ -13,7 +13,7 @@ import (
 	"github.com/wingbywings/Aegiss/internal/resource"
 )
 
-//go:embed playwright-cli/SKILL.md playwright-cli/aegiss.json playwright-cli/references/*.md bitget-wallet/SKILL.md bitget-wallet/aegiss.json tether-wdk/SKILL.md tether-wdk/aegiss.json polymarket/SKILL.md polymarket/aegiss.json kalshi/SKILL.md kalshi/aegiss.json prediction-arbitrage/SKILL.md prediction-arbitrage/aegiss.json
+//go:embed playwright-cli/SKILL.md playwright-cli/aegiss.json playwright-cli/references/*.md tether-wdk/SKILL.md tether-wdk/aegiss.json polymarket/SKILL.md polymarket/aegiss.json kalshi/SKILL.md kalshi/aegiss.json prediction-arbitrage/SKILL.md prediction-arbitrage/aegiss.json
 var files embed.FS
 
 type Package struct {
@@ -25,7 +25,6 @@ type Package struct {
 
 const (
 	PlaywrightName          = "playwright-cli"
-	BitgetWalletName        = "bitget-wallet"
 	TetherWDKName           = "tether-wdk"
 	PolymarketName          = "polymarket"
 	KalshiName              = "kalshi"
@@ -50,7 +49,6 @@ var catalog = sync.OnceValues(func() ([]Builtin, error) {
 		defaultState    string
 	}{
 		{PlaywrightName, []string{"1", "2", "3"}, []string{"worker"}, "enabled"},
-		{BitgetWalletName, []string{"1", "2"}, nil, "revoked"},
 		{TetherWDKName, []string{"1", "2", "3"}, nil, "revoked"},
 		{PolymarketName, []string{"1", "2", "3", "4"}, nil, "revoked"},
 		{KalshiName, []string{"1", "2"}, nil, "revoked"},

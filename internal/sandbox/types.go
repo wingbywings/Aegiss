@@ -71,7 +71,6 @@ type Config struct {
 	DockerHost         string
 	DockerToken        string
 	Image              string
-	WalletImage        string
 	WDKImage           string
 	PolymarketImage    string
 	Network            string
@@ -130,10 +129,6 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 	if image == "" {
 		image = "ghcr.io/wingbywings/aegiss-sandbox:latest"
 	}
-	walletImage := strings.TrimSpace(os.Getenv("AEGISS_WALLET_SANDBOX_IMAGE"))
-	if walletImage == "" {
-		walletImage = "aegiss-sandbox-wallet:local"
-	}
 	wdkImage := strings.TrimSpace(os.Getenv("AEGISS_WDK_SANDBOX_IMAGE"))
 	if wdkImage == "" {
 		wdkImage = "aegiss-sandbox-wdk:local"
@@ -167,7 +162,6 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 		DockerHost:         dockerHost,
 		DockerToken:        strings.TrimSpace(os.Getenv("AEGISS_DOCKER_PROXY_TOKEN")),
 		Image:              image,
-		WalletImage:        walletImage,
 		WDKImage:           wdkImage,
 		PolymarketImage:    polymarketImage,
 		Network:            network,

@@ -68,7 +68,6 @@ func TestRecoverableOnTimeoutAndStrictMode(t *testing.T) {
 		{"kalshi_trade", "", false},
 		{"polymarket_trade", "", false},
 		{"wdk_wallet", "", false},
-		{"bitget_wallet", "", false},
 		{"mcp:1:place_order", "", false},
 		{"unknown_external_tool", "", false},
 	} {

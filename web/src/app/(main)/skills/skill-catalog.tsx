@@ -254,14 +254,7 @@ export function SkillCatalog() {
       await reviewSkill(sk.id, sk.review_revision, sk.sha256, decision);
       await load();
     } catch (err) {
-      if (err instanceof RuntimeAPIError && err.code === "wallet_sandbox_image_missing") {
-        const walletImage = sk.wallet_sandbox_image ? sk.wallet_sandbox_image : "aegiss-sandbox-wallet:local";
-        setError(
-          zh
-            ? `尚未检测到钱包沙箱镜像（${walletImage}），请先执行：docker build -f Dockerfile.sandbox.wallet -t ${walletImage} .`
-            : `Wallet sandbox image not found (${walletImage}). Build it first: docker build -f Dockerfile.sandbox.wallet -t ${walletImage} .`,
-        );
-      } else if (err instanceof RuntimeAPIError && err.code === "wdk_sandbox_image_missing") {
+      if (err instanceof RuntimeAPIError && err.code === "wdk_sandbox_image_missing") {
         const wdkImage = sk.wdk_sandbox_image ? sk.wdk_sandbox_image : "aegiss-sandbox-wdk:local";
         setError(
           zh
@@ -522,27 +515,6 @@ export function SkillCatalog() {
                     <a className="underline" href="/settings/?tab=credentials">
                       {zh ? "配置领域凭据" : "Domain credentials"}
                     </a>
-                    {" · "}
-                    <a className="underline" href="/settings/?tab=roles">
-                      {zh ? "配置角色授权" : "Configure role access"}
-                    </a>
-                  </p>
-                )}
-                {sk.builtin && sk.manifest.name === "bitget-wallet" && (
-                  <p className="text-muted-foreground text-xs">
-                    {sk.wallet_sandbox_ready ? (
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        {zh
-                          ? `钱包沙箱镜像就绪 (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"})`
-                          : `Wallet sandbox ready (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"})`}
-                      </span>
-                    ) : (
-                      <span className="text-amber-600 dark:text-amber-400">
-                        {zh
-                          ? `未检测到钱包沙箱镜像 (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"})，开启前请先构建镜像`
-                          : `Wallet sandbox image missing (${sk.wallet_sandbox_image || "aegiss-sandbox-wallet:local"}) — build before enabling`}
-                      </span>
-                    )}
                     {" · "}
                     <a className="underline" href="/settings/?tab=roles">
                       {zh ? "配置角色授权" : "Configure role access"}

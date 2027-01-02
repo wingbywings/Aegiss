@@ -325,8 +325,6 @@ export type SkillItem = {
   bindings: { roles?: string[]; domain_agents: number };
   browser_cli_mode?: string;
   browser_exports?: boolean;
-  wallet_sandbox_ready?: boolean;
-  wallet_sandbox_image?: string;
   wdk_sandbox_ready?: boolean;
   wdk_sandbox_image?: string;
   polymarket_sandbox_ready?: boolean;

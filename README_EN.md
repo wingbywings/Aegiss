@@ -34,7 +34,7 @@ The artifact library holds uploads and task publications, with preview, edit and
 
 ![Artifact library](assets/readme/en/artifacts.png)
 
-Built-in `playwright-cli` is enabled by default. `tether-wdk`, `bitget-wallet`, `polymarket`, `kalshi` and `prediction-arbitrage` start disabled and can be turned on when needed.
+Built-in `playwright-cli` is enabled by default. `tether-wdk`, `polymarket`, `kalshi` and `prediction-arbitrage` start disabled and can be turned on when needed.
 
 ![Skills and MCP](assets/readme/en/skills.png)
 
@@ -66,14 +66,13 @@ Task commands, standalone conversations, and signing operations use different sa
 | Native (default) | Local sandbox `AEGISS_SANDBOX_MODE=local` | macOS uses `sandbox-exec`; Linux uses `bwrap` (bubblewrap) |
 | Native with Docker sandboxes | `AEGISS_SANDBOX_MODE=docker` | Needs a local Docker engine and the standard sandbox image |
 | Docker Compose (default) | `docker-proxy` + standard sandbox image | `AEGISS_SANDBOX_MODE=docker`, workspaces shared through `AEGISS_HOST_DATA_DIR` |
-| Enable `bitget-wallet` | Wallet sandbox image | `Dockerfile.sandbox.wallet`, set `AEGISS_WALLET_SANDBOX_IMAGE` |
 | Enable `tether-wdk` | WDK signing sandbox image | `Dockerfile.sandbox.wdk`; signing runs in a dedicated temporary container, set `AEGISS_WDK_SANDBOX_IMAGE` |
 | Enable Polymarket account or trade | Polymarket sandbox image | `Dockerfile.sandbox.polymarket`, set `AEGISS_POLYMARKET_SANDBOX_IMAGE`; public read-only market tools run in the main process |
 | Enable `kalshi` | Native tools in the main process | Uses the domain credential `kalshi.api_key` |
 | Browser automation | Browser worker image | Run `./scripts/ensure-browser-worker.sh` to build `aegiss-browser-worker:local` |
 | Sign-in and configuration only | `--no-sandbox` | The Compose app image does not include `bubblewrap`, so Agent `Bash` and local `stdio` MCP are unavailable |
 
-The standard task sandbox image is built from `Dockerfile.sandbox` and selected with `AEGISS_SANDBOX_IMAGE`. Wallet, WDK, and Polymarket write operations need Docker sandboxes plus the matching dedicated image.
+The standard task sandbox image is built from `Dockerfile.sandbox` and selected with `AEGISS_SANDBOX_IMAGE`. WDK and Polymarket write operations need Docker sandboxes plus the matching dedicated image.
 
 ### Native
 
@@ -107,7 +106,7 @@ export AEGISS_SANDBOX_MODE=docker
 export AEGISS_SANDBOX_IMAGE=aegiss-sandbox:local
 ```
 
-If you need wallet, WDK, or Polymarket capabilities, build the matching dedicated images from [Sandbox choices](#sandbox-choices).
+If you need WDK or Polymarket capabilities, build the matching dedicated images from [Sandbox choices](#sandbox-choices).
 
 For local, tunnel and LAN access together, run `./aegiss -addr "127.0.0.1:8585,192.0.2.10:8585"`, replacing the second IP with your LAN address. You can also set `AEGISS_LISTEN` to the same list. Point DNS or a forwarding endpoint at either listener. Use plain HTTP only on trusted networks; when running behind a trusted HTTPS reverse proxy, set `AEGISS_TRUST_PROXY=1`.
 
@@ -144,7 +143,6 @@ docker build -f Dockerfile.sandbox -t aegiss-sandbox:local .
 Build dedicated sandbox images for the skills you enable (skip unused images):
 
 ```bash
-docker build -f Dockerfile.sandbox.wallet -t aegiss-sandbox-wallet:local .
 docker build -f Dockerfile.sandbox.wdk -t aegiss-sandbox-wdk:local .
 docker build -f Dockerfile.sandbox.polymarket -t aegiss-sandbox-polymarket:local .
 ```

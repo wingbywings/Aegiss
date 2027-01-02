@@ -36,7 +36,7 @@ Aegiss 已将原「普通任务」与「连续研究」完全合并为统一的 
 
 ![成果库](assets/readme/zh/artifacts.png)
 
-内置 `playwright-cli` 默认启用。`tether-wdk`、`bitget-wallet`、`polymarket`、`kalshi` 和 `prediction-arbitrage` 默认停用，需要时再开启。
+内置 `playwright-cli` 默认启用。`tether-wdk`、`polymarket`、`kalshi` 和 `prediction-arbitrage` 默认停用，需要时再开启。
 
 ![技能与 MCP](assets/readme/zh/skills.png)
 
@@ -68,14 +68,13 @@ Aegiss 已将原「普通任务」与「连续研究」完全合并为统一的 
 | 原生运行（默认） | 本地沙箱 `AEGISS_SANDBOX_MODE=local` | macOS 使用 `sandbox-exec`，Linux 使用 `bwrap`（bubblewrap） |
 | 原生运行并启用 Docker 沙箱 | `AEGISS_SANDBOX_MODE=docker` | 需要本机 Docker 引擎和标准沙箱镜像 |
 | Docker Compose（默认） | `docker-proxy` + 标准沙箱镜像 | `AEGISS_SANDBOX_MODE=docker`，通过 `AEGISS_HOST_DATA_DIR` 共享工作区 |
-| 启用 `bitget-wallet` | 钱包沙箱镜像 | `Dockerfile.sandbox.wallet`，配置 `AEGISS_WALLET_SANDBOX_IMAGE` |
 | 启用 `tether-wdk` | WDK 签名沙箱镜像 | `Dockerfile.sandbox.wdk`，签名操作在独立临时容器执行，配置 `AEGISS_WDK_SANDBOX_IMAGE` |
 | 启用 Polymarket 账户或交易 | Polymarket 沙箱镜像 | `Dockerfile.sandbox.polymarket`，配置 `AEGISS_POLYMARKET_SANDBOX_IMAGE`；公开行情只读工具在主程序内运行 |
 | 启用 `kalshi` | 主程序原生工具 | 使用领域凭据 `kalshi.api_key` |
 | 浏览器自动化 | 浏览器工作镜像 | 运行 `./scripts/ensure-browser-worker.sh` 构建 `aegiss-browser-worker:local` |
 | 仅登录、配置或不执行命令 | `--no-sandbox` | Compose 主镜像不含 `bubblewrap`，此模式下 Agent 的 `Bash` 与本地 `stdio` MCP 不可用 |
 
-标准任务沙箱镜像由 `Dockerfile.sandbox` 构建，环境变量为 `AEGISS_SANDBOX_IMAGE`。使用钱包、WDK 或 Polymarket 写能力时，请同时具备 Docker 沙箱和对应专用镜像。
+标准任务沙箱镜像由 `Dockerfile.sandbox` 构建，环境变量为 `AEGISS_SANDBOX_IMAGE`。使用 WDK 或 Polymarket 写能力时，请同时具备 Docker 沙箱和对应专用镜像。
 
 ### 原生运行
 
@@ -109,7 +108,7 @@ export AEGISS_SANDBOX_MODE=docker
 export AEGISS_SANDBOX_IMAGE=aegiss-sandbox:local
 ```
 
-需要钱包、WDK 或 Polymarket 能力时，再按 [沙箱选择](#沙箱选择) 构建对应专用镜像。
+需要 WDK 或 Polymarket 能力时，再按 [沙箱选择](#沙箱选择) 构建对应专用镜像。
 
 需要同时通过本机、隧道入口和局域网访问时，可运行 `./aegiss -addr "127.0.0.1:8585,192.0.2.10:8585"`，把第二个 IP 换成本机局域网地址。也可将相同列表写入 `AEGISS_LISTEN`。域名由 DNS 或转发入口映射到任一监听地址。仅在可信网络中使用明文 HTTP；若在受信任的 HTTPS 反向代理后运行，请设置 `AEGISS_TRUST_PROXY=1`。
 
@@ -146,7 +145,6 @@ docker build -f Dockerfile.sandbox -t aegiss-sandbox:local .
 按启用的技能构建专用沙箱镜像（可跳过未使用的项）：
 
 ```bash
-docker build -f Dockerfile.sandbox.wallet -t aegiss-sandbox-wallet:local .
 docker build -f Dockerfile.sandbox.wdk -t aegiss-sandbox-wdk:local .
 docker build -f Dockerfile.sandbox.polymarket -t aegiss-sandbox-polymarket:local .
 ```

@@ -26,7 +26,44 @@ func seedBuiltinSkills(ctx context.Context, q *sql.Conn, fresh bool) error {
 			return err
 		}
 	}
+	if err := removeRetiredBuiltinSkill(ctx, tx, "bitget-wallet"); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func removeRetiredBuiltinSkill(ctx context.Context, q *sql.Tx, name string) error {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM public.skill_candidates
+ WHERE upload_id IS NULL AND archive IS NULL AND manifest->>'name'=$1`, name)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return err
+	}
+	if _, err := q.ExecContext(ctx, `UPDATE public.skill_candidates SET merged_into=NULL WHERE merged_into=ANY($1::bigint[])`, ids); err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx, `DELETE FROM public.skill_agent_bindings WHERE skill_id=ANY($1::bigint[])`, ids); err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx, `DELETE FROM public.skill_reviews WHERE skill_id=ANY($1::bigint[])`, ids); err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM public.skill_candidates WHERE id=ANY($1::bigint[])`, ids)
+	return err
 }
 
 func installBuiltin(ctx context.Context, q *sql.Tx, pkg skills.Builtin, fresh bool) error {

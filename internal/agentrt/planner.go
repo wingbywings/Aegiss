@@ -22,7 +22,6 @@ import (
 	"github.com/wingbywings/Aegiss/internal/sandbox"
 	"github.com/wingbywings/Aegiss/internal/toolguard"
 	"github.com/wingbywings/Aegiss/sidequestion"
-	"github.com/wingbywings/Aegiss/skills"
 )
 
 // TriggerEvent describes why a Planner round woke up.
@@ -177,9 +176,6 @@ func (p *Planner) Plan(ctx context.Context, exp *db.Exploration, events []Trigge
 			}
 		}
 		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: fmt.Sprint(exp.ID), ProjectID: sbProjectID}
-		if p.cfg.Store.AgentHasEnabledSkill(ctx, exp.ProjectID, "planner", 0, skills.BitgetWalletName) && sb.WalletImageReady(ctx) {
-			target.ImageOverride = sb.WalletImage()
-		}
 		sb.Acquire(target)
 		defer sb.Release(target)
 		ctx = sandbox.WithTarget(ctx, target)

@@ -834,30 +834,6 @@ func (m *Manager) evictContainerIP(name string) {
 	m.ipMu.Unlock()
 }
 
-// WalletImage returns the configured dedicated wallet sandbox image name.
-func (m *Manager) WalletImage() string {
-	cfg := m.Config()
-	if strings.TrimSpace(cfg.WalletImage) != "" {
-		return strings.TrimSpace(cfg.WalletImage)
-	}
-	return "aegiss-sandbox-wallet:local"
-}
-
-// WalletImageReady reports whether the wallet sandbox image is present in Docker.
-func (m *Manager) WalletImageReady(ctx context.Context) bool {
-	if m == nil || !m.Enabled() || m.docker == nil {
-		return false
-	}
-	img := m.WalletImage()
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := m.docker.InspectImage(cctx, img); err != nil {
-		log.Printf("[sandbox] wallet image check (%s): %v", img, err)
-		return false
-	}
-	return true
-}
-
 // WDKImage returns the configured dedicated Tether WDK sandbox image name.
 func (m *Manager) WDKImage() string {
 	cfg := m.Config()
